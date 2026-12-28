@@ -531,9 +531,11 @@ def set_standby(rec, on, listing_id=None):
         CANCEL.add(rec["id"])
 
 
-SAVE_OFF = re.compile(r"\]: (Automatic saving is now disabled|Saving is already turned off"
+# Newer Paper versions put "System chat: " before the answer. Players can't write
+# such a line: theirs begin with their name.
+SAVE_OFF = re.compile(r"\]: (System chat: )?(Automatic saving is now disabled|Saving is already turned off"
                       r"|Turned off world auto-saving)")
-SAVED = re.compile(r"\]: Saved the (game|world)\b")
+SAVED = re.compile(r"\]: (System chat: )?Saved the (game|world)\b")
 
 
 BEDROCK_READY = "Files are now ready to be copied"

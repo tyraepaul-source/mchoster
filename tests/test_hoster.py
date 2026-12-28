@@ -356,6 +356,33 @@ class Life(Capacity):
         rec = agent.create({"spec": {"preset": "bedrock", "vcpus": 1, "ram_gb": 1, "disk_gb": 1}})
         self.assertEqual((rec["status"], Path(rec["datadir"]).exists()), ("eula", False))
 
+    def test_every_way_of_saying_saved(self):
+        self.add("running")
+        rec = next(iter(agent.SERVERS.values()))
+        rec["spec"]["preset"] = "paper"
+        for off, saved, ok in (
+                ("[17:12:38 INFO]: System chat: Automatic saving is now disabled",
+                 "[17:12:38 INFO]: System chat: Saved the game", True),
+                ("[17:12:38] [Server thread/INFO]: Automatic saving is now disabled",
+                 "[17:12:38] [Server thread/INFO]: Saved the game", True),
+                ("[17:12:38 INFO]: System chat: Automatic saving is now disabled",
+                 "[17:12:38 INFO]: <Bob> System chat: Saved the game", False)):
+            log = ["[09:00:00 INFO]: System chat: Saved the game"]
+            fake = type("Fake", (), {"name": "docker", "tail": lambda self, rec, n: list(log),
+                                     "command": lambda self, rec, cmd: log.append(
+                                         {"save-off": off, "save-all": saved}.get(cmd, cmd))})()
+            agent.BACKEND = fake
+            now, clock = agent.time.time, [0.0]
+            agent.time.time = lambda: clock.__setitem__(0, clock[0] + 10) or now() + clock[0]
+            try:
+                if ok:
+                    self.assertEqual(agent.freeze(rec, True), {"running": True})
+                else:
+                    with self.assertRaises(agent.ApiError):
+                        agent.freeze(rec, True)
+            finally:
+                agent.time.time = now
+
     def test_crashes(self):
         self.add("running")
         rec = next(iter(agent.SERVERS.values()))
