@@ -22,6 +22,7 @@ from werkzeug.exceptions import HTTPException
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import auth
 import backups
+import captcha
 import billing
 import config as site_cfg
 import copies
@@ -303,12 +304,33 @@ def register():
     if request.method == "POST":
         if auth.register_throttle.blocked(request.remote_addr):
             flash("Too many new accounts from your network. Try again later.", "error")
+        elif site_cfg.captcha() and not captcha_passed():
+            pass
         elif user := new_account():
             auth.register_throttle.hit(request.remote_addr)
             auth.login(user)
             db.audit(user["username"], "user.register")
             return redirect(url_for("plans"))
-    return render_template("register.html")
+    return render_template("register.html", captcha=captcha.new() if site_cfg.captcha() else None)
+
+
+def captcha_passed() -> bool:
+    """Checked before anything else, so that a bot never gets to the database."""
+    if auth.captcha_throttle.blocked(request.remote_addr):
+        flash("Too many wrong answers. Wait ten minutes and try again.", "error")
+    elif captcha.check(request.form.get("captcha_code", ""), request.form.get("captcha", "")):
+        return True
+    else:
+        auth.captcha_throttle.hit(request.remote_addr)
+        flash("Those weren't the letters in the picture. Try the new one.", "error")
+    return False
+
+
+@app.get("/api/captcha")
+def api_captcha():
+    if not (site_cfg.registration_open() and site_cfg.captcha()):
+        abort(404)
+    return jsonify(captcha.new())
 
 
 @app.post("/logout")
@@ -1282,6 +1304,7 @@ def admin_settings():
     cfg = site_cfg.load()
     return render_template(
         "admin/settings.html", mode=site_cfg.mode(), open=cfg.get("registration_open", True),
+        captcha=site_cfg.captcha(),
         saved={k: bool(cfg.get(k)) for k in
                ("curseforge_key", "stripe_secret", "stripe_webhook_secret")},
         webhook_url=url_for("stripe_webhook", _external=True), autostart=site_cfg.autostart(),
@@ -1306,7 +1329,8 @@ def admin_settings_save(section):
         mode = request.form.get("mode")
         if mode not in ("public", "homelab"):
             abort(400)
-        site_cfg.update(mode=mode, registration_open=bool(request.form.get("registration_open")))
+        site_cfg.update(mode=mode, registration_open=bool(request.form.get("registration_open")),
+                        captcha=bool(request.form.get("captcha")))
     elif section == "startup":
         try:
             site_cfg.autostart("on" if request.form.get("autostart") else "off")

@@ -20,6 +20,7 @@
       <label class="choice"><input type="radio" name="mode" value="public" {{ 'checked' if mode == 'public' }}><b>Public</b><small>People can sign up and order the plans you create.</small></label>
     </div>
     <label class="check"><input type="checkbox" name="registration_open" value="1" {{ 'checked' if open }}><span>Let people create accounts<small>Only applies in public mode</small></span></label>
+    <label class="check"><input type="checkbox" name="captcha" value="1" {{ 'checked' if captcha }}><span>Ask for a captcha when someone creates an account<small>They type the letters from a picture, which stops simple spam bots</small></span></label>
   </div><footer><button class="btn primary">Save</button></footer></form>
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='startup') }}">{{ csrf_field() }}
   <header><h2>After a restart</h2><p>What each hoster starts by itself is set under Hosters, with Edit.</p></header>

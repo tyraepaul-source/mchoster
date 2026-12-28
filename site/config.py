@@ -93,5 +93,10 @@ def registration_open() -> bool:
     return not homelab() and bool(get("registration_open", True))
 
 
+def captcha() -> bool:
+    """Whether people have to type letters from a picture to sign up."""
+    return bool(get("captcha", False))
+
+
 def stripe_enabled() -> bool:
     return bool(get("stripe_secret", "") and get("stripe_webhook_secret", ""))

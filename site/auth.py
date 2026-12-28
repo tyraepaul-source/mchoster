@@ -157,3 +157,4 @@ class Throttle:
 
 login_throttle = Throttle(8, 600)
 register_throttle = Throttle(5, 3600)
+captcha_throttle = Throttle(20, 600)

@@ -947,3 +947,17 @@ if (updating) {
     }
   }, 2000);
 }
+
+/* ---- another captcha ---- */
+$("[data-new-captcha]")?.addEventListener("click", async (ev) => {
+  const button = ev.currentTarget, box = button.closest(".captcha");
+  button.disabled = true;
+  try {
+    const next = await api("/api/captcha");
+    $("img", box).src = next.image;
+    $("[name=captcha_code]", box).value = next.code;
+    $("[name=captcha]", box).value = "";
+    $("[name=captcha]", box).focus();
+  } catch (exc) { toast(exc.message, true); }
+  button.disabled = false;
+});

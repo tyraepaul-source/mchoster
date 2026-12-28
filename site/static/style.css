@@ -218,6 +218,8 @@ button.pack:hover { background: var(--hover); }
 .auth > div { width: 100%; max-width: 360px; display: grid; gap: 24px; }
 .auth .brand { padding: 0; }
 .auth form { display: grid; gap: 16px; }
+.captcha label { font-weight: 500; }
+.captcha img { display: block; min-width: 0; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius); }
 .public { max-width: 1040px; margin: 0 auto; padding: 0 24px 64px; }
 .public > header { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
 .public .hero { padding: 72px 0 56px; max-width: 620px; }

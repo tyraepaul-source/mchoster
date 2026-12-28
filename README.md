@@ -87,7 +87,8 @@ run them, controlled only by the site through a token. Both run in screen
 
 - **Homelab mode** (default): only admins can sign in. No plans, orders or registration.
 - **Public mode**: people register and order the **plans** you create. A plan only ever
-  uses the hosters you select for it. Switch under **Settings**.
+  uses the hosters you select for it. Switch under **Settings**. If bots create
+  accounts, tick the captcha there: people then type the letters from a picture.
 
 Each hoster is **live** (customers and admins can create servers), **beta** (admins only) or
 **offline** (nobody). This controls new servers; existing ones keep running.

@@ -21,6 +21,7 @@ config.update(mode="public", registration_open=True, stripe_secret="sk", stripe_
 import app as site
 import auth
 import backups
+import captcha
 import db
 import fleet
 import hosters
@@ -147,6 +148,64 @@ class Backups(Base):
         backups.remove_all(sid)
         self.assertFalse(folder.exists())
         self.assertTrue(drive.exists())
+
+
+class SignUp(Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(config.update, captcha=False)
+        for t in (auth.register_throttle, auth.captcha_throttle):
+            t._hits.clear()
+
+    def sign_up(self, c, name, **data):
+        self.post(c, "/register", username=name, password="password1", **data)
+        return bool(db.one("SELECT 1 FROM users WHERE username=?", name))
+
+    def visitor(self):
+        c = site.app.test_client()
+        page = c.get("/register").text
+        c.token = re.search(r'name="csrf" value="([^"]+)"', page)[1]
+        code = re.search(r'name="captcha_code" value="([^"]+)"', page)
+        return c, code and code[1]
+
+    @staticmethod
+    def answer(code):
+        return captcha._answer(code.rpartition(".")[0])
+
+    def test_captcha_only_when_asked_for(self):
+        c, code = self.visitor()
+        self.assertIsNone(code)
+        self.assertEqual(c.get("/api/captcha").status_code, 404)
+        self.assertTrue(self.sign_up(c, "without"))
+
+    def test_captcha(self):
+        config.update(captcha=True)
+        c, code = self.visitor()
+        self.assertFalse(self.sign_up(c, "bot"))
+        self.assertFalse(self.sign_up(c, "bot", captcha_code="x.y.\u00e9", captcha="\u00e9"))
+        self.assertFalse(self.sign_up(c, "bot", captcha_code=code, captcha="WRONG"))
+        self.assertFalse(self.sign_up(c, "bot", captcha_code=code, captcha=self.answer(code)), "one try each")
+        code = c.get("/api/captcha").json["code"]
+        self.assertNotIn(self.answer(code), code)
+        made, rest = code.split(".", 1)
+        self.assertFalse(self.sign_up(c, "bot", captcha_code=f"{int(made) + 9}.{rest}", captcha=self.answer(code)))
+        self.assertTrue(self.sign_up(c, "person", captcha_code=code, captcha=f" {self.answer(code).lower()} "))
+        self.assertFalse(self.sign_up(self.visitor()[0], "again", captcha_code=code, captcha=self.answer(code)))
+
+    def test_captcha_runs_out(self):
+        config.update(captcha=True)
+        c, code = self.visitor()
+        now = time.time
+        self.addCleanup(setattr, time, "time", now)
+        time.time = lambda: now() + captcha.VALID + 5
+        self.assertFalse(captcha.check(code, self.answer(code)))
+
+    def test_guessing_is_limited(self):
+        config.update(captcha=True)
+        c, code = self.visitor()
+        for _ in range(20):
+            self.sign_up(c, "bot")
+        self.assertFalse(self.sign_up(c, "bot", captcha_code=code, captcha=self.answer(code)))
 
 
 class Settings(unittest.TestCase):

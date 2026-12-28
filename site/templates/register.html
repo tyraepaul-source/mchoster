@@ -9,6 +9,12 @@
     <label class="field"><span>Username</span><input name="username" value="{{ request.form.get('username', '') }}" autocomplete="username" autocapitalize="none" required minlength="3" maxlength="32" autofocus></label>
     <label class="field"><span>Email <span class="faint">(optional)</span></span><input name="email" type="email" value="{{ request.form.get('email', '') }}" autocomplete="email"></label>
     <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required minlength="8"><small>At least 8 characters</small></label>
+    {% if captcha %}
+    <div class="field captcha"><label for="captcha">Letters in the picture</label>
+      <div class="row tight"><img src="{{ captcha.image }}" width="260" height="88" alt="A picture of five letters or digits to type"><button class="btn ghost icon-only" type="button" data-new-captcha title="Another picture" aria-label="Another picture">{{ icon('rotate-cw') }}</button></div>
+      <input type="hidden" name="captcha_code" value="{{ captcha.code }}" autocomplete="off">
+      <input id="captcha" name="captcha" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="12"></div>
+    {% endif %}
     <button class="btn primary" type="submit">Create account</button>
   </form>
   <p class="soft">Already registered? <a href="{{ url_for('login') }}">Log in</a></p>
