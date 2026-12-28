@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 # The site and the hoster are separate programs with modules of the same name,
 # so each suite runs in its own process.
-cd "$(dirname "$0")" && python3 test_hoster.py && python3 test_packfix.py && python3 test_router.py \
+cd "$(dirname "$0")" && python3 test_hoster.py && python3 test_packfix.py && python3 test_map.py && python3 test_router.py \
   && python3 test_site.py && python3 test_routing.py && python3 test_updater.py

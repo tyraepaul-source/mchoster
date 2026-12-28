@@ -322,3 +322,20 @@ input[type=color] { padding: 3px !important; cursor: pointer; }
 legend { padding: 0; }
 input:disabled:not([type=checkbox], [type=radio]) { color: var(--faint); background: var(--hover); cursor: not-allowed; }
 .console input:disabled { background: none !important; }
+
+/* ---- the map of a world ---- */
+.map { position: fixed; inset: 0; overflow: hidden; background: var(--hover); }
+.map canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.map canvas.held { cursor: grabbing; }
+.map canvas:focus-visible { outline-offset: -2px; }
+.map .panel { position: absolute; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: 0 4px 16px #0002; }
+.map .about { top: 12px; left: 12px; display: grid; gap: 8px; width: min(320px, calc(100% - 24px)); padding: 14px 16px; }
+.map .about summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; list-style: none; cursor: pointer; }
+.map .about summary::-webkit-details-marker { display: none; }
+.map .about summary .icon { color: var(--faint); transform: rotate(90deg); transition: transform .15s; }
+.map .about details[open] summary .icon { transform: rotate(-90deg); }
+.map .about h1 { font-size: 16px; letter-spacing: -.01em; }
+.map .zoom { right: 12px; bottom: 12px; display: grid; padding: 4px; gap: 2px; }
+.map .where { left: 12px; bottom: 12px; padding: 4px 10px; font-size: 13px; color: var(--soft); }
+.map .empty-map { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--soft); pointer-events: none; }
+.said { white-space: pre-line; overflow-wrap: anywhere; }

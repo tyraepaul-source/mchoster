@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import db
 import hosters as hoster_api
+import pages
 import properties
 from hosters import HosterError
 
@@ -65,6 +66,7 @@ def poll(hoster) -> dict:
             live = snap["servers"].get(row["hoster_server_id"])
             if not live:
                 continue
+            pages.sync(hoster, row, live)
             spec = live["spec"]
             new = (live["status"], live["error"], live["host_port"], spec.get("version") or "",
                    spec.get("loader") or "", spec.get("loader_version") or "")

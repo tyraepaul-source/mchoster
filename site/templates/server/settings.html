@@ -32,6 +32,32 @@
 {% elif srv.live.status not in ('missing',) %}
 <p class="soft">Game settings are available once the server is installed and its hoster is reachable.</p>
 {% endif %}
+{% if srv.web_page %}
+<form class="card" id="page" data-conditional method="post" action="{{ url_for('server_page_settings', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Public page</h2><p>Anyone with the link can open it, without an account: <a class="link" href="//{{ srv.web_page }}">{{ srv.web_page }}</a></p></header>
+  <div class="body">
+    <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+      <label class="choice"><input type="radio" name="show" value="info" {{ 'checked' if srv.page.show == 'info' }}>{{ icon('server') }}<b>Server information</b><small>How to join, and what you choose below</small></label>
+      <label class="choice"><input type="radio" name="show" value="map" {{ 'checked' if srv.page.show == 'map' }} {{ 'disabled' if srv.preset == 'bedrock' }}>{{ icon('map') }}<b>Map of the world</b><small>{{ 'Not available for Bedrock servers' if srv.preset == 'bedrock' else 'Everything explored so far, seen from above' }}</small></label>
+      <label class="choice"><input type="radio" name="show" value="off" {{ 'checked' if srv.page.show == 'off' }}>{{ icon('x') }}<b>Nothing</b><small>The link stops working</small></label>
+    </div>
+    <div class="note" data-when="show=map" hidden>{{ icon('map') }}<span>Visitors can see every place anyone has explored, including hidden bases. Players, mobs and what is underground are never shown. It covers the overworld and is updated every few minutes.{% if map_state %} <b style="font-weight:500">{{ map_state }}</b>{% endif %}</span></div>
+    <fieldset class="stack" data-when="show=info map">
+      <label class="field"><span>Text <span class="faint">(optional)</span></span><textarea name="text" rows="3" maxlength="500" placeholder="Rules, a Discord link, who may join...">{{ srv.page.text }}</textarea></label>
+      <div class="stack sm"><span class="label">Also show</span>
+        <label class="check"><input type="checkbox" name="address" value="1" {{ 'checked' if srv.page.address }}><span>Server address</span></label>
+        <label class="check"><input type="checkbox" name="players" value="1" {{ 'checked' if srv.page.players }}><span>Whether it is online, and how many are playing</span></label>
+        <label class="check"><input type="checkbox" name="type" value="1" {{ 'checked' if srv.page.type }}><span>Minecraft version and type</span></label></div>
+    </fieldset>
+  </div>
+  <footer><button class="btn primary">Save public page</button></footer>
+</form>
+{% elif 'manage_routing' in perms %}
+<section class="card">
+  <header><h2>Public page</h2><p>Every server can have a page for its players, with how to join or a map of the world. First choose its web address under Routing.</p>
+    <a class="btn" href="{{ url_for('routing.addresses') }}">{{ icon('route') }}Choose an address</a></header>
+</section>
+{% endif %}
 {% if able and not srv.copy_kind %}
 <form class="card" id="backups" method="post" action="{{ url_for('server_backup_settings', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Backups</h2><p>{{ backup_text }}</p></header>

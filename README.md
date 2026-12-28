@@ -13,6 +13,7 @@ for friends, or for paying customers.
 - **Admins with limits**: decide which machines, servers and resources each one may use.
 - **Own addresses** for every server, without nginx, if you want.
 - **Add plugins** to Paper servers from Modrinth with one click, and update them.
+- **A public page** for every server: how to join, or a map of the world to zoom around in.
 - **Sell plans** with Stripe, or leave that off.
 
 ## Get started
@@ -235,6 +236,12 @@ the pasted output of `sudo nginx -T` from another.
 `{random_id}.mc.example.com`, and optionally a public page like
 `example.com/server/{random_id}`. They exist only as long as the server. This needs
 one wildcard DNS record, which the page shows and checks.
+
+What the public page shows is chosen under the server's **Settings**: how to join, a map,
+or nothing. The map shows the explored overworld from above. The hoster draws it from the
+saved world, so it needs no plugin or mod and works for every Java server. It
+draws one map at a time at the lowest priority, so games come first. Maps are kept in
+`hoster-data/.maps` and don't count as a server's disk use. Bedrock has none.
 
 What Minecraft allows decides how it is routed. Java sends the domain the player
 typed, so all servers share port 25565, but never a path. Bedrock sends no domain,

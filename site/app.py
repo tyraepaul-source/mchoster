@@ -32,6 +32,7 @@ import fleet
 import hosters as hoster_api
 import limits
 import modpacks
+import pages
 import properties
 import plugins
 import provisioning
@@ -377,6 +378,7 @@ def decorate(row) -> dict:
     srv["address"] = routing.join_address(row) if srv["direct"] else None
     if not srv["address"]:
         srv["address"], srv["direct"] = srv["direct"], None
+    srv["page"] = pages.settings(row)
     return srv
 
 
@@ -535,7 +537,21 @@ def server_settings(server_id):
                            usual_folder=site_cfg.get("backup_dir") or str(backups.standard_folder()),
                            backup_text=backups.describe(srv), able=backups.able(srv["hoster_id"]),
                            kept_here=len(backups.on_site(server_id)),
-                           follower=copies.live_copy(server_id))
+                           follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote))
+
+
+@app.post("/servers/<int:server_id>/page")
+@login_required
+def server_page_settings(server_id):
+    srv, remote = load_server(server_id)
+    try:
+        new = pages.save(srv, remote, request.form)
+        db.audit(actor(), "server.page", f"#{server_id} {srv['name']}: {new['show']}")
+        flash("Saved. The map appears bit by bit while it is drawn." if new["show"] == "map" != srv["page"]["show"]
+              else "Public page saved.", "ok")
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_settings", server_id=server_id) + "#page")
 
 
 @app.post("/servers/<int:server_id>/duplicate")
@@ -1548,13 +1564,28 @@ def admin_audit():
 
 @app.get("/<path:path>")
 def server_page(path):
-    """The page a server gets under Routing > Server addresses. Anyone with the
-    link can see it, so it shows what the server list in the game would."""
+    """The page a server gets under Routing > Server addresses, and the parts of its map.
+    Anyone with the link can see it, so it shows only what its owner chose."""
+    path, part = pages.split(path.rstrip("/"))
     row = db.one(SERVER_SQL + "WHERE s.web_page!='' AND s.web_page=?",
-                 f"{re.sub(r':[0-9]+$', '', request.host).lower()}/{path.rstrip('/')}")
-    if not row:
+                 f"{re.sub(r':[0-9]+$', '', request.host).lower()}/{path}")
+    show = pages.settings(row)["show"] if row else "off"
+    if show == "off" or part and show != "map":
         abort(404)
-    return render_template("server_page.html", srv=decorate(row))
+    if not part:
+        return render_template("server_map.html" if show == "map" else "server_page.html",
+                               srv=decorate(row), path="/" + path)
+    remote = Remote(db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"]), row["hoster_server_id"])
+    try:
+        if part == "map.json":
+            return jsonify(**pages.world(row["id"], remote), **pages.now(decorate(row)))
+        with remote.tile(part) as resp:
+            picture = Response(resp.read(), mimetype="image/png")
+    except HosterError as exc:
+        abort(404 if exc.status == 404 else 502)
+    if request.args.get("v"):                       # another one gets another address
+        picture.headers["Cache-Control"] = "private, max-age=604800"
+    return picture
 
 
 # ---------------------------------------------------------------------- run

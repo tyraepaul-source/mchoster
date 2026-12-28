@@ -11,7 +11,7 @@
         <span>{{ type_label(srv) }}</span>
         <span class="row tight" style="gap:6px" title="The machine this server runs on">{{ icon('hard-drive') }}Running on {% if 'manage_hosters' in perms %}<a class="link" href="{{ url_for('admin_hosters') }}#hoster-{{ srv.hoster_id }}">{{ srv.hoster }}</a>{% else %}{{ srv.hoster }}{% endif %}</span>
         {% if srv.user_id != user.id %}<span class="row tight" style="gap:6px">{{ icon('user') }}{{ srv.owner }}</span>{% endif %}
-        {% if srv.address and live.status != 'missing' %}{{ copy(srv.address, 40) }}{% if srv.web_page %}<a class="link" href="//{{ srv.web_page }}">Public page</a>{% endif %}{% if srv.direct and 'manage_servers' in perms %}<span class="faint">Direct: {{ srv.direct }}</span>{% endif %}{% endif %}
+        {% if srv.address and live.status != 'missing' %}{{ copy(srv.address, 40) }}{% if srv.web_page and srv.page.show != 'off' %}<a class="link" href="//{{ srv.web_page }}">Public page</a>{% endif %}{% if srv.direct and 'manage_servers' in perms %}<span class="faint">Direct: {{ srv.direct }}</span>{% endif %}{% endif %}
       </div>
     </div>
     <div class="row">{{ power(live) }}</div>

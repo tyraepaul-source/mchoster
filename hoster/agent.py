@@ -59,6 +59,7 @@ import paper
 import presets
 import safefs
 import updater
+import worldmap
 from backends import BackendError, is_bedrock
 
 VERSION = updater.installed()    # read once: what runs, not what is on disk by now
@@ -133,7 +134,7 @@ def update(rec, **changes):
 def public(rec) -> dict:
     out = {k: rec.get(k) for k in ("id", "owner", "listing_id", "status", "error", "phase",
                                    "host_port", "created_at", "started_at", "installed")}
-    out["standby"] = bool(rec.get("standby"))
+    out["standby"], out["map"] = bool(rec.get("standby")), bool(rec.get("map"))
     out["spec"] = {k: rec["spec"].get(k) for k in SPEC_KEYS}
     out["live"] = LIVE.get(rec["id"], {})
     job, last = JOBS.get(rec["id"]), rec.get("backup") or {}
@@ -835,6 +836,7 @@ def delete(rec):
         shutil.rmtree(rec["datadir"], ignore_errors=True)
         mirror.discard(rec["id"])
         backup.discard(rec["id"])
+        worldmap.discard(rec["id"])
         with LOCK:
             SERVERS.pop(rec["id"], None)
             LIVE.pop(rec["id"], None)
@@ -1357,6 +1359,17 @@ class Handler(BaseHTTPRequestHandler):
                         rec["throttle"] = str(wait)
                     presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
+        elif rest == ["map"]:
+            if method == "POST":
+                on = bool(self.body().get("on"))
+                if on and not worldmap.able(rec):
+                    raise ApiError("there are no maps of Bedrock servers", 409)
+                if on != bool(rec.get("map")):
+                    update(rec, map=on)
+                    worldmap.look_soon(rec["id"])
+            return self.reply(200, worldmap.status(rec))
+        elif rest == ["tile"] and method == "GET" and rec.get("map"):
+            return self.send_file(*worldmap.tile(rec["id"], q.get("name", "")))
         elif rest == ["export"] and method == "GET":
             if not rec.get("installed"):
                 raise ApiError("the server is not installed yet", 409)
@@ -1504,6 +1517,7 @@ def main():
     if came_on and cfg.startup() == "all":
         start_everything()
     threading.Thread(target=monitor, daemon=True).start()
+    threading.Thread(target=worldmap.run, args=(SERVERS, log), daemon=True).start()
     log(f"v{VERSION} listening on :{cfg.port()} (backend={BACKEND.name}, reserve "
         f"{cfg.reserve_threads()} threads / {cfg.reserve_ram_gb()} GiB RAM, "
         f"{len(SERVERS)} server(s))")

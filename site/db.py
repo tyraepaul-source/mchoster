@@ -133,6 +133,7 @@ MIGRATIONS = [
     ("servers", "random_id", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "join_host", "TEXT NOT NULL DEFAULT ''"),     # its own address, if any
     ("servers", "web_page", "TEXT NOT NULL DEFAULT ''"),      # domain/path of its public page
+    ("servers", "page_cfg", "TEXT NOT NULL DEFAULT ''"),      # JSON, what that page shows, see pages.py
     ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, admins only; '' = none
     # On a copy only, see copies.py:
     ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows

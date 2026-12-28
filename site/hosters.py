@@ -128,6 +128,18 @@ class Remote:
     def set_properties(self, changes):
         return self._call("POST", "/properties", body=changes)
 
+    # ---- the map on its public page, see pages.py
+
+    def map(self):
+        return self._call("GET", "/map")
+
+    def set_map(self, on):
+        return self._call("POST", "/map", body={"on": on})
+
+    def tile(self, name):
+        """An open response to stream from; the caller closes it."""
+        return _open(self.hoster, "GET", self.base + "/tile", {"name": name})
+
     # ---- backups, see backups.py
 
     def backups(self):

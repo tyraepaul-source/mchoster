@@ -1,6 +1,7 @@
 """Site rules, against a throwaway database and faked hosters."""
 import hashlib
 import hmac
+import io
 import json
 import re
 import sys
@@ -27,6 +28,7 @@ import fleet
 import hosters
 import modpacks
 import billing
+import pages
 import plugins
 import properties
 import subscriptions
@@ -97,6 +99,81 @@ class Status(Base):
         self.assertEqual(fleet.describe(row)["status"], "missing")
         fleet._snap[hid]["ok"] = False
         self.assertEqual(fleet.describe(row)["status"], "unreachable")
+
+
+class PublicPage(Base):
+    def setUp(self):
+        super().setUp()
+        self.hid = self.hoster()
+        self.sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, "
+                          "ram_gb, disk_gb, status, host_port, web_page, created_at) VALUES (?,?,'srv_x','My world',"
+                          "'paper','1.21.4',1,1,1,'running',25600,'localhost/server/abc','2020-01-01 00:00:00')",
+                          self.user("a"), self.hid).lastrowid
+        fleet._snap[self.hid]["servers"]["srv_x"] = {
+            "status": "running", "error": None, "phase": None, "started_at": None, "live": {"players": {"online": 3, "max": 77}}}
+        self.user("b")
+        self.own, self.anyone = self.client("a"), site.app.test_client()
+        pages._worlds.clear()
+        hosters.call = lambda h, m, p, *a, **k: self.sent.append((m, p, k.get("body") or (a[1] if len(a) > 1 else None))) or {
+            "tiles": {"0": {"0,0": 5}}, "spawn": [1, 2], "total": 1, "left": 0, "on": True, "secret": "x"}
+        self.addCleanup(setattr, hosters, "_open", hosters._open)
+        hosters._open = lambda h, m, p, q=None, **k: self.sent.append((p, q)) or io.BytesIO(b"PNG")
+
+    def set(self, **form):
+        return self.post(self.own, f"/servers/{self.sid}/page", **form)
+
+    def test_as_before_until_somebody_changes_it(self):
+        text = self.anyone.get("/server/abc").text
+        for part in ("My world", "3 of 77", ":25600", "1.21.4"):
+            self.assertIn(part, text)
+        self.assertEqual(self.anyone.get("/server/abc/map.json").status_code, 404)
+        self.assertEqual(self.anyone.get("/server/abc/tiles/0/0_0.png").status_code, 404)
+
+    def test_shows_only_what_was_chosen(self):
+        self.set(show="info", text="<b>Hello</b>\r\nthere")
+        text = self.anyone.get("/server/abc").text
+        self.assertIn("&lt;b&gt;Hello&lt;/b&gt;\nthere", text)
+        for part in ("of 77", "Online", ":25600", "1.21.4"):
+            self.assertNotIn(part, text)
+        self.set(show="map")
+        text = self.anyone.get("/server/abc").text
+        self.assertIn('data-map="/server/abc"', text)
+        for part in ("of 77", "Online", ":25600", "1.21.4"):
+            self.assertNotIn(part, text)
+        self.assertEqual(set(self.anyone.get("/server/abc/map.json").json), {"tiles", "spawn", "total", "left"})
+        self.set(show="off")
+        for path in ("", "/map.json", "/tiles/0/0_0.png"):
+            self.assertEqual(self.anyone.get("/server/abc" + path).status_code, 404)
+
+    def test_the_map(self):
+        self.set(show="map", players="1")
+        self.assertIn(("POST", "/servers/srv_x/map", {"on": True}), self.sent)
+        got = self.anyone.get("/server/abc/map.json").json
+        self.assertEqual((got["tiles"], got["online"], got["players"]["online"]), ({"0": {"0,0": 5}}, True, 3))
+        asked = len(self.sent)
+        self.anyone.get("/server/abc/map.json")
+        self.assertEqual(len(self.sent), asked, "many visitors, one question")
+        self.assertEqual(self.anyone.get("/server/abc/tiles/2/-1_0.png?v=5").data, b"PNG")
+        self.assertEqual(self.sent[-1], ("/servers/srv_x/tile", {"name": "2/-1_0"}))
+        for bad in ("tiles/6/0_0.png", "tiles/0/x_0.png", "tiles/0/../../x.png", "other"):
+            self.assertEqual(self.anyone.get("/server/abc/" + bad).status_code, 404)
+
+    def test_who_and_what_may_be_set(self):
+        self.assertEqual(self.post(self.client("b"), f"/servers/{self.sid}/page", show="map").status_code, 404)
+        self.set(show="everything")
+        db.run("UPDATE servers SET preset='bedrock' WHERE id=?", self.sid)
+        self.set(show="map")
+        self.assertEqual(db.one("SELECT page_cfg FROM servers")["page_cfg"], "")
+
+    def test_a_hoster_is_told_again_if_it_missed_it(self):
+        self.set(show="map")
+        row, self.sent[:] = db.one("SELECT * FROM servers"), []
+        hoster = db.one("SELECT * FROM hosters")
+        for live in ({"map": True}, {}):                    # fine already; too old to know
+            pages.sync(hoster, row, live)
+        self.assertEqual(self.sent, [])
+        pages.sync(hoster, row, {"map": False})
+        self.assertEqual(self.sent, [("POST", "/servers/srv_x/map", {"on": True})])
 
 
 class Backups(Base):
