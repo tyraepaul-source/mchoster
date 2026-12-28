@@ -1,0 +1,1025 @@
+#!/usr/bin/env python3
+"""mchoster hoster agent - stdlib-only HTTP API.
+
+Run by ./start-hoster. The site is the only client; everything except
+GET /v1/health needs ``Authorization: Bearer <token>``.
+
+The agent is the authority on two things:
+
+* capacity - every create and start is checked against what is free after the
+  OS reserve (never below 2 threads / 8 GiB), whatever the site asks for;
+* status   - a monitor compares each server with its real container every few
+  seconds, so "running" means Minecraft answered, not that it was once started.
+
+Slow work (installing, starting, stopping) runs in the background: requests
+return at once and the caller watches ``status``:
+
+  provisioning -> starting -> running -> stopping -> stopped
+        |             \\__________|________________-> crashed
+        +-> error (install failed; ``retry`` runs it again)
+  fixing: test starts of a modpack, removing what breaks it (packfix.py)
+  copying: files are arriving from another server (mirror.py)
+
+A *standby* is a live copy of a server that runs elsewhere. It keeps its share of
+the machine free but refuses to start until the site says it is no longer one.
+"""
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import backends
+import config as cfg
+import mirror
+import packfix
+import presets
+import safefs
+from backends import BackendError
+
+VERSION = "0.4.0"
+ACTIVE = ("provisioning", "fixing", "starting", "running", "stopping")
+MONITOR_INTERVAL = 4
+DISK_INTERVAL = 60
+MAX_FILE = 1 << 30
+UPLOAD_TTL = 24 * 3600
+STARTED_AT = time.time()
+
+SERVER_ID = re.compile(r"srv_[0-9a-f]{12}")
+SPEC_KEYS = ("preset", "version", "loader", "loader_version", "vcpus", "ram_gb",
+             "disk_gb", "online_mode", "motd", "modpack", "autofix")
+BIG_BODY = 64 << 20              # lists of every file on a server
+FREEZE_LIMIT = 900               # saving never stays off longer than this
+
+
+class ApiError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def log(msg):
+    sys.stderr.write(f"[hoster] {datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+    sys.stderr.flush()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# -------------------------------------------------------------------- state
+# One in-memory copy guarded by LOCK; the file is only read at startup.
+
+LOCK = threading.RLock()
+SERVERS: dict[str, dict] = {}
+LIVE: dict[str, dict] = {}       # volatile numbers: cpu, memory, players, disk
+OP_LOCKS: dict[str, threading.Lock] = {}
+OP_COUNT: dict[str, int] = {}     # bumped after each operation, see monitor()
+CANCEL: set[str] = set()         # servers whose repair should stop
+BACKEND: backends.Backend | None = None
+
+
+def load_state():
+    path = cfg.state_path()
+    if path.exists():
+        # A damaged file must stop the agent, not silently become "no servers".
+        SERVERS.update(json.loads(path.read_text())["servers"])
+
+
+def save_state():
+    path = cfg.state_path()
+    with LOCK:
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w") as fh:
+            json.dump({"servers": SERVERS}, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+
+def update(rec, **changes):
+    with LOCK:
+        rec.update(changes)
+        save_state()
+
+
+def public(rec) -> dict:
+    out = {k: rec.get(k) for k in ("id", "owner", "listing_id", "status", "error", "phase",
+                                   "host_port", "created_at", "started_at", "installed")}
+    out["standby"] = bool(rec.get("standby"))
+    out["spec"] = {k: rec["spec"].get(k) for k in SPEC_KEYS}
+    out["live"] = LIVE.get(rec["id"], {})
+    return out
+
+
+# ----------------------------------------------------------------- capacity
+
+def total_ram_gb() -> int:
+    with open("/proc/meminfo") as fh:
+        for line in fh:
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) // (1024 * 1024)
+    return 0
+
+
+def holds_capacity(rec) -> bool:
+    """Sold servers keep their share while stopped, so a customer can always
+    start again, and so does a standby, or it couldn't take over. Others that
+    an admin created only count while active."""
+    return rec["status"] in ACTIVE or bool(rec.get("listing_id") or rec.get("standby"))
+
+
+def capacity(excluding=None) -> dict:
+    with LOCK:
+        recs = [r for r in SERVERS.values() if r["id"] != excluding]
+        held = [r["spec"] for r in recs if holds_capacity(r)]
+        running = sum(r["status"] == "running" for r in recs)
+        # Disk is promised to every server, including the part not yet used.
+        promised = sum(max(0, int(r["spec"]["disk_gb"])
+                           - LIVE.get(r["id"], {}).get("disk_bytes", 0) // 1024 ** 3)
+                       for r in recs)
+    threads = sum(int(s["vcpus"]) for s in held)
+    ram = sum(int(s["ram_gb"]) for s in held)
+    tt, tr = os.cpu_count() or 1, total_ram_gb()
+    du = shutil.disk_usage(cfg.data_root())
+    return {
+        "total_threads": tt, "total_ram_gb": tr, "total_disk_gb": du.total // 1024 ** 3,
+        "reserve_threads": cfg.reserve_threads(), "reserve_ram_gb": cfg.reserve_ram_gb(),
+        "allocated_threads": threads, "allocated_ram_gb": ram,
+        "available_threads": max(0, tt - cfg.reserve_threads() - threads),
+        "available_ram_gb": max(0, tr - cfg.reserve_ram_gb() - ram),
+        "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
+        "backend": BACKEND.name, "isolated": BACKEND.isolated,
+        "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
+    }
+
+
+def require_room(spec, excluding=None, disk=True):
+    cap = capacity(excluding)
+    for need, have, unit in ((spec["vcpus"], cap["available_threads"], "threads"),
+                             (spec["ram_gb"], cap["available_ram_gb"], "GiB of RAM"),
+                             (spec["disk_gb"] if disk else 0, cap["available_disk_gb"],
+                              "GiB of disk")):
+        if need > have:
+            raise ApiError(f"not enough room: needs {need} {unit}, {have} available", 409)
+
+
+def alloc_port() -> int:
+    used = {r["host_port"] for r in SERVERS.values()}
+    for port in range(*cfg.MC_PORT_RANGE):
+        if port in used:
+            continue
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+    raise ApiError("no free Minecraft ports", 409)
+
+
+# ---------------------------------------------------------------- lifecycle
+
+def in_background(rec, fn, *args):
+    """Run fn holding the server's operation lock; refuse if one is running."""
+    lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
+    if not lock.acquire(blocking=False):
+        raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+
+    def run():
+        try:
+            fn(rec, *args)
+        except Exception as exc:
+            if not isinstance(exc, (BackendError, presets.InstallError, safefs.FsError)):
+                log(traceback.format_exc())
+            log(f"{rec['id']}: {exc}")
+            if rec["id"] in SERVERS:
+                update(rec, status="stopped" if rec.get("installed") else "error",
+                       error=str(exc)[:800], phase=None)
+        finally:
+            OP_COUNT[rec["id"]] = OP_COUNT.get(rec["id"], 0) + 1
+            lock.release()
+    threading.Thread(target=run, daemon=True).start()
+
+
+def do_install(rec, curseforge_key=None):
+    datadir = Path(rec["datadir"])
+    path = backends.log_path(rec["id"])
+    path.write_text("")
+
+    def say(msg):
+        rec["phase"] = msg
+        with open(path, "a") as fh:
+            fh.write(f"[mchoster] {msg}\n")
+
+    try:
+        shutil.rmtree(datadir, ignore_errors=True)
+        presets.install(rec["spec"], datadir, say,
+                        lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
+                        cfg.data_root() / ".uploads", curseforge_key)
+    except Exception as exc:
+        say(f"Installation failed: {exc}")
+        raise
+    update(rec, installed=True, phase=None)
+    if rec["spec"]["preset"] == "modpack" and rec["spec"].get("autofix"):
+        # An author's own server pack is only touched if it fails to start.
+        official = bool((rec["spec"].get("modpack") or {}).get("manifest_url"))
+        do_fix(rec, client_only=not official)
+    else:
+        do_start(rec)
+
+
+def do_fix(rec, client_only=True):
+    CANCEL.discard(rec["id"])
+    update(rec, status="fixing", error=None, started_at=now_iso())
+    path = backends.log_path(rec["id"])
+    path.write_text("")
+
+    def say(msg):
+        rec["phase"] = msg
+        with open(path, "a") as fh:
+            fh.write(f"[mchoster] {msg}\n")
+        log(f"{rec['id']}: fix: {msg}")
+
+    fixer = packfix.Fixer(rec, BACKEND, ping, say, save_state, lambda: rec["id"] in CANCEL)
+    try:
+        if client_only:
+            fixer.remove_client_only()
+        ok = fixer.repair()
+    except packfix.Stopped:
+        BACKEND.kill(rec)
+        fixer.finish(False, "Stopped before it was done. Changes made so far are kept.")
+        update(rec, status="stopped", phase=None)
+        return
+    except Exception as exc:
+        BACKEND.kill(rec)
+        known = isinstance(exc, (BackendError, presets.InstallError, safefs.FsError))
+        fixer.finish(False, str(exc) if known else "Something went wrong while fixing.")
+        raise
+    if ok:
+        update(rec, status="starting", phase=None, started_at=now_iso())
+    else:
+        update(rec, status="crashed", phase=None, error=rec["packfix"]["summary"])
+
+
+def do_start(rec):
+    # The owner may have edited these; the port mapping depends on them.
+    presets.set_properties(Path(rec["datadir"]), {
+        "server-port": BACKEND.server_port(rec), "server-ip": ""})
+    # Set before launching: the monitor skips servers whose op lock is held.
+    update(rec, status="starting", error=None, phase=None, started_at=now_iso())
+    BACKEND.launch(rec)
+
+
+def do_stop(rec, error=None):
+    update(rec, status="stopping", error=None)
+    BACKEND.stop(rec)
+    LIVE.get(rec["id"], {}).pop("players", None)
+    update(rec, status="stopped", error=error)
+
+
+def do_restart(rec):
+    do_stop(rec)
+    do_start(rec)
+
+
+def action(rec, name, body):
+    status = rec["status"]
+    if rec.get("standby"):
+        raise ApiError("this is a live copy of another server - unlink it first", 409)
+    if status == "copying":
+        raise ApiError("the server is still being copied", 409)
+    if name == "retry":
+        if rec.get("installed"):
+            raise ApiError("the server is already installed", 409)
+        with LOCK:
+            require_room(rec["spec"], excluding=rec["id"])
+            in_background(rec, do_install, body.get("curseforge_key"))
+            update(rec, status="provisioning", error=None)
+        return
+    if not rec.get("installed"):
+        raise ApiError("the server is not installed yet", 409)
+    if status == "fixing":
+        if name != "stop":
+            raise ApiError("the pack is being fixed - stop that first", 409)
+        CANCEL.add(rec["id"])
+        rec["phase"] = "Stopping"
+        return
+    if name == "fix":
+        if rec["spec"]["preset"] in ("vanilla", "paper"):
+            raise ApiError("this server has no mods", 409)
+        if status in ACTIVE:
+            raise ApiError("stop the server first", 409)
+        with LOCK:
+            require_room(rec["spec"], excluding=rec["id"], disk=False)
+            in_background(rec, do_fix)
+            update(rec, status="fixing", phase="Preparing", error=None)
+    elif name == "start":
+        if status in ("starting", "running"):
+            raise ApiError("the server is already running", 409)
+        with LOCK:
+            require_room(rec["spec"], excluding=rec["id"], disk=False)
+            in_background(rec, do_start)
+            update(rec, status="starting", error=None)
+    elif name == "stop":
+        if status not in ("starting", "running"):
+            raise ApiError("the server is not running", 409)
+        with LOCK:  # holding LOCK keeps the thread's own updates after ours
+            in_background(rec, do_stop)
+            update(rec, status="stopping")
+    elif name == "restart":
+        with LOCK:
+            require_room(rec["spec"], excluding=rec["id"], disk=False)
+            in_background(rec, do_restart)
+            update(rec, status="stopping")
+
+
+def create(body) -> dict:
+    sid = body.get("id") or "srv_" + secrets.token_hex(6)
+    if not SERVER_ID.fullmatch(sid):
+        raise ApiError("invalid server id")
+    raw = body.get("spec") or {}
+    spec = {k: raw.get(k) for k in SPEC_KEYS}
+    try:
+        for k in ("vcpus", "ram_gb", "disk_gb"):
+            spec[k] = int(spec[k])
+            if spec[k] < 1:
+                raise ValueError
+    except (TypeError, ValueError):
+        raise ApiError("vcpus, ram_gb and disk_gb must be whole numbers of 1 or more")
+    if spec["preset"] not in presets.PRESETS:
+        raise ApiError(f"unknown preset {spec['preset']!r}")
+    for k in ("version", "loader_version"):
+        if spec[k] and not re.fullmatch(r"[\w.+\-]{1,64}", str(spec[k])):
+            raise ApiError(f"invalid {k}")
+    if spec["preset"] != "modpack" and not spec["version"]:
+        raise ApiError("a Minecraft version is required")
+    with LOCK:
+        if sid in SERVERS:
+            return SERVERS[sid]     # the site retried a request we already took
+        require_room(spec)
+        rec = {"id": sid, "owner": body.get("owner"), "listing_id": body.get("listing_id"),
+               "spec": spec, "status": "provisioning", "phase": "Preparing",
+               "host_port": alloc_port(), "datadir": str(cfg.data_root() / sid),
+               "created_at": now_iso(), "started_at": None, "error": None, "installed": False}
+        SERVERS[sid] = rec
+        save_state()
+    in_background(rec, do_install, body.get("curseforge_key"))
+    return rec
+
+
+# ------------------------------------------------------------------- copies
+
+def create_copy(body) -> dict:
+    """A server whose files will come from another one."""
+    sid, spec = body.get("id") or "", body.get("spec") or {}
+    if not SERVER_ID.fullmatch(sid):
+        raise ApiError("invalid server id")
+    try:
+        spec = {**{k: spec.get(k) for k in SPEC_KEYS}, "java": int(spec["java"]),
+                "launch": [str(a) for a in spec["launch"]], "flags": [str(a) for a in spec["flags"]],
+                **{k: int(spec[k]) for k in ("vcpus", "ram_gb", "disk_gb")}}
+        if min(spec["vcpus"], spec["ram_gb"], spec["disk_gb"]) < 1 or spec["preset"] not in presets.PRESETS:
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ApiError("invalid server details") from exc
+    standby = bool(body.get("standby"))
+    with LOCK:
+        if sid in SERVERS:
+            return SERVERS[sid]
+        cap = capacity()
+        if spec["vcpus"] > cap["total_threads"] - cap["reserve_threads"] \
+                or spec["ram_gb"] > cap["total_ram_gb"] - cap["reserve_ram_gb"]:
+            raise ApiError("this machine is too small to ever run a server of this size", 409)
+        # A plain copy is not started, so for now it only needs disk.
+        require_room(spec if standby else {**spec, "vcpus": 0, "ram_gb": 0})
+        rec = {"id": sid, "owner": body.get("owner"), "listing_id": body.get("listing_id"),
+               "spec": spec, "status": "copying", "phase": None, "standby": standby,
+               "host_port": alloc_port(), "datadir": str(cfg.data_root() / sid),
+               "created_at": now_iso(), "started_at": None, "error": None, "installed": False}
+        SERVERS[sid] = rec
+        save_state()
+    return rec
+
+
+def receiving(rec, fn, *args):
+    """Run fn, which changes the files of a copy that is not running."""
+    lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
+    if not lock.acquire(timeout=10):
+        raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+    try:
+        if not (rec["status"] == "copying" or rec.get("standby")) or rec["status"] in ACTIVE \
+                or rec["id"] not in SERVERS:
+            raise ApiError("this server is not a copy that can be updated", 409)
+        return fn(rec, *args)
+    finally:
+        lock.release()
+
+
+def finish_copy(rec, fix_report, loose):
+    mirror.apply(rec, loose)
+    # Whatever ended its last run, these are new files.
+    changes = {"installed": True, "phase": None, "status": "stopped", "error": None}
+    if isinstance(fix_report, dict):
+        changes["packfix"] = fix_report
+    update(rec, **changes)
+
+
+def set_standby(rec, on, listing_id=None):
+    update(rec, standby=on, listing_id=listing_id)
+    if on and rec["status"] in ("starting", "running"):
+        with LOCK:
+            in_background(rec, do_stop)
+            update(rec, status="stopping")
+    elif on and rec["status"] == "fixing":
+        CANCEL.add(rec["id"])
+
+
+SAVE_OFF = re.compile(r"\]: (Automatic saving is now disabled|Saving is already turned off"
+                      r"|Turned off world auto-saving)")
+SAVED = re.compile(r"\]: Saved the (game|world)\b")
+
+
+def freeze(rec, on) -> dict:
+    """Have a running server write everything out and then leave its files alone
+    while they are copied. Undone by the monitor if nobody does."""
+    if rec["status"] in ("starting", "stopping", "provisioning", "fixing"):
+        raise ApiError(f"the server is busy ({rec['status']})", 409)
+    if rec["status"] != "running":
+        rec.pop("frozen", None)
+        return {"running": False}
+    if not on:
+        BACKEND.command(rec, "save-on")
+        rec.pop("frozen", None)
+        save_state()
+        return {"running": True}
+    update(rec, frozen=time.time() + FREEZE_LIMIT)
+    if BACKEND.name == "simulated":
+        return {"running": True}
+
+    def last_off():
+        lines = BACKEND.tail(rec, 2000)
+        return next((lines[i:] for i in reversed(range(len(lines))) if SAVE_OFF.search(lines[i])), [])
+    before = last_off()[:1]
+    BACKEND.command(rec, "save-off")
+    # Not "save-all flush": that halts the game until the disk is done. This way
+    # the last files land a moment later, which the caller's next pass notices.
+    BACKEND.command(rec, "save-all")
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        time.sleep(0.5)
+        # Our own "saving is off" line, and a "saved" after it.
+        since = last_off()
+        if since[:1] != before and any(SAVED.search(ln) for ln in since):
+            return {"running": True}
+        if rec["status"] != "running":
+            break
+    freeze(rec, False)
+    raise ApiError("the server didn't confirm that it saved its world", 409)
+
+
+def thaw_forgotten():
+    for rec in list(SERVERS.values()):
+        if rec.get("frozen") and time.time() > rec["frozen"] and idle(rec):
+            log(f"{rec['id']}: saving was left off, turning it back on")
+            try:
+                freeze(rec, False)
+            except (ApiError, BackendError):
+                pass
+
+
+def delete(rec):
+    CANCEL.add(rec["id"])
+    lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
+    if not lock.acquire(timeout=20):
+        raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+    try:
+        BACKEND.destroy(rec)
+        shutil.rmtree(rec["datadir"], ignore_errors=True)
+        mirror.discard(rec["id"])
+        with LOCK:
+            SERVERS.pop(rec["id"], None)
+            LIVE.pop(rec["id"], None)
+            save_state()
+    except BackendError as exc:
+        raise ApiError(str(exc), 500)
+    finally:
+        lock.release()
+
+
+# ------------------------------------------------------------------ monitor
+
+def _varint(n):
+    out = b""
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def ping(port: int, timeout=2.0) -> dict | None:
+    """Minecraft server-list ping; returns the status document or None."""
+    def packet(data):
+        return _varint(len(data)) + data
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+            s.sendall(packet(b"\x00" + _varint(47) + _varint(9) + b"localhost"
+                             + struct.pack(">H", port) + b"\x01") + packet(b"\x00"))
+            fh = s.makefile("rb")
+
+            def read_varint():
+                value = 0
+                for shift in range(0, 35, 7):
+                    b = fh.read(1)[0]
+                    value |= (b & 0x7F) << shift
+                    if not b & 0x80:
+                        return value
+                raise ValueError
+            read_varint(), read_varint()
+            size = read_varint()
+            return json.loads(fh.read(size)) if 0 < size < 1 << 20 else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def shutting_down() -> bool:
+    """Servers that stop because the machine goes down still count as running,
+    so that they start again with it."""
+    try:
+        out = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() == "stopping"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def check(rec, state):
+    """Bring one record in line with reality."""
+    sid, status = rec["id"], rec["status"]
+    live = LIVE.setdefault(sid, {})
+    up = bool(state and state["running"])
+    if up:
+        if BACKEND.name == "simulated":
+            info = {"players": {"online": 0, "max": 20}}
+        else:
+            info = ping(rec["host_port"])
+        if info:
+            p = info.get("players") or {}
+            live["players"] = {"online": p.get("online", 0), "max": p.get("max", 0),
+                               "names": [x.get("name", "") for x in (p.get("sample") or [])][:20]}
+        if status == "running":
+            return
+        # Owners can disable status replies, so accept the log line as well.
+        # A ping alone may be answered before the world has loaded.
+        ready = (info and (info.get("players") or {}).get("max")) \
+            or any(packfix.DONE.search(ln) for ln in BACKEND.tail(rec, 400))
+        if ready:
+            update(rec, status="running", error=None)
+        elif status != "starting":
+            update(rec, status="starting", error=None)
+        elif packfix.FATAL.search("\n".join(BACKEND.tail(rec, 400))):
+            # Forge reports a fatal error and then sits there. Give it time to
+            # exit or recover, then say what happened instead of "Starting".
+            if time.time() - live.setdefault("fatal_at", time.time()) > 60:
+                live.pop("fatal_at")
+                BACKEND.kill(rec)
+                update(rec, status="crashed", error="The server failed while starting up. "
+                       "The console shows why.")
+    else:
+        for k in ("players", "cpu_pct", "mem_bytes"):
+            live.pop(k, None)
+        if status not in ("starting", "running", "stopping"):
+            return
+        if status != "stopping" and shutting_down():
+            return
+        if state and state["oom"]:
+            update(rec, status="crashed", error="The server ran out of memory. Try fewer "
+                   "plugins or mods, or a plan with more RAM.")
+        elif state and state["exit"] not in (0, 143):
+            update(rec, status="crashed", error=f"The server stopped unexpectedly "
+                   f"(exit code {state['exit']}). The console shows its last output.")
+        elif status == "starting":
+            update(rec, status="crashed", error="The server exited while starting up. "
+                   "The console shows its last output.")
+        else:
+            update(rec, status="stopped", error=None)
+
+
+def idle(rec) -> bool:
+    lock = OP_LOCKS.get(rec["id"])
+    return not (lock and lock.locked())
+
+
+def monitor():
+    last_disk = 0.0
+    pool = ThreadPoolExecutor(8)
+    while True:
+        try:
+            before = [(r, OP_COUNT.get(r["id"], 0)) for r in list(SERVERS.values()) if idle(r)]
+            states = BACKEND.states()
+
+            def visit(item):
+                rec, count = item
+                lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
+                if rec["id"] not in SERVERS or not lock.acquire(blocking=False):
+                    return
+                try:
+                    # Skip if something was started or stopped since `states`
+                    # was taken: the snapshot no longer describes this server.
+                    if OP_COUNT.get(rec["id"], 0) == count:
+                        check(rec, states.get(rec["id"]))
+                finally:
+                    lock.release()
+            list(pool.map(visit, before))
+            thaw_forgotten()
+            up = [sid for sid, s in states.items() if s["running"] and sid in SERVERS]
+            for sid, numbers in BACKEND.stats(up).items():
+                LIVE.setdefault(sid, {}).update(numbers)
+            if time.time() - last_disk > DISK_INTERVAL:
+                last_disk = time.time()
+                check_disks()
+        except Exception:
+            log("monitor: " + traceback.format_exc())
+        time.sleep(MONITOR_INTERVAL)
+
+
+def check_disks():
+    for rec in list(SERVERS.values()):
+        used = safefs.usage_bytes(rec["datadir"])
+        if rec["id"] not in SERVERS:
+            continue
+        LIVE.setdefault(rec["id"], {})["disk_bytes"] = used
+        if used > rec["spec"]["disk_gb"] * 1024 ** 3 and rec["status"] == "running":
+            log(f"{rec['id']}: over its disk allowance, stopping")
+            try:
+                in_background(rec, do_stop, "Stopped: the server used more than its "
+                              f"{rec['spec']['disk_gb']} GiB of disk. Delete some files "
+                              "and start it again.")
+            except ApiError:
+                pass
+    mirror.leftovers(SERVERS)
+    uploads = cfg.data_root() / ".uploads"
+    for f in uploads.glob("*") if uploads.exists() else ():
+        if time.time() - f.stat().st_mtime > UPLOAD_TTL:
+            f.unlink(missing_ok=True)
+
+
+def resume():
+    """After an agent or machine restart: containers that survived are simply
+    picked up; servers that were up but whose container is gone start again."""
+    states = BACKEND.states()
+    for rec in list(SERVERS.values()):
+        if rec["status"] == "provisioning":
+            update(rec, status="error", phase=None,
+                   error="The hoster restarted during installation. Use Retry to run it again.")
+        elif rec["status"] == "fixing":
+            BACKEND.kill(rec)
+            if rec.get("packfix"):
+                rec["packfix"].update(state="stuck", summary="The hoster restarted during the fix.")
+            update(rec, status="stopped", phase=None,
+                   error="The hoster restarted while fixing the pack. Run it again from Mods.")
+        elif rec["status"] in ("starting", "running") and not rec.get("standby") \
+                and not states.get(rec["id"], {}).get("running"):
+            log(f"{rec['id']}: was running before the restart, starting it again")
+            in_background(rec, do_start)
+
+
+def machine_restarted() -> bool:
+    """Whether the machine itself was restarted since the agent last ran."""
+    try:
+        now = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return False
+    path = cfg.data_root() / ".boot"
+    before = path.read_text().strip() if path.exists() else now
+    path.write_text(now)
+    return now != before
+
+
+def start_everything():
+    """The "start every server" choice for when the machine comes on."""
+    for rec in list(SERVERS.values()):
+        if rec.get("installed") and not rec.get("standby") and rec["status"] in ("stopped", "crashed"):
+            try:
+                action(rec, "start", {})
+            except ApiError as exc:
+                log(f"{rec['id']}: not started with the machine: {exc}")
+                update(rec, error=f"Not started when the machine came on: {exc}")
+
+
+def set_startup(mode):
+    """off: nothing starts by itself. running: whatever ran when the machine went
+    down. all: every server."""
+    if mode not in cfg.STARTUP:
+        raise ApiError("unknown startup choice")
+    try:
+        r = subprocess.run([str(cfg.PROJECT_DIR / "start-hoster"), "autostart", "off" if mode == "off" else "on"],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ApiError("start-hoster could not be run on this machine", 409) from exc
+    if r.returncode:
+        raise ApiError(re.sub(r"\x1b\[[\d;]*m|^\[hoster\] ", "", r.stderr).strip()[-300:]
+                       or "this could not be set up", 409)
+    cfg.save({**cfg.load(), "startup": mode})
+
+
+# --------------------------------------------------------------------- http
+
+def is_protected(rel: str) -> bool:
+    parts = safefs.split(rel)
+    return bool(parts) and (parts[0] in ("libraries", "versions") or (len(parts) == 1 and parts[0] in (
+        "server.jar", "fabric-server-launch.jar", "eula.txt")))
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "mchoster-hoster"
+    sys_version = ""
+    timeout = 120
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def reply(self, status, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self, limit=1 << 20) -> dict:
+        length = self.length(limit)
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            raise ApiError("invalid JSON")
+        if not isinstance(data, dict):
+            raise ApiError("invalid JSON")
+        return data
+
+    def length(self, limit) -> int:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError("invalid Content-Length")
+        if not 0 <= n <= limit:
+            raise ApiError("too large", 413)
+        self.body_read = True
+        return n
+
+    def drain(self):
+        """Closing with an unread body resets the connection, and the caller
+        would never see our error message."""
+        n = self.headers.get("Content-Length") or "0"
+        if not self.body_read and n.isdigit() and int(n) <= 1 << 20:
+            self.rfile.read(int(n))
+
+    def handle_method(self):
+        self.close_connection = True
+        self.body_read = False
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        parts = [p for p in url.path.split("/") if p]
+        try:
+            if (self.command, url.path) == ("GET", "/v1/health"):
+                return self.reply(200, {"ok": True, "version": VERSION})
+            auth = self.headers.get("Authorization", "")
+            if not cfg.verify_token(auth[7:].strip() if auth[:7].lower() == "bearer " else ""):
+                raise ApiError("the control token was not accepted", 401)
+            if parts[:1] != ["v1"]:
+                raise ApiError("unknown endpoint", 404)
+            self.route(self.command, parts[1:], q)
+        except (ApiError, safefs.FsError) as exc:
+            self.drain()
+            self.reply(exc.status, {"error": str(exc)})
+        except (BackendError, presets.InstallError) as exc:
+            self.reply(400, {"error": str(exc)})
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+        except Exception:
+            log(traceback.format_exc())
+            self.reply(500, {"error": "internal hoster error - see the hoster log"})
+
+    do_GET = do_POST = do_PUT = do_DELETE = handle_method
+
+    def route(self, method, parts, q):
+        if (method, parts) == ("GET", ["overview"]):
+            with LOCK:
+                servers = [public(r) for r in SERVERS.values()]
+            return self.reply(200, {"capacity": capacity(), "servers": servers})
+        if (method, parts) == ("GET", ["versions"]):
+            return self.reply(200, {"versions": presets.list_versions(q.get("kind", ""),
+                                                                      q.get("mc"))})
+        if (method, parts) == ("POST", ["servers"]):
+            body = self.body()
+            return self.reply(202, public(create_copy(body) if body.get("copy") else create(body)))
+        if (method, parts) == ("POST", ["startup"]):
+            set_startup(self.body().get("mode"))
+            return self.reply(200, {"ok": True})
+        if (method, parts) == ("PUT", ["uploads"]):
+            uploads = cfg.data_root() / ".uploads"
+            uploads.mkdir(exist_ok=True)
+            uid = secrets.token_hex(12)
+            safefs.write(uploads, f"{uid}.zip", self.rfile, self.length(MAX_FILE))
+            return self.reply(201, {"upload_id": uid})
+        if len(parts) >= 2 and parts[0] == "servers":
+            rec = SERVERS.get(parts[1])
+            if not rec:
+                raise ApiError("this hoster has no such server", 404)
+            return self.server_route(method, rec, parts[2:], q)
+        raise ApiError("unknown endpoint", 404)
+
+    def server_route(self, method, rec, rest, q):
+        if not rest:
+            if method == "GET":
+                return self.reply(200, public(rec))
+            if method == "DELETE":
+                delete(rec)
+                return self.reply(200, {"ok": True})
+        elif rest == ["console"]:
+            if method == "GET":
+                try:
+                    n = min(2000, max(1, int(q.get("tail", 200))))
+                except ValueError:
+                    n = 200
+                installing = not rec.get("installed")
+                lines = (backends.tail_file(backends.log_path(rec["id"]), n) if installing
+                         else BACKEND.tail(rec, n))
+                return self.reply(200, {"lines": lines})
+            if method == "POST":
+                cmd = " ".join(str(self.body().get("command", "")).split())[:1000]
+                if not cmd:
+                    raise ApiError("empty command")
+                if rec["status"] not in ("starting", "running"):
+                    raise ApiError("the server is not running", 409)
+                BACKEND.command(rec, cmd)
+                return self.reply(200, {"ok": True})
+        elif rest == ["files"] and method == "GET":
+            return self.reply(200, {"entries": [
+                {**e, "protected": is_protected(f"{q.get('path', '')}/{e['name']}")}
+                for e in safefs.listdir(rec["datadir"], q.get("path", ""))]})
+        elif rest == ["file"]:
+            return self.file_route(method, rec, q.get("path", ""))
+        elif rest == ["folder"] and method == "POST":
+            self.writable(rec, q.get("path", ""))
+            safefs.mkdir(rec["datadir"], q.get("path", ""))
+            return self.reply(200, {"ok": True})
+        elif rest == ["mods"]:
+            if method == "GET":
+                report = rec.get("packfix") or {}
+                return self.reply(200, {"mods": packfix.listing(rec), "report": {
+                    k: report.get(k) for k in ("state", "steps", "summary")} if report else None})
+            if method == "POST":
+                self.writable(rec, "mods")
+                if rec["status"] == "fixing":
+                    raise ApiError("the pack is being fixed right now", 409)
+                data = self.body()
+                file, on = str(data.get("file", "")), bool(data.get("enabled"))
+                if len(safefs.split(file)) != 1 or not file.lower().endswith(".jar"):
+                    raise ApiError("invalid mod")
+                a, b = (packfix.OFF, packfix.MODS) if on else (packfix.MODS, packfix.OFF)
+                safefs.move(rec["datadir"], f"{a}/{file}", f"{b}/{file}")
+                reasons = rec.setdefault("packfix", {}).setdefault("reasons", {})
+                reasons.pop(file, None) if on else reasons.update({file: "switched off by hand"})
+                save_state()
+                return self.reply(200, {"ok": True})
+        elif rest == ["properties"]:
+            if method == "GET":
+                return self.reply(200, {"properties": presets.parse_properties(
+                    safefs.read_text(rec["datadir"], "server.properties"))})
+            if method == "POST":
+                self.writable(rec, "server.properties")
+                changes = self.body()
+                if any(not re.fullmatch(r"[a-z0-9.\-]{1,64}", k) for k in changes):
+                    raise ApiError("invalid property name")
+                presets.set_properties(Path(rec["datadir"]), changes)
+                return self.reply(200, {"ok": True})
+        elif rest == ["export"] and method == "GET":
+            if not rec.get("installed"):
+                raise ApiError("the server is not installed yet", 409)
+            return self.reply(200, {"spec": rec["spec"], "packfix": rec.get("packfix")})
+        elif rest == ["listing"] and method == "GET":
+            found = mirror.listing(rec["datadir"])
+            return self.reply(200, {"files": found["files"], "dirs": found["dirs"]})
+        elif rest == ["pack"] and method == "POST":
+            paths = self.body(BIG_BODY).get("paths")
+            length, send = mirror.pack(rec["datadir"], paths if isinstance(paths, list) else [])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return send(self.wfile.write)
+        elif rest == ["plan"] and method == "POST":
+            return self.reply(200, {"need": receiving(rec, mirror.plan, self.body(BIG_BODY))})
+        elif rest == ["unpack"] and method == "PUT":
+            n = self.length(rec["spec"]["disk_gb"] * 1024 ** 3 + BIG_BODY)
+            receiving(rec, mirror.unpack, self.rfile, n)
+            return self.reply(200, {"ok": True})
+        elif rest == ["apply"] and method == "POST":
+            data = self.body(BIG_BODY)
+            receiving(rec, finish_copy, data.get("packfix"), bool(data.get("loose")))
+            return self.reply(200, public(rec))
+        elif rest == ["freeze"] and method == "POST":
+            return self.reply(200, freeze(rec, bool(self.body().get("on"))))
+        elif rest == ["standby"] and method == "POST":
+            data = self.body()
+            set_standby(rec, bool(data.get("on")), data.get("listing_id"))
+            return self.reply(200, public(rec))
+        elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "restart", "retry", "fix"):
+            action(rec, rest[0], self.body())
+            return self.reply(202, public(rec))
+        raise ApiError("unknown endpoint", 404)
+
+    @staticmethod
+    def writable(rec, path):
+        if not rec.get("installed"):
+            raise ApiError("the server is still being installed", 409)
+        if rec.get("standby"):
+            raise ApiError("this is a live copy, so changes belong on the original", 409)
+        if is_protected(path):
+            raise ApiError("this file is managed by mchoster and can't be changed", 403)
+
+    def file_route(self, method, rec, path):
+        base = rec["datadir"]
+        if method == "GET":
+            fh, size = safefs.open_read(base, path)
+            with fh:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                # The file may grow or shrink meanwhile: send exactly `size`.
+                left = size
+                while left and (chunk := fh.read(min(safefs.CHUNK, left))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            return
+        self.writable(rec, path)
+        if method == "PUT":
+            n = self.length(MAX_FILE)
+            used = safefs.usage_bytes(base)
+            if used + n > rec["spec"]["disk_gb"] * 1024 ** 3:
+                raise ApiError("not enough disk left on this server", 413)
+            safefs.write(base, path, self.rfile, n)
+            return self.reply(200, {"ok": True})
+        if method == "DELETE":
+            safefs.delete(base, path)
+            return self.reply(200, {"ok": True})
+        raise ApiError("unknown endpoint", 404)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
+def main():
+    global BACKEND
+    cfg.data_root().mkdir(parents=True, exist_ok=True)
+    if not cfg.token_hash():
+        log("FATAL: no token configured. Run ./start-hoster first.")
+        return 1
+    try:
+        load_state()
+        BACKEND = backends.select_backend()
+        BACKEND.prepare()
+    except (BackendError, ValueError, KeyError) as exc:
+        log(f"FATAL: {exc}")
+        return 1
+    server = Server(("0.0.0.0", cfg.port()), Handler)
+    came_on = machine_restarted()
+    resume()
+    if came_on and cfg.startup() == "all":
+        start_everything()
+    threading.Thread(target=monitor, daemon=True).start()
+    log(f"v{VERSION} listening on :{cfg.port()} (backend={BACKEND.name}, reserve "
+        f"{cfg.reserve_threads()} threads / {cfg.reserve_ram_gb()} GiB RAM, "
+        f"{len(SERVERS)} server(s))")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

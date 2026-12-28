@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, tone, ago, csrf_field with context %}
+{% block title %}My orders{% endblock %}
+{% block content %}
+<div class="head"><h1>My orders</h1></div>
+{% if orders %}
+<div class="card"><table class="table responsive"><thead><tr><th>Order</th><th>Status</th><th>Price</th><th>Placed</th><th></th></tr></thead><tbody>
+{% for o in orders %}
+<tr><td class="full"><span style="font-weight:500">{{ o.plan }}</span><small>#{{ o.id }}</small></td>
+  <td data-label="Status">{% if o.status == 'pending_payment' and not stripe %}{{ tone(('Waiting for approval', 'busy')) }}{% elif o.status == 'paid' %}{{ tone(('Paid, server coming', 'busy')) }}{% else %}{{ tone(ORDER_STATUS[o.status]) }}{% endif %}</td>
+  <td data-label="Price" class="num">{{ o.amount_cents|money }}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
+  <td class="end"><div class="row">
+  {% if o.server_id %}<a class="btn sm" href="{{ url_for('server_console', server_id=o.server_id) }}">Open server</a>{% endif %}
+  {% if o.status == 'pending_payment' %}
+    {% if stripe %}<form method="post" action="{{ url_for('order_action', order_id=o.id, action='pay') }}">{{ csrf_field() }}<button class="btn primary sm">Pay now</button></form>{% endif %}
+    <form method="post" action="{{ url_for('order_action', order_id=o.id, action='cancel') }}">{{ csrf_field() }}<button class="btn sm">Cancel</button></form>
+  {% endif %}</div></td></tr>
+{% endfor %}</tbody></table></div>
+{% else %}<div class="empty">{{ icon('receipt') }}<h2>No orders yet</h2><p>Orders you place show up here.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a></div>{% endif %}
+{% endblock %}

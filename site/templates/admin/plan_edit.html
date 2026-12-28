@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_ui.html" import csrf_field with context %}
+{% block title %}{{ plan.name if plan else 'New plan' }}{% endblock %}
+{% block width %}narrow{% endblock %}
+{% macro val(key, default='') %}{{ form.get(key) if form else (plan[key] if plan else default) }}{% endmacro %}
+{% block content %}
+<div class="head"><div><h1>{{ 'Edit ' ~ plan.name if plan else 'New plan' }}</h1>{% if plan %}<p>Changes apply to new orders. Existing servers stay as they are.</p>{% endif %}</div></div>
+<form method="post" class="stack" style="gap:24px">{{ csrf_field() }}
+  <div class="stack">
+    <label class="field"><span>Name</span><input name="name" value="{{ val('name') }}" maxlength="60" required placeholder="Fast server, 4 threads"></label>
+    <label class="field"><span>Description <span class="faint">(optional)</span></span><input name="description" value="{{ val('description') }}" maxlength="500"></label>
+  </div>
+  <section class="stack"><h2>What does it run?</h2>{% set any_option = True %}{% set keep = type_label(plan) if plan and plan.preset != 'any' else None %}{% include "_type_picker.html" %}</section>
+  <section class="stack"><h2>Size</h2><div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ val('vcpus', 4) }}" required></label>
+    <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ val('ram_gb', 12) }}" required></label>
+    <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" value="{{ val('disk_gb', 20) }}" required></label></div></section>
+  <section class="stack"><h2>Which hosters can run it?</h2>
+    <div class="stack sm">{% set picked = form.getlist('hoster_ids')|map('int')|list if form else selected %}
+    {% for h, state in hosters %}{% set c = state.capacity %}
+    <label class="check" data-free="{{ (c.available_threads or 0) if state.ok else 0 }},{{ (c.available_ram_gb or 0) if state.ok else 0 }},{{ (c.available_disk_gb or 0) if state.ok else 0 }}"><input type="checkbox" name="hoster_ids" value="{{ h.id }}" {{ 'checked' if h.id in picked }}>
+      <span>{{ h.name }}{% if h.status != 'live' %} <span class="badge">{{ HOSTER_STATUS[h.status][0] }}: not used for orders</span>{% endif %}<small>{% if state.ok %}{{ c.available_threads|threads }}, {{ c.available_ram_gb }} GB RAM free{% if not c.isolated %}. Not isolated, so orders are never placed here{% endif %}{% else %}Can't be reached{% endif %}</small><small data-fit></small></span></label>
+    {% else %}<p class="soft">Add a hoster first.</p>{% endfor %}</div></section>
+  <section class="stack"><h2>Selling</h2><div class="cols">
+    <label class="field"><span>Price (USD)</span><input name="price" inputmode="decimal" value="{{ form.get('price') if form else ('%.2f'|format(plan.price_cents / 100) if plan else '5.00') }}" required><small>One-time. 0 makes it free</small></label>
+    <label class="field"><span>Servers per customer</span><input name="per_user" type="number" min="0" value="{{ val('per_user', 1) }}" required><small>0 means no limit</small></label></div>
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if (form.get('enabled') if form else (plan.enabled if plan else True)) }}><span>On sale</span></label></section>
+  <div class="row"><button class="btn primary">Save plan</button><a class="btn ghost" href="{{ url_for('admin_plans') }}">Cancel</a></div>
+</form>
+{% endblock %}

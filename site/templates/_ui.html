@@ -1,0 +1,78 @@
+{% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg', v=v) }}#{{ name }}"></use></svg>{% endmacro %}
+{% macro csrf_field() %}<input type="hidden" name="csrf" value="{{ csrf() }}">{% endmacro %}
+{% macro status(live) %}<span class="status" data-f="status" data-tone="{{ live.tone }}"><i class="dot"></i><span>{{ live.label }}</span></span>{% endmacro %}
+{% macro tone(pair) %}<span class="status" data-tone="{{ pair[1] }}"><i class="dot"></i><span>{{ pair[0] }}</span></span>{% endmacro %}
+{# With `fit`, text longer than that many characters ends in "…"; hovering shows and clicking copies all of it. #}
+{% macro copy(text, fit=None) %}<button type="button" class="copy" data-copy="{{ text }}" title="{{ 'Copy ' ~ text if fit else 'Copy' }}" {% if fit %}aria-label="Copy {{ text }}"{% endif %}><span {% if fit %}class="fit" style="max-width:{{ fit }}ch"{% endif %}>{{ text }}</span>{{ icon('copy') }}</button>{% endmacro %}
+{% macro ago(ts) %}{% if ts %}<time data-ago="{{ ts }}">{{ ts }}</time>{% else %}Never{% endif %}{% endmacro %}
+
+{# A confirmation dialog. With `match`, the name has to be typed first. #}
+{% macro confirm(id, action, title, text, button, match=None) %}
+<dialog id="{{ id }}">
+  <form method="post" action="{{ action }}">{{ csrf_field() }}
+    <header><h2>{{ title }}</h2><p>{{ text }}</p></header>
+    {{ caller() if caller else '' }}
+    {% if match %}<label class="field"><span>Type <code>{{ match }}</code> to confirm</span><input data-must-match="{{ match }}" autocomplete="off"></label>{% endif %}
+    <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn danger primary">{{ button }}</button></div>
+  </form>
+</dialog>
+{% endmacro %}
+
+{# Start / stop buttons; app.js shows the ones that apply right now. #}
+{% macro power(live, small=False) %}
+{% for name, label, ic in [('start', 'Start', 'play'), ('retry', 'Retry install', 'rotate-cw'), ('fix', 'Fix pack', 'wrench'), ('restart', 'Restart', 'rotate-cw'), ('stop', 'Stop', 'square')] %}
+<button type="button" class="btn {{ 'ghost sm icon-only' if small }} {{ 'primary' if not small and name in ('start', 'retry') }}" data-action="{{ name }}" data-id="{{ live.id }}" data-f="can" data-can="{{ name }}" {{ 'hidden' if not live.can[name] }} {% if small %}aria-label="{{ label }}" title="{{ label }}"{% endif %}>{{ icon(ic) }}{{ '' if small else label }}</button>
+{% endfor %}
+{% endmacro %}
+
+{% macro meter(label, used, reserve, total, unit) %}
+{% set pct = (100 * (used + reserve) / total) if total else 0 %}
+<div class="meter">
+  <div><span class="soft">{{ label }}</span><span class="num">{{ [total - reserve - used, 0]|max }}{{ unit }} free <span class="faint">of {{ total }}{{ unit }}</span></span></div>
+  <div class="bar" {{ 'data-high' if pct > 90 }}><i class="reserve" style="width:{{ 100 * reserve / total if total else 0 }}%"></i><i style="width:{{ 100 * used / total if total else 0 }}%"></i></div>
+</div>
+{% endmacro %}
+
+{% macro permission_checks(permissions, mine, current=()) %}
+<fieldset class="stack sm"><legend class="label">Permissions</legend>
+  {% for key, (label, text) in permissions.items() %}
+  <label class="check"><input type="checkbox" name="perms" value="{{ key }}" {{ 'checked' if key in current }} {{ 'disabled' if key not in mine }}><span>{{ label }}<small>{{ text }}</small></span></label>
+  {% endfor %}
+</fieldset>
+{% endmacro %}
+
+{# What an admin may use. `lim` is None for no limits. #}
+{% macro limit_fields(hosters, servers, lim) %}
+{% set held = lim.hosters if lim else {} %}{% set shared = lim.servers if lim else [] %}
+<fieldset class="stack" data-limits><legend class="label" style="margin-bottom:8px">Limits</legend>
+  <input type="hidden" name="limits" value="1">
+  <label class="check"><input type="checkbox" name="lim_all" value="1" {{ 'checked' if not lim }}><span>Everything<small>Every hoster and every server without limits, including ones added later</small></span></label>
+  <label class="field"><span>Servers they can create</span><input name="lim_max" type="number" min="0" max="100000" value="{{ lim.max_servers if lim else 0 }}" required style="max-width:160px"><small>0 means no limit</small></label>
+  <div class="stack sm"><span class="label">Hosters they can use</span><span class="hint">The most their servers can be given on each, stopped ones included. 0 means no limit.</span>
+  {% for h in hosters %}{% set own = held.get(h.id|string, {}) %}
+    <div class="limit"><label class="check"><input type="checkbox" name="lim_hoster" value="{{ h.id }}" {{ 'checked' if not lim or h.id|string in held }}><span>{{ h.name }}</span></label>
+      {% for key, label in [('threads', 'Threads'), ('ram_gb', 'RAM (GB)'), ('disk_gb', 'Disk (GB)')] %}<label class="field"><small>{{ label }}</small><input name="lim_{{ key }}_{{ h.id }}" type="number" min="0" max="100000" value="{{ own.get(key, 0) }}" required aria-label="{{ label }} on {{ h.name }}"></label>{% endfor %}</div>
+  {% else %}<span class="soft">No hosters are connected yet.</span>{% endfor %}</div>
+  {% if servers %}<div class="stack sm"><span class="label">Existing servers they can control</span><span class="hint">Besides the ones they make themselves. Access ends when the server is deleted.</span>
+    <div class="ticks">{% for s in servers %}<label class="check"><input type="checkbox" name="lim_server" value="{{ s.id }}" {{ 'checked' if not lim or s.id in shared }}><span>{{ s.name }}<small>{{ s.owner }}, on {{ s.hoster }}</small></span></label>{% endfor %}</div></div>{% endif %}
+</fieldset>
+{% endmacro %}
+
+{% macro plan_card(p, href, button) %}
+<article class="card plan">
+  <div class="stack sm">
+    <h2>{{ p.name }}</h2>
+    {% if p.description %}<p class="soft">{{ p.description }}</p>{% endif %}
+    <p class="price">{{ p.price_cents|money }}{% if p.price_cents %} <small>one-time</small>{% endif %}</p>
+    <ul>
+      <li>{{ icon('cpu') }}{{ p.vcpus|threads|replace("thread", "CPU thread") }}</li>
+      <li>{{ icon('memory-stick') }}{{ p.ram_gb }} GB RAM</li>
+      <li>{{ icon('hard-drive') }}{{ p.disk_gb }} GB disk</li>
+      <li>{{ icon('box') }}{{ 'Vanilla, Paper, mods or a modpack' if p.preset == 'any' else type_label(p) }}</li>
+    </ul>
+  </div>
+  {% if not p.available %}<button class="btn" disabled>Fully used right now</button>
+  {% elif p.limit_reached %}<button class="btn" disabled>You already have this plan</button>
+  {% else %}<a class="btn primary" href="{{ href }}">{{ button }}</a>{% endif %}
+</article>
+{% endmacro %}

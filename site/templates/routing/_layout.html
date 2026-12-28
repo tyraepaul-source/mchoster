@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon with context %}
+{% block title %}Routing{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Routing</h1><p>Which domain leads to which website or Minecraft server.</p></div>{% block action %}{% endblock %}</div>
+{% if s.mode != 'external' %}
+<nav class="tabs" aria-label="Routing">
+  {% for endpoint, key, label in [('routing.routes', 'routes', 'Routes'), ('routing.addresses', 'addresses', 'Server addresses'), ('routing.settings', 'settings', 'Settings')] %}
+  <a href="{{ url_for(endpoint) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+{% block tab %}{% endblock %}
+{% endblock %}

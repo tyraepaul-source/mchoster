@@ -1,0 +1,46 @@
+{# What the server runs. Set `any_option` / `keep` / `uploads` before including. #}
+{% from "_ui.html" import icon with context %}
+{% set kind = form.get('kind') or ('keep' if keep else 'any' if any_option else 'paper') %}
+<div id="type-picker" class="stack">
+  <div class="choices">
+    {% if keep %}<label class="choice"><input type="radio" name="kind" value="keep" {{ 'checked' if kind == 'keep' }}>{{ icon('check') }}<b>Keep current</b><small>{{ keep }}</small></label>{% endif %}
+    {% if any_option %}<label class="choice"><input type="radio" name="kind" value="any" {{ 'checked' if kind == 'any' }}>{{ icon('user') }}<b>Customer's choice</b><small>They pick when ordering</small></label>{% endif %}
+    <label class="choice"><input type="radio" name="kind" value="paper" {{ 'checked' if kind == 'paper' }}>{{ icon('gauge') }}<b>Optimized vanilla</b><small>Paper: smoother with more players, supports plugins</small></label>
+    <label class="choice"><input type="radio" name="kind" value="vanilla" {{ 'checked' if kind == 'vanilla' }}>{{ icon('leaf') }}<b>Pure vanilla</b><small>Exactly what Mojang ships</small></label>
+    <label class="choice"><input type="radio" name="kind" value="modded" {{ 'checked' if kind == 'modded' }}>{{ icon('blocks') }}<b>Modded</b><small>Fabric, Forge or NeoForge, add your own mods</small></label>
+    <label class="choice"><input type="radio" name="kind" value="modpack" {{ 'checked' if kind == 'modpack' }}>{{ icon('package') }}<b>Modpack</b><small>Pick one and it's set up for you</small></label>
+  </div>
+  <p id="paper-hint" class="hint" hidden>Optimized vanilla shines with 4 threads and 12 GB of RAM or more. It works on less, with fewer players.</p>
+  <fieldset data-for="modded" class="stack sm" hidden><legend class="label">Mod loader</legend>
+    <div class="segments">{% for val, label in [('fabric', 'Fabric'), ('forge', 'Forge'), ('neoforge', 'NeoForge')] %}<label><input type="radio" name="loader" value="{{ val }}" {{ 'checked' if val == form.get('loader', 'fabric') }}>{{ label }}</label>{% endfor %}</div>
+  </fieldset>
+  <fieldset data-for="vanilla paper modded" class="cols" hidden>
+    <label class="field"><span>Minecraft version</span><select name="version" data-value="{{ form.get('version', '') }}" required></select></label>
+    <fieldset data-for="modded" hidden><label class="field"><span>Loader version</span><select name="loader_version"></select></label></fieldset>
+  </fieldset>
+  <fieldset data-for="modpack" class="stack" hidden>
+    <div class="segments">
+      <label><input type="radio" name="pack_source" value="modrinth" checked>Modrinth</label>
+      {% if curseforge or is_admin %}<label><input type="radio" name="pack_source" value="curseforge">CurseForge</label>{% endif %}
+      {% if uploads %}<label><input type="radio" name="pack_source" value="upload">Upload</label>{% endif %}
+    </div>
+    <div id="pack-browse" class="stack sm">
+      <input type="hidden" name="pack_project">
+      <div class="with-icon">{{ icon('search') }}<input id="pack-search" type="search" placeholder="Search modpacks" aria-label="Search modpacks" autocomplete="off"></div>
+      <p id="pack-note" class="hint" aria-live="polite"></p>
+      <div id="pack-results" class="packs"></div>
+      <div id="pack-chosen" class="stack sm" hidden>
+        <div class="card row" style="flex-wrap:nowrap;padding-right:12px"><div id="pack-face" class="pack" style="background:none;cursor:default;min-width:0"></div><button type="button" class="btn sm" id="pack-change">Change</button></div>
+        <label class="field"><span>Pack version</span><select name="pack_version"></select></label>
+      </div>
+    </div>
+    {% if uploads %}<div id="pack-upload" class="stack" hidden>
+      <label class="field"><span>Pack file</span><input type="file" name="pack_file" accept=".zip,.mrpack"><small>A Modrinth .mrpack, or a server pack .zip from CurseForge</small></label>
+      <div class="cols">
+        <label class="field"><span>Loader</span><select name="upload_loader"><option value="">Read from the pack</option><option value="fabric">Fabric</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option></select></label>
+        <label class="field"><span>Minecraft version</span><input name="upload_version" placeholder="Read from the pack"></label>
+      </div><p class="hint">Most CurseForge server packs don't say which loader they need. Set both if the installation asks for them.</p>
+    </div>
+    <label class="check"><input type="checkbox" name="autofix" value="1" {{ 'checked' if not form or form.get('autofix') }}><span>Fix the pack if it doesn't start<small>Takes out client-only mods, then test-starts the server and works through whatever breaks it. You can see and undo every change.</small></span></label>{% endif %}
+  </fieldset>
+</div>

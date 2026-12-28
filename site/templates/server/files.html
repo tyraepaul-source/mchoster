@@ -1,0 +1,25 @@
+{% extends "server/_layout.html" %}
+{% from "_ui.html" import icon with context %}
+{% block tab %}
+<div class="card" id="files">
+  <header>
+    <div class="crumbs"></div>
+    <div class="row push">
+      <button type="button" class="btn sm" data-open="new-folder">{{ icon('folder-plus') }}New folder</button>
+      <button type="button" class="btn sm" data-upload>{{ icon('upload') }}Upload</button>
+      <input type="file" id="pick-files" multiple hidden>
+    </div>
+  </header>
+  <table class="table files responsive"><thead><tr><th>Name</th><th>Size</th><th>Changed</th><th></th></tr></thead><tbody></tbody></table>
+  <p id="no-files" class="soft" style="padding:32px;text-align:center" hidden>This folder is empty. Drop files here to upload them.</p>
+</div>
+<dialog id="editor" class="wide"><div class="form">
+  <h2></h2><textarea spellcheck="false" aria-label="File contents"></textarea>
+  <div class="actions"><button type="button" class="btn" data-cancel>Close</button><button type="button" class="btn primary" data-save>Save</button></div>
+</div></dialog>
+<dialog id="new-folder"><form><h2>New folder</h2>
+  <label class="field"><span>Name</span><input name="folder" required maxlength="120" autocomplete="off"></label>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Create</button></div></form></dialog>
+<dialog id="delete-file"><div class="form"><header><h2>Delete this?</h2><p></p></header>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn danger primary" data-confirm>Delete</button></div></div></dialog>
+{% endblock %}

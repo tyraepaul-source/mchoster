@@ -1,0 +1,15 @@
+{% extends "_root.html" %}
+{% from "_ui.html" import icon, csrf_field with context %}
+{% block title %}Log in{% endblock %}
+{% block body %}
+<main class="auth"><div>
+  <a class="brand" href="{{ url_for('index') }}">{{ icon('pickaxe') }}mchoster</a>
+  <h1>Log in</h1>
+  <form method="post">{{ csrf_field() }}
+    <label class="field"><span>Username</span><input name="username" value="{{ request.form.get('username', '') }}" autocomplete="username" autocapitalize="none" required autofocus></label>
+    <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary" type="submit">Log in</button>
+  </form>
+  {% if registration %}<p class="soft">No account yet? <a href="{{ url_for('register') }}">Create one</a></p>{% endif %}
+</div></main>
+{% endblock %}

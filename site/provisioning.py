@@ -1,0 +1,207 @@
+"""Placing servers on hosters, and taking orders through to a server.
+
+The server's row (with its hoster-side id) is written before the hoster is
+asked, and creation on the hoster is idempotent for that id. So a lost reply
+leaves something the poller can sort out, never a server nobody knows about.
+"""
+import json
+import re
+import secrets
+import threading
+
+import config as site_cfg
+import copies
+import db
+import fleet
+import hosters as hoster_api
+import limits
+import modpacks
+from hosters import HosterError
+
+LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
+PRESETS = {"vanilla": "Vanilla", "paper": "Paper", **LOADERS, "modpack": "Modpack"}
+FULL = "Every server that can run this plan is full right now. Please try again later."
+
+
+_place = threading.Lock()      # so two requests can't both take the last of an allowance
+
+
+class ProvisionError(RuntimeError):
+    pass
+
+
+def type_label(row) -> str:
+    pack = json.loads(row["modpack"] or "{}")
+    if pack.get("name"):
+        return f"{pack['name']} {pack.get('version_name', '')}".strip()
+    if row["preset"] == "any":
+        return "Customer's choice"
+    return f"{PRESETS.get(row['preset'], row['preset'])} {row['version']}".strip()
+
+
+def read_type(form) -> dict:
+    """Preset, version, loader and modpack from the shared type picker."""
+    kind = form.get("kind", "")
+    out = {"preset": kind, "version": form.get("version", "").strip(), "loader": "",
+           "loader_version": form.get("loader_version", "").strip(), "modpack": None}
+    if kind == "modded":
+        out["preset"] = form.get("loader", "")
+        if out["preset"] not in LOADERS:
+            raise ProvisionError("Choose Fabric, Forge or NeoForge.")
+        out["loader"] = out["preset"]
+    elif kind == "modpack":
+        out["version"] = out["loader_version"] = ""
+        project, version = form.get("pack_project", ""), form.get("pack_version", "")
+        if not project or not version:
+            raise ProvisionError("Pick a modpack and a version.")
+        try:
+            out["modpack"] = modpacks.resolve(form.get("pack_source", "modrinth"), project, version)
+        except modpacks.PackError as exc:
+            raise ProvisionError(f"Modpack problem: {exc}") from exc
+        return out
+    elif kind in ("vanilla", "paper"):
+        out["loader_version"] = ""
+    else:
+        raise ProvisionError("Choose what the server should run.")
+    if not re.fullmatch(r"\d+(\.\d+)+", out["version"]):
+        raise ProvisionError("Choose a Minecraft version.")
+    return out
+
+
+def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
+          online_mode=True) -> int:
+    pack = chosen.get("modpack")
+    return _add(user, hoster, dict(
+        listing_id=listing_id, name=name, preset=chosen["preset"], version=chosen["version"],
+        loader=chosen["loader"], loader_version=chosen["loader_version"],
+        modpack=json.dumps(pack) if pack else "", vcpus=vcpus, ram_gb=ram_gb, disk_gb=disk_gb,
+        online_mode=int(online_mode), status="provisioning"), {
+            "listing_id": listing_id, "curseforge_key": site_cfg.get("curseforge_key") or None,
+            "spec": {"autofix": True, **chosen, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb,
+                     "online_mode": online_mode, "motd": name}})
+
+
+def _add(user, hoster, row, request) -> int:
+    sid = "srv_" + secrets.token_hex(6)
+    row = {**row, "user_id": user["id"], "hoster_id": hoster["id"], "hoster_server_id": sid}
+    name, vcpus, ram_gb = row["name"], row["vcpus"], row["ram_gb"]
+    with _place:
+        if problem := limits.problem(user, hoster, vcpus, ram_gb, row["disk_gb"]):
+            raise ProvisionError(problem)
+        server_id = db.run(f"INSERT INTO servers ({', '.join(row)}) VALUES "
+                           f"({', '.join('?' * len(row))})", *row.values()).lastrowid
+    try:
+        hoster_api.call(hoster, "POST", "/servers", body={
+            "id": sid, "owner": str(user["id"]), **request})
+    except HosterError as exc:
+        if not exc.unreachable:      # a definite no; a timeout may still have worked
+            db.run("DELETE FROM servers WHERE id=?", server_id)
+            raise
+    fleet.poll(hoster)
+    db.audit(user["username"], "server.create",
+             f"#{server_id} {name} on {hoster['name']} ({vcpus} vCPU, {ram_gb} GiB)")
+    return server_id
+
+
+def create_direct(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, online_mode) -> int:
+    """An admin placing a server on a specific hoster."""
+    if hoster["status"] == "offline":
+        raise ProvisionError(f"{hoster['name']} is set to offline.")
+    if not fleet.poll(hoster)["ok"]:
+        raise ProvisionError(f"{hoster['name']} can't be reached.")
+    try:
+        return _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, online_mode=online_mode)
+    except HosterError as exc:
+        raise ProvisionError(f"{hoster['name']}: {exc}") from exc
+
+
+def candidates(user, listing) -> list:
+    """Hosters with room for this plan that this account may use."""
+    return [h for h in fleet.candidates(listing) if not limits.problem(
+        user, h, listing["vcpus"], listing["ram_gb"], listing["disk_gb"])]
+
+
+def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:
+    """Set up a copy of a server. copies.py then brings the files over."""
+    source = db.one("SELECT * FROM hosters WHERE id=?", server["hoster_id"])
+    if hoster["status"] == "offline":
+        raise ProvisionError(f"{hoster['name']} is set to offline.")
+    if server["copy_kind"]:
+        raise ProvisionError(f"{server['name']} is a copy that isn't finished or unlinked yet.")
+    if live and copies.live_copy(server["id"]):
+        raise ProvisionError(f"{server['name']} already has a live copy. Unlink that one first.")
+    if live and limits.of(user) and server["user_id"] != user["id"]:
+        raise ProvisionError("You can only make live copies of your own servers. A shallow copy works.")
+    for h in (source, hoster):
+        state = fleet.poll(h)
+        if not state["ok"]:
+            raise ProvisionError(f"{h['name']} can't be reached.")
+        if not copies.able(h["id"]):
+            raise ProvisionError(f"{h['name']} runs an older version of mchoster that can't copy "
+                                 "servers. Update its files and run ./start-hoster restart there.")
+    if server["listing_id"] and not state["capacity"].get("isolated"):
+        raise ProvisionError(f"{hoster['name']} doesn't isolate servers, so customers' servers can't "
+                             "be put there.")
+    try:
+        spec = hoster_api.Remote(source, server["hoster_server_id"]).export()["spec"]
+        row = {k: server[k] for k in ("preset", "version", "loader", "loader_version", "modpack",
+                                      "online_mode")}
+        kind = "live" if live else "shallow"
+        return _add(user, hoster, {
+            **row, "name": server["name"][:53] + " (copy)", "vcpus": vcpus, "ram_gb": ram_gb,
+            "disk_gb": disk_gb, "status": "copying", "copy_of": server["id"], "copy_kind": kind,
+            "copy_step": "sync"}, {
+                "copy": True, "standby": live, "listing_id": server["listing_id"] if live else None,
+                "spec": {**spec, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb}})
+    except HosterError as exc:
+        raise ProvisionError(str(exc)) from exc
+
+
+def create_from_listing(user, listing, name, chosen) -> int:
+    for hoster in candidates(user, listing):
+        try:
+            return _send(user, hoster, name, chosen, listing["vcpus"], listing["ram_gb"],
+                         listing["disk_gb"], listing_id=listing["id"])
+        except HosterError as exc:
+            if exc.status != 409:    # 409: someone else took the room; try the next
+                raise ProvisionError(f"The server could not be created: {exc}") from exc
+    raise ProvisionError(FULL)
+
+
+# ------------------------------------------------------------------- orders
+
+def limit_reached(user, listing) -> bool:
+    if not listing["per_user"]:
+        return False
+    have = db.one("SELECT COUNT(*) c FROM servers WHERE user_id=? AND listing_id=?",
+                  user["id"], listing["id"])["c"]
+    waiting = db.one("SELECT COUNT(*) c FROM orders WHERE user_id=? AND listing_id=? AND "
+                     "status IN ('pending_payment','paid','provisioning')",
+                     user["id"], listing["id"])["c"]
+    return have + waiting >= listing["per_user"]
+
+
+def fulfil(order_id: int, from_states: tuple, paid: bool) -> int:
+    """Create the server for an order, exactly once. The conditional UPDATE is
+    the lock: a repeated webhook or a double click finds the state changed."""
+    marks = ",".join("?" * len(from_states))
+    if not db.run(f"UPDATE orders SET status='provisioning', updated_at=datetime('now') "
+                  f"WHERE id=? AND status IN ({marks})", order_id, *from_states).rowcount:
+        raise ProvisionError("This order has already been handled.")
+    order = db.one("SELECT * FROM orders WHERE id=?", order_id)
+    listing = db.one("SELECT * FROM listings WHERE id=?", order["listing_id"])
+    user = db.one("SELECT * FROM users WHERE id=?", order["user_id"])
+    config = json.loads(order["config"] or "{}")
+    try:
+        if "chosen" not in config:
+            raise ProvisionError("This order does not say what to install.")
+        server_id = create_from_listing(user, listing, config["name"], config["chosen"])
+    except Exception as exc:
+        # Money may have changed hands, so never fall back to "unpaid".
+        db.run("UPDATE orders SET status=?, note=?, updated_at=datetime('now') WHERE id=?",
+               "paid" if paid else "pending_payment", str(exc), order_id)
+        db.audit("system", "order.stuck", f"order {order_id}: {exc}")
+        raise exc if isinstance(exc, ProvisionError) else ProvisionError("Unexpected error") from exc
+    db.run("UPDATE orders SET status='active', note='', server_id=?, updated_at=datetime('now') "
+           "WHERE id=?", server_id, order_id)
+    return server_id

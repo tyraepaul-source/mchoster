@@ -1,0 +1,184 @@
+"""SQLite storage. One file, WAL mode, schema created idempotently."""
+import sqlite3
+
+import config as site_cfg
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+    email TEXT DEFAULT '',
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',          -- user | admin | superadmin
+    perms TEXT NOT NULL DEFAULT '[]',           -- JSON list, admins only
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_login TEXT
+);
+CREATE TABLE IF NOT EXISTS hosters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 24423,
+    token TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offline',     -- live | beta | offline
+    notes TEXT DEFAULT '',
+    last_seen TEXT,
+    last_capacity TEXT,                          -- JSON snapshot
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS listings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    preset TEXT NOT NULL,                        -- vanilla|paper|forge|neoforge|fabric|modpack
+    version TEXT NOT NULL DEFAULT '1.21.1',
+    loader TEXT DEFAULT '',                     -- for modpack
+    loader_version TEXT DEFAULT '',
+    vcpus INTEGER NOT NULL,
+    ram_gb INTEGER NOT NULL,
+    disk_gb INTEGER NOT NULL,
+    price_cents INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'usd',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    hoster_ids TEXT NOT NULL DEFAULT '[]',      -- JSON list of viable hosters
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    listing_id INTEGER REFERENCES listings(id),
+    status TEXT NOT NULL DEFAULT 'pending_payment',
+    -- pending_payment | paid | provisioning | active | failed | cancelled
+    stripe_session_id TEXT,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS servers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    hoster_id INTEGER NOT NULL REFERENCES hosters(id),
+    hoster_server_id TEXT,
+    listing_id INTEGER,
+    name TEXT NOT NULL,
+    preset TEXT NOT NULL,
+    version TEXT NOT NULL,
+    loader TEXT DEFAULT '',
+    loader_version TEXT DEFAULT '',
+    vcpus INTEGER NOT NULL,
+    ram_gb INTEGER NOT NULL,
+    disk_gb INTEGER NOT NULL,
+    host_port INTEGER,
+    online_mode INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'provisioning',
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS routes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,                          -- http | redirect | java | bedrock
+    host TEXT NOT NULL,                          -- name, *.name, or * for everything else
+    path TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL,
+    port INTEGER,                                -- bedrock: the public UDP port
+    options TEXT NOT NULL DEFAULT '{}',          -- JSON
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS certificates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    names TEXT NOT NULL,                         -- JSON list; files are in site-data/certs
+    expires TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL DEFAULT (datetime('now')),
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT DEFAULT ''
+);
+"""
+
+
+# Columns added after the first release: (table, column, definition).
+MIGRATIONS = [
+    ("hosters", "public_host", "TEXT NOT NULL DEFAULT ''"),   # address players join on
+    ("listings", "modpack", "TEXT NOT NULL DEFAULT ''"),      # JSON, preset=modpack
+    ("listings", "per_user", "INTEGER NOT NULL DEFAULT 1"),   # 0 = no limit
+    ("listings", "archived", "INTEGER NOT NULL DEFAULT 0"),
+    ("orders", "config", "TEXT NOT NULL DEFAULT '{}'"),       # what the customer chose
+    ("orders", "note", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "server_id", "INTEGER"),
+    ("servers", "modpack", "TEXT NOT NULL DEFAULT ''"),
+    ("servers", "random_id", "TEXT NOT NULL DEFAULT ''"),
+    ("servers", "join_host", "TEXT NOT NULL DEFAULT ''"),     # its own address, if any
+    ("servers", "web_page", "TEXT NOT NULL DEFAULT ''"),      # domain/path of its public page
+    ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, admins only; '' = none
+    # On a copy only, see copies.py:
+    ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows
+    ("servers", "copy_kind", "TEXT NOT NULL DEFAULT ''"),     # '' (independent) | shallow | live
+    ("servers", "copy_step", "TEXT NOT NULL DEFAULT ''"),     # sync | drop | switch | start | failover
+    ("servers", "copy_run", "INTEGER NOT NULL DEFAULT 0"),    # was running when the switch began
+    ("servers", "copy_error", "TEXT NOT NULL DEFAULT ''"),
+    ("servers", "synced_at", "REAL NOT NULL DEFAULT 0"),
+]
+
+
+def connect() -> sqlite3.Connection:
+    site_cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(site_cfg.DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_schema():
+    conn = connect()
+    with conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(SCHEMA)
+        for table, column, definition in MIGRATIONS:
+            have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    conn.close()
+    site_cfg.DB_PATH.chmod(0o600)  # holds hoster control tokens
+
+
+def all(sql: str, *args) -> list[sqlite3.Row]:
+    conn = connect()
+    try:
+        return conn.execute(sql, args).fetchall()
+    finally:
+        conn.close()
+
+
+def one(sql: str, *args) -> sqlite3.Row | None:
+    rows = all(sql, *args)
+    return rows[0] if rows else None
+
+
+def run(sql: str, *args) -> sqlite3.Cursor:
+    """Execute and commit. Use .lastrowid / .rowcount on the result."""
+    conn = connect()
+    try:
+        with conn:
+            return conn.execute(sql, args)
+    finally:
+        conn.close()
+
+
+def together(*statements):
+    """Several (sql, *args) as one change: all of them or none."""
+    conn = connect()
+    try:
+        with conn:
+            for sql, *args in statements:
+                conn.execute(sql, args)
+    finally:
+        conn.close()
+
+
+def audit(actor: str, action: str, detail: str = ""):
+    run("INSERT INTO audit_log (actor, action, detail) VALUES (?,?,?)", actor, action, detail)

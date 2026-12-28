@@ -1,0 +1,10 @@
+{% extends "_root.html" %}
+{% from "_ui.html" import icon with context %}
+{% block title %}Error {{ code }}{% endblock %}
+{% block body %}
+<main class="auth"><div>
+  <a class="brand" href="{{ url_for('index') }}">{{ icon('pickaxe') }}mchoster</a>
+  <div class="stack sm"><h1>{{ 'Not found' if code == 404 else 'No access' if code == 403 else 'That didn\'t work' }}</h1><p class="soft">{{ text }}</p></div>
+  <a class="btn" href="{{ url_for('index') }}">Go to the start page</a>
+</div></main>
+{% endblock %}

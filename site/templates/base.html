@@ -1,0 +1,36 @@
+{% extends "_root.html" %}
+{% from "_ui.html" import icon, csrf_field with context %}
+{% macro item(endpoint, label, ic, also=()) %}
+<a href="{{ url_for(endpoint) }}" {{ 'aria-current=page' if request.endpoint == endpoint or request.endpoint in also }}>{{ icon(ic) }}{{ label }}</a>
+{% endmacro %}
+{% block body %}
+<div class="shell">
+  <aside class="side">
+    <a class="brand" href="{{ url_for('index') }}">{{ icon('pickaxe') }}mchoster</a>
+    <button type="button" class="btn ghost sm icon-only menu-toggle" data-menu aria-label="Menu" aria-expanded="false">{{ icon('menu') }}</button>
+    <nav aria-label="Main">
+      {{ item('servers', 'Servers', 'server', ('server_console', 'server_files', 'server_mods', 'server_settings', 'server_new')) }}
+      {% if not homelab %}
+      {{ item('plans', 'Get a server', 'package', ('order_new',)) }}
+      {{ item('orders', 'My orders', 'receipt') }}
+      {% endif %}
+      {% if perms %}
+      <span class="group">Admin</span>
+      {% if 'manage_hosters' in perms %}{{ item('admin_hosters', 'Hosters', 'hard-drive') }}{% endif %}
+      {% if not homelab and 'manage_listings' in perms %}{{ item('admin_plans', 'Plans', 'blocks', ('admin_plan_edit',)) }}{% endif %}
+      {% if not homelab and 'manage_billing' in perms %}{{ item('admin_orders', 'Orders', 'receipt') }}{% endif %}
+      {% if 'manage_routing' in perms %}{{ item('routing.routes', 'Routing', 'route', ('routing.edit', 'routing.addresses', 'routing.settings', 'routing.nginx')) }}{% endif %}
+      {% if 'manage_users' in perms or 'manage_admins' in perms %}{{ item('admin_users', 'Users', 'users') }}{% endif %}
+      {% if 'manage_settings' in perms or 'manage_billing' in perms %}{{ item('admin_settings', 'Settings', 'settings') }}{% endif %}
+      {% if 'view_audit' in perms %}{{ item('admin_audit', 'Audit log', 'scroll-text') }}{% endif %}
+      {% endif %}
+    </nav>
+    <div class="foot">
+      <a href="{{ url_for('account') }}" {{ 'aria-current=page' if request.endpoint == 'account' }}>{{ icon('user') }}{{ user.username }}</a>
+      <button type="button" data-theme-toggle>{{ icon('sun') }}Switch theme</button>
+      <form method="post" action="{{ url_for('logout') }}">{{ csrf_field() }}<button type="submit">{{ icon('log-out') }}Log out</button></form>
+    </div>
+  </aside>
+  <main class="page"><div class="inner {% block width %}{% endblock %}">{% block content %}{% endblock %}</div></main>
+</div>
+{% endblock %}

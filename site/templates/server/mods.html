@@ -1,0 +1,19 @@
+{% extends "server/_layout.html" %}
+{% from "_ui.html" import icon with context %}
+{% block tab %}
+<section class="card" id="mods">
+  <header><h2>Pack fixer</h2>
+    <button type="button" class="btn push" id="run-fix" data-action="fix" data-id="{{ srv.id }}" disabled>{{ icon('wrench') }}Fix pack</button>
+    <p style="margin-top:0">Takes out client-only mods, then test-starts the server and works through whatever breaks it. Mods are only moved aside, and an existing world isn't touched while testing.</p></header>
+  <div class="body" id="fix-report" hidden>
+    <div class="note" id="fix-summary"></div>
+    <ol class="steps"></ol>
+    <p class="hint" id="fix-players" hidden>Players should take out the removed mods that aren't client-only too, or they may not be able to join.</p>
+  </div>
+</section>
+<section class="card">
+  <header><h2 id="mods-title">Mods</h2><div class="with-icon push" style="width:240px">{{ icon('search') }}<input id="mods-search" type="search" placeholder="Search mods" aria-label="Search mods"></div></header>
+  <table class="table responsive"><thead><tr><th>Mod</th><th>Version</th><th>Size</th><th></th></tr></thead><tbody id="mods-list"></tbody></table>
+  <p id="mods-empty" class="soft" style="padding:32px;text-align:center">Loading…</p>
+</section>
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_ui.html" import csrf_field with context %}
+{% block title %}Account{% endblock %}
+{% block width %}narrow{% endblock %}
+{% block content %}
+<div class="head"><div><h1>{{ user.username }}</h1><p>{{ {'superadmin': 'Site owner with every permission', 'admin': 'Admin', 'user': 'User'}[user.role] }}</p></div></div>
+<form class="card" method="post">{{ csrf_field() }}
+  <header><h2>Change password</h2><p>Your other devices will be signed out.</p></header>
+  <div class="body">
+    <label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
+    <div class="cols">
+      <label class="field"><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="8" required><small>At least 8 characters</small></label>
+      <label class="field"><span>New password again</span><input name="again" type="password" autocomplete="new-password" minlength="8" required></label>
+    </div>
+  </div>
+  <footer><button class="btn primary">Change password</button></footer>
+</form>
+{% endblock %}

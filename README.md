@@ -1,0 +1,249 @@
+# mchoster
+
+Run Minecraft servers on your own machines, from one simple website. For a homelab,
+for friends, or for paying customers.
+
+- **Any server**: Vanilla, Paper, Fabric, Forge, NeoForge, or a modpack from Modrinth or
+  CurseForge, installed for you with the right Java version.
+- **Modpacks that won't start** get repaired automatically where possible.
+- **Several machines**: see what runs where, copy servers between them, or keep a live
+  copy that takes over when a machine fails.
+- **Safe to share**: each server is sealed off from your network and from other servers.
+- **Admins with limits**: decide which machines, servers and resources each one may use.
+- **Own addresses** for every server, without nginx, if you want.
+- **Sell plans** with Stripe, or leave that off.
+
+## Get started
+
+You need a Linux machine and a user who can use `sudo`. Everything else is installed for you.
+
+**1. Get mchoster and start the site**
+
+```sh
+git clone https://github.com/tyraepaul-source/mchoster.git
+cd mchoster
+./start-site
+```
+
+It asks for an admin name and password, then prints the address to open in your browser.
+
+**2. Start a hoster**
+
+A *hoster* is a machine that runs Minecraft servers. It can be the same machine as the
+site. On any other machine, run the `git clone` and `cd` lines there first.
+
+```sh
+./start-hoster
+```
+
+It prints an address, a port and a token.
+
+**3. Connect them**
+
+In the site, open **Hosters > Add hoster** and enter what the hoster printed.
+
+**4. Create a server**
+
+Open **Servers > New server**, choose what it should run, and press **Create server**.
+Players on your network can join with the address shown on its page. For friends outside,
+forward that port on your router, or see [Routing](#routing-domains-without-nginx).
+
+### Good to know
+
+- A hoster always keeps 2 threads and 8 GB of RAM for the machine itself, so it needs
+  more than 8 GB to run anything.
+- Tried on bare Ubuntu 22.04 and 24.04, Debian 12 and Arch. The site also on Fedora.
+- Hosters use Docker, and `start-hoster` lets your user control it. That is as powerful as
+  administrator rights on that machine.
+- The site itself speaks plain HTTP. Before opening it to the internet, put HTTPS in front
+  of it, for example with Routing.
+
+## Everyday commands
+
+| | |
+|---|---|
+| `./start-site restart` | also `stop`, `status`, `logs` |
+| `./start-hoster restart` | also `stop`, `status`, `logs`. Minecraft servers keep running |
+| `./start-hoster token` | a new token, if you lost the old one |
+| `./start-hoster configure` | port, isolation, and what stays free for the machine |
+
+**Updating**: run `git pull` in the folder, then the `restart` commands for what runs on
+that machine. Your settings and servers are kept.
+
+**After a reboot**: tick **Settings > After a restart** to start the site with its machine,
+and choose under **Hosters > Edit** what each hoster starts: nothing, the servers that were
+running, or every server.
+
+# How it works
+
+A **site** (Flask and SQLite) manages servers and, if you want, sells them. **Hosters**
+run them, controlled only by the site through a token. Both run in screen
+(`mchoster-site`, `mchoster-hoster`).
+
+- **Homelab mode** (default): only admins can sign in. No plans, orders or registration.
+- **Public mode**: people register and order the **plans** you create. A plan only ever
+  uses the hosters you select for it. Switch under **Settings**.
+
+Each hoster is **live** (customers and admins can create servers), **beta** (admins only) or
+**offline** (nobody). This controls new servers; existing ones keep running.
+
+## Status you can trust
+
+The hoster checks each server against its real container every few seconds, and
+only calls it *running* once Minecraft answers. The site asks every hoster for
+this and shows it as is: if a hoster is silent its servers are *unreachable*, and
+if it doesn't know a server, that server is *missing*.
+
+## Isolation
+
+People can upload plugins and mods, so assume they can run any code. With the
+Docker backend each server gets two containers:
+
+- a **guard** that owns the network, publishes the one Minecraft port, and
+  refuses all outgoing connections to private addresses: your LAN, the hoster,
+  other Minecraft servers, VPN ranges. IPv6 is off.
+- **Java** inside the guard's network, without root, capabilities or a writable
+  system, with hard CPU, RAM and process limits. It can't change the guard's rules.
+
+If the guard doesn't confirm its rules, the server doesn't start. The internet
+stays reachable, because Minecraft needs it to check accounts.
+
+The `process` backend has **no isolation**. It has to be chosen by name, is
+labelled in the site, and never gets customer orders.
+
+Files are opened one path component at a time without following links, so a
+server can't trick the hoster into reading or writing outside its directory.
+Disk use is measured every minute, and a server over its allowance is stopped.
+
+## Capacity
+
+A hoster always keeps at least 2 threads and 8 GB of RAM for itself, and checks
+every create and start against what is left. Servers from a plan keep their share
+while stopped, so a customer can always start again. Servers an admin created only
+count while active, so you can have more of them than fit at once.
+
+## Admins with limits
+
+Under **Users**, each admin other than the first can get limits: how many servers they
+can create, which hosters they can use, and how many threads and how much RAM and disk
+their servers can be given on each (0 means no limit; stopped servers count too). They
+see the servers they made and the existing ones you tick, nothing else. **Everything**
+lifts all limits, also for hosters and servers added later. An admin with limits can
+create other admins, but can't give them hosters or servers.
+
+## Copying and moving servers
+
+**Settings > Duplicate** on a server copies it to the same hoster or another one while
+it keeps running. The site carries the files; hosters never talk to each other.
+
+- **Shallow**: the latest files, once. The copy is then a server of its own, stopped.
+- **Live**: the copy stands by and is updated every 5 minutes, its RAM and threads
+  reserved. Minecraft can't run one world in two places, so only one of them runs. If
+  the original's machine goes silent for 90 seconds (and Minecraft there doesn't answer
+  either), the copy takes over. Up to 5 minutes of play are lost then. When the machine
+  returns, it becomes the one standing by. A crash of only the server doesn't trigger this.
+
+**Unlink** ends a live copy. Whichever one you didn't unlink carries on. Unlinking the
+original moves it: the last changes are copied while it is stopped, and it starts where
+the copy was, with the same name, address and settings. Players are warned in
+chat 60 seconds ahead, then disconnected for about as long as a restart takes. If it doesn't start there, it goes back. Routes that
+point straight to the server follow it; players who use a hoster's own address and port
+have to use the new one.
+
+## What a server can run
+
+Vanilla, Paper ("optimized vanilla", best with 4 threads and 12 GB or more),
+Fabric, Forge, NeoForge, or a modpack: searched on Modrinth, searched on
+CurseForge (needs an API key from console.curseforge.com, not a `cfc_pat_` token), or uploaded as `.mrpack` or a
+server pack `.zip`. The right Java version (8 to 25) is picked automatically.
+
+## Fixing modpacks
+
+Packs often don't start on a server. With "Fix the pack if it doesn't start"
+(on by default for modpacks), or **Fix pack** on a stopped server's Mods tab, the
+hoster:
+
+1. sets aside mods that are certainly client-only: they say so themselves,
+   Modrinth lists that exact file as such, or they are well known. A mod that
+   another server mod needs always stays.
+2. starts the server for real, and if it fails, reads the crash and changes one
+   thing: downloads a missing library, tries a newer version, or takes the mod
+   out along with whatever depends on it. Then it tries again, up to 25 times.
+
+Mods move to `mods-disabled/` and can be switched back on. A server that already
+has a world is tested with a scratch world. An author's own CurseForge server pack
+is only changed if it fails to start. It can't repair a mod's code, broken scripts
+or configs, or problems that only show up while playing.
+
+## Routing: domains without nginx
+
+**Routing** in the admin menu decides who handles incoming traffic:
+
+- **Another program** (default): nginx or similar forwards to the site. mchoster opens nothing extra.
+- **Minecraft only**: servers get their own addresses, websites stay where they are.
+- **Everything**: mchoster replaces nginx, with automatic certificates.
+
+**Add route** sends a domain to a website, a Minecraft server, or another address.
+Domains without a route get a 404 page saying so, unless a route is set to catch
+everything else. **Import from nginx** reads a configuration on this machine, or
+the pasted output of `sudo nginx -T` from another.
+
+**Server addresses** gives every server its own address from a pattern such as
+`{random_id}.mc.example.com`, and optionally a public page like
+`example.com/server/{random_id}`. They exist only as long as the server. This needs
+one wildcard DNS record, which the page shows and checks.
+
+What Minecraft allows decides how it is routed. Java sends the domain the player
+typed, so all servers share port 25565, but never a path. Bedrock sends no domain,
+so every Bedrock route needs its own UDP port.
+
+Ports 80 and 443 need permission from Linux. Either run `./start-router takeover`
+once (uses sudo, stops nginx, puts it back if anything fails, starts mchoster after
+a reboot), or pick higher ports under Routing > Settings and forward 80 and 443 to
+them on your internet router.
+
+The router is its own program (`./start-router`, screen `mchoster-router`), so
+restarting the site doesn't disconnect anyone. The site starts it when needed.
+Website traffic is handled by [Caddy](https://caddyserver.com), which it downloads
+in a fixed version and checks against a checksum.
+
+With TCPShield's free plan, every address shows the same preview in the server list,
+because TCPShield answers for them all itself. mchoster gives it a neutral one.
+
+Servers see routed players as coming from the router's address, so IP bans in the
+game would hit everyone. Ban by name instead.
+
+## Payments
+
+Add your Stripe keys in **Settings**, and the webhook address shown there in
+Stripe. Without Stripe, orders for paid plans wait for approval under **Orders**.
+Prices are one-time; there are no subscriptions yet. If a paid order can't be
+placed because everything filled up, it stays marked as paid until you retry it.
+
+## Development
+
+```
+site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
+           orders), modpacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
+           (installers), packfix.py (modpack repair), safefs.py (confined file access),
+           mirror.py (receiving copies). Standard library only
+router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
+common.sh  shared by the start scripts
+tests/run  automated tests
+```
+
+`site-data/`, `hoster-data/`, `logs/` and both `config.json` files hold state and
+secrets and are not in git.
+
+## Not done yet
+
+- Without Routing, players join on the hoster's address and port. Set "Address players
+  join on" for a hoster to show another name.
+- Site and hoster talk plain HTTP, so keep that traffic on a network you trust.
+- No backups of worlds, no subscriptions.
+
+## License
+
+[GPL-3.0](LICENSE). The bundled Geist fonts and Lucide icons have their own licenses, in
+[licenses](licenses). Not affiliated with Mojang or Microsoft.

@@ -1,0 +1,16 @@
+{% extends "_root.html" %}
+{% from "_ui.html" import icon, csrf_field with context %}
+{% block title %}Create an account{% endblock %}
+{% block body %}
+<main class="auth"><div>
+  <a class="brand" href="{{ url_for('index') }}">{{ icon('pickaxe') }}mchoster</a>
+  <h1>Create an account</h1>
+  <form method="post">{{ csrf_field() }}
+    <label class="field"><span>Username</span><input name="username" value="{{ request.form.get('username', '') }}" autocomplete="username" autocapitalize="none" required minlength="3" maxlength="32" autofocus></label>
+    <label class="field"><span>Email <span class="faint">(optional)</span></span><input name="email" type="email" value="{{ request.form.get('email', '') }}" autocomplete="email"></label>
+    <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required minlength="8"><small>At least 8 characters</small></label>
+    <button class="btn primary" type="submit">Create account</button>
+  </form>
+  <p class="soft">Already registered? <a href="{{ url_for('login') }}">Log in</a></p>
+</div></main>
+{% endblock %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, status, meter, ago, confirm, csrf_field with context %}
+{% macro editor(id, h=None, startup=None) %}
+<dialog id="{{ id }}"><form method="post" action="{{ url_for('admin_hoster_save') }}">{{ csrf_field() }}
+  <header><h2>{{ 'Edit ' ~ h.name if h else 'Add a hoster' }}</h2>{% if not h %}<p>Run <code>./start-hoster</code> on the machine first. It prints the token you need here.</p>{% endif %}</header>
+  <input type="hidden" name="id" value="{{ h.id if h else '' }}">
+  <label class="field"><span>Name</span><input name="name" value="{{ h.name if h else '' }}" maxlength="60" required></label>
+  <div class="cols" style="grid-template-columns:2fr 1fr"><label class="field"><span>IP address or hostname</span><input name="host" value="{{ h.host if h else '' }}" placeholder="192.168.1.20" required></label>
+  <label class="field"><span>Port</span><input name="port" type="number" min="1" max="65535" value="{{ h.port if h else 24423 }}" required></label></div>
+  <label class="field"><span>Control token</span><input name="token" type="password" autocomplete="off" {{ 'required' if not h }} placeholder="{{ 'Saved. Leave empty to keep it' if h }}"></label>
+  <label class="field"><span>Who can use it</span><select name="status">{% for key, (label, text) in HOSTER_STATUS.items() %}<option value="{{ key }}" {{ 'selected' if (h.status if h else 'beta') == key }}>{{ label }}: {{ text|lower }}</option>{% endfor %}</select></label>
+  {% if startup or not h %}<label class="field"><span>Start when this machine is turned on</span><select name="startup">{% for key, (label, text) in STARTUP.items() %}<option value="{{ key }}" {{ 'selected' if (startup or 'running') == key }}>{{ label }}</option>{% endfor %}</select></label>{% endif %}
+  <label class="field"><span>Address players join on <span class="faint">(optional)</span></span><input name="public_host" value="{{ h.public_host if h else '' }}" placeholder="{{ h.host if h else 'mc.example.com' }}"><small>Set this when players use a different address than the site does</small></label>
+  <label class="field"><span>Notes <span class="faint">(optional)</span></span><input name="notes" value="{{ h.notes or '' if h else '' }}" maxlength="500"></label>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">{{ 'Save' if h else 'Add hoster' }}</button></div>
+</form></dialog>
+{% endmacro %}
+{% block title %}Hosters{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Hosters</h1><p>The machines your servers run on, and what is running on each.</p></div>
+  {% if not limited %}<button type="button" class="btn primary" data-open="add-hoster">{{ icon('plus') }}Add hoster</button>{% endif %}</div>
+{% if not limited %}{{ editor('add-hoster') }}{% endif %}
+{% if not hosters %}<div class="empty">{{ icon('hard-drive') }}<h2>No hosters yet</h2><p>{% if limited %}Your account can't use any hoster yet.{% else %}Run <code>./start-hoster</code> on a machine, then add it here with the token it prints.{% endif %}</p></div>{% endif %}
+<div class="stack" data-hosters>
+{% for x in hosters %}{% set h, state, c = x.row, x.state, x.state.capacity %}
+<section class="card" id="hoster-{{ h.id }}">
+  <header>
+    <h2>{{ h.name }}</h2>
+    <span class="badge" title="{{ HOSTER_STATUS[h.status][1] }}">{{ HOSTER_STATUS[h.status][0] }}</span>
+    {% if state.ok and not c.isolated %}<span class="badge" title="Servers here can reach your network. Customer orders are never placed on it.">{{ icon('shield-alert') }}Not isolated</span>{% endif %}
+    <div class="row tight push"><button type="button" class="btn sm" data-open="edit-{{ h.id }}">Edit</button><button type="button" class="btn ghost sm icon-only" data-open="remove-{{ h.id }}" aria-label="Remove {{ h.name }}" title="Remove">{{ icon('trash-2') }}</button></div>
+  </header>
+  <div class="body" id="hoster-live-{{ h.id }}" data-refresh>
+    <div class="row soft small" style="gap:4px 16px"><span class="status" data-tone="{{ 'ok' if state.ok else 'bad' }}"><i class="dot"></i><span>{{ 'Connected' if state.ok else 'Not connected' }}</span></span><span class="mono">{{ h.host }}:{{ h.port }}</span>{% if not state.ok and h.last_seen %}<span>Last seen {{ ago(h.last_seen) }}</span>{% endif %}{% if h.notes %}<span>{{ h.notes }}</span>{% endif %}</div>
+    {% if not state.ok %}<div class="note bad">{{ icon('circle-alert') }}<span>{{ state.error }}</span></div>{% endif %}
+    {% if state.ok %}<div class="cols wide">
+      {{ meter('CPU threads', c.allocated_threads, c.reserve_threads, c.total_threads, '') }}
+      {{ meter('RAM', c.allocated_ram_gb, c.reserve_ram_gb, c.total_ram_gb, ' GB') }}
+      {{ meter('Disk', c.total_disk_gb - c.available_disk_gb, 0, c.total_disk_gb, ' GB') }}
+    </div><p class="hint">{{ c.reserve_threads|threads }} and {{ c.reserve_ram_gb }} GB of RAM always stay free for the machine itself.{% if c.startup and STARTUP[c.startup][1] %} {{ STARTUP[c.startup][1] }}.{% endif %}</p>{% endif %}
+    {% if x.servers %}<table class="table responsive" style="border-top:1px solid var(--line)"><tbody>
+      {% for s in x.servers %}<tr><td class="full" style="padding-left:0"><a class="name" href="{{ url_for('server_console', server_id=s.id) }}">{{ s.name }}</a><small>{{ type_label(s) }}</small></td><td>{{ status(s.live) }}</td><td class="soft nowrap">{{ s.vcpus|threads }}, {{ s.ram_gb }} GB</td><td class="soft">{{ s.owner }}</td></tr>{% endfor %}
+    </tbody></table>{% elif state.ok and not x.others %}<p class="soft">Nothing is running here yet.</p>{% endif %}
+    {% if x.others %}<p class="hint">{{ x.others }} other server{{ 's' if x.others > 1 }} here that your account can't open.</p>{% endif %}
+    {% if x.unknown %}<div class="note">{{ icon('circle-alert') }}<span>This hoster has {{ x.unknown|length }} server{{ 's' if x.unknown|length > 1 }} that this site doesn't know about: <code>{{ x.unknown|join(', ') }}</code></span></div>{% endif %}
+  </div>
+</section>
+{{ editor('edit-' ~ h.id, h, c.startup if state.ok) }}
+{{ confirm('remove-' ~ h.id, url_for('admin_hoster_delete', hoster_id=h.id), 'Remove ' ~ h.name ~ '?', 'The site stops managing this machine. Hosters that still have servers can\'t be removed.', 'Remove hoster') }}
+{% endfor %}
+</div>
+{% endblock %}

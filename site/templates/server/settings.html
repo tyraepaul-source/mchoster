@@ -1,0 +1,64 @@
+{% extends "server/_layout.html" %}
+{% from "_ui.html" import icon, confirm, csrf_field with context %}
+{% block tab %}
+<form class="card" method="post" action="{{ url_for('server_rename', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Name</h2><p>Only shown on this site. Players see the message in the server list instead.</p></header>
+  <div class="body"><div class="row"><input name="name" value="{{ srv.name }}" maxlength="60" required aria-label="Name" style="flex:1 1 200px;width:auto"><button class="btn">Save</button></div></div>
+</form>
+{% if props is not none %}
+<form class="card" method="post" action="{{ url_for('server_properties', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Game settings</h2><p>Everything else is in <code>server.properties</code> under Files. Changes apply after a restart.</p></header>
+  <div class="body">
+    <div class="cols wide">
+    {% for key, label, kind, detail in fields if kind != 'bool' %}
+      {% set val = props.get(key, '') %}
+      <label class="field"><span>{{ label }}</span>
+      {% if kind == 'select' %}<select name="{{ key }}">{% if val not in detail %}<option value="{{ val }}" selected>{{ val or 'Default' }}</option>{% endif %}{% for o in detail %}<option value="{{ o }}" {{ 'selected' if o == val }}>{{ o|capitalize }}</option>{% endfor %}</select>
+      {% elif kind == 'number' %}<input name="{{ key }}" type="number" min="{{ detail[0] }}" max="{{ detail[1] }}" value="{{ val }}" {{ 'required' if val }}>
+      {% else %}<input name="{{ key }}" value="{{ val }}" maxlength="300">{% endif %}
+      </label>
+    {% endfor %}
+    </div>
+    <div class="stack sm">
+    {% for key, label, kind, detail in fields if kind == 'bool' and key in props %}
+      <label class="check"><input type="checkbox" name="{{ key }}" value="1" {{ 'checked' if props.get(key) == 'true' }}><span>{{ label }}</span></label>
+    {% endfor %}
+    </div>
+  </div>
+  <footer><button class="btn primary">Save game settings</button></footer>
+</form>
+{% elif srv.live.status not in ('missing',) %}
+<p class="soft">Game settings are available once the server is installed and its hoster is reachable.</p>
+{% endif %}
+{% if hosters %}
+<section class="card">
+  <header><h2>Duplicate</h2><p>Make a copy on this hoster or another one. The server keeps running while it is copied.</p>
+    <button type="button" class="btn" data-open="duplicate">{{ icon('copy') }}Duplicate server</button></header>
+</section>
+<dialog id="duplicate" class="mid"><form method="post" action="{{ url_for('server_duplicate', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Duplicate {{ srv.name }}</h2><p>The copy is called “{{ srv.name[:53] }} (copy)”.</p></header>
+  <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+    <label class="choice"><input type="radio" name="copy" value="shallow" required checked><b>Shallow copy</b><small>Copies the latest version of every file once. After that it is a separate server, stopped until you start it.</small></label>
+    <label class="choice"><input type="radio" name="copy" value="live" {{ 'disabled' if follower }}><b>Live copy</b><small>{% if follower %}This server already has one.{% else %}Stands by and is updated every 5 minutes. It takes over if this machine fails, until you unlink one of the two. Also the way to move a server.{% endif %}</small></label>
+  </div>
+  <div class="stack sm"><span class="label">Where should the copy go?</span>
+    <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">{% for h, state in hosters %}{% set c = state.capacity %}
+      <label class="choice"><input type="radio" name="hoster_id" value="{{ h.id }}" required {{ 'disabled' if not state.ok }}><b>{{ h.name }}{{ ' (here)' if h.id == srv.hoster_id }}</b><small>{% if state.ok %}{{ c.available_threads|threads }}, {{ c.available_ram_gb }} GB RAM, {{ c.available_disk_gb }} GB disk free{% else %}Can't be reached{% endif %}</small></label>{% endfor %}</div></div>
+  <div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ srv.vcpus }}" required></label>
+    <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ srv.ram_gb }}" required></label>
+    <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" value="{{ srv.disk_gb }}" required></label></div>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Duplicate</button></div>
+</form></dialog>
+{% endif %}
+{% set gone = srv.live.status == 'missing' %}
+<section class="card danger">
+  <header><h2>{{ 'Remove entry' if gone else 'Delete server' }}</h2>
+    <p>{{ 'The hoster no longer has this server. Removing the entry only cleans up this list.' if gone else 'Deletes the world, plugins and every other file. This cannot be undone.' }}</p>
+    <button type="button" class="btn danger" data-open="delete">{{ icon('trash-2') }}{{ 'Remove entry' if gone else 'Delete server' }}</button></header>
+</section>
+{% if gone %}{{ confirm('delete', url_for('server_delete', server_id=srv.id), 'Remove ' ~ srv.name ~ '?', 'Nothing on ' ~ srv.hoster ~ ' is changed.', 'Remove entry') }}
+{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world and all files are deleted for good. Download anything you want to keep first.', 'Delete server', match=srv.name) %}
+{% if srv.live.status == 'unreachable' and 'manage_servers' in perms %}<label class="check"><input type="checkbox" name="force" value="1"><span>Remove it from this site even though the hoster can't be reached<small>Its files and container stay on {{ srv.hoster }} until you clean them up there.</small></span></label>{% endif %}
+{% endcall %}{% endif %}
+{% endblock %}

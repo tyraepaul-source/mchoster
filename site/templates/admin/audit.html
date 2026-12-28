@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ago with context %}
+{% block title %}Audit log{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Audit log</h1><p>The last 300 changes made on this site.</p></div></div>
+<div class="card"><table class="table responsive"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr></thead><tbody>
+{% for r in rows %}<tr><td data-label="When" class="nowrap soft">{{ ago(r.ts) }}</td><td data-label="Who">{{ r.actor }}</td><td data-label="What"><code>{{ r.action }}</code></td><td class="full soft">{{ r.detail }}</td></tr>
+{% else %}<tr><td class="soft">Nothing yet.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

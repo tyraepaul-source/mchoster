@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, csrf_field with context %}
+{% block title %}New server{% endblock %}
+{% block width %}narrow{% endblock %}
+{% block content %}
+<div class="head"><div><h1>New server</h1><p>It is installed and started for you. This takes a minute or two.</p></div></div>
+{% if not hosters %}
+<div class="empty">{{ icon('hard-drive') }}<h2>No hoster is accepting servers</h2><p>{{ "Your account can't use any of the available hosters." if limited else 'Connect a hoster, or set one to live or beta.' }}</p>{% if 'manage_hosters' in perms %}<a class="btn primary" href="{{ url_for('admin_hosters') }}">Go to hosters</a>{% endif %}</div>
+{% else %}
+<form method="post" enctype="multipart/form-data" class="stack" style="gap:24px">{{ csrf_field() }}
+  <label class="field"><span>Name</span><input name="name" value="{{ form.get('name', '') }}" maxlength="60" required autofocus placeholder="Survival with friends"></label>
+  <section class="stack"><h2>What should it run?</h2>{% set uploads = True %}{% include "_type_picker.html" %}</section>
+  <section class="stack"><h2>Size</h2>
+    <div class="segments">{% for label, size in [('Small', '2,4,10'), ('Medium', '4,8,20'), ('Large', '4,12,40'), ('Huge', '8,24,80')] %}<button type="button" data-size="{{ size }}">{{ label }}</button>{% endfor %}</div>
+    <div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ form.get('vcpus', 4) }}" required></label>
+      <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ form.get('ram_gb', 12) }}" required></label>
+      <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" value="{{ form.get('disk_gb', 40) }}" required></label>
+    </div>
+  </section>
+  <section class="stack"><h2>Where should it run?</h2>
+    <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+    {% for h, state in hosters %}{% set c = state.capacity %}{% set r = room(h, state) %}
+      <label class="choice" data-free="{{ r.threads }},{{ r.ram_gb }},{{ r.disk_gb }}">
+        <input type="radio" name="hoster_id" value="{{ h.id }}" required {{ 'checked' if form.get('hoster_id') == h.id|string }}>
+        <span class="row"><b>{{ h.name }}</b>{% if h.status == 'beta' %}<span class="badge">Beta</span>{% endif %}</span>
+        {% if state.ok %}<small>{{ r.threads|threads }}, {{ r.ram_gb }} GB RAM, {{ r.disk_gb }} GB disk {{ 'left for you' if r.limited else 'free' }}</small>{% if not c.isolated %}<small>No network isolation</small>{% endif %}<small data-fit></small>
+        {% else %}<small>Can't be reached</small><small data-fit hidden></small>{% endif %}
+      </label>
+    {% endfor %}
+    </div>
+  </section>
+  <label class="check"><input type="checkbox" name="online_mode" value="1" {{ 'checked' if not form or form.get('online_mode') }}><span>Check accounts with Mojang<small>Leave this on unless you know you need it off. Without it, anyone can join under any name.</small></span></label>
+  <div class="row"><button class="btn primary">Create server</button><a class="btn ghost" href="{{ url_for('servers') }}">Cancel</a></div>
+</form>
+{% endif %}
+{% endblock %}

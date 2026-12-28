@@ -1,0 +1,144 @@
+"""Client for the hoster agents' token-authenticated API."""
+import json
+import urllib.error
+import urllib.request
+from urllib.parse import quote, urlencode
+
+
+class HosterError(RuntimeError):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status          # None: the hoster could not be reached
+
+    @property
+    def unreachable(self):
+        return self.status is None
+
+
+def _open(hoster, method, path, query=None, body=None, length=None, timeout=20):
+    host = f"[{hoster['host']}]" if ":" in hoster["host"] else hoster["host"]
+    url = f"http://{host}:{hoster['port']}/v1{path}"
+    if query:
+        url += "?" + urlencode(query)
+    headers = {"Authorization": f"Bearer {hoster['token']}"}
+    if isinstance(body, dict):
+        body = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    elif body is not None:
+        headers["Content-Type"] = "application/octet-stream"
+        headers["Content-Length"] = str(length)
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")
+        try:
+            detail = json.loads(detail)["error"]
+        except (ValueError, KeyError, TypeError):
+            detail = f"unexpected answer from the hoster (HTTP {exc.code})"
+        raise HosterError(detail, exc.code) from exc
+    except (OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", exc)
+        text = "timed out" if isinstance(reason, TimeoutError) else \
+            getattr(reason, "strerror", None) or str(reason)
+        raise HosterError(f"{hoster['name']} can't be reached ({text})") from exc
+
+
+def call(hoster, method, path, query=None, body=None, **kw) -> dict:
+    try:
+        with _open(hoster, method, path, query, body, **kw) as resp:
+            return json.loads(resp.read() or b"{}")
+    except HosterError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise HosterError(f"{hoster['name']} sent an incomplete answer") from exc
+
+
+def overview(hoster, timeout=6) -> dict:
+    try:
+        return call(hoster, "GET", "/overview", timeout=timeout)
+    except HosterError as exc:
+        if exc.status == 404:
+            raise HosterError("this hoster runs an older version of mchoster - update its files "
+                              "and run ./start-hoster restart", 404) from exc
+        raise
+
+
+class Remote:
+    """One server on its hoster."""
+
+    def __init__(self, hoster, sid):
+        self.hoster, self.base = hoster, f"/servers/{quote(sid or '-', safe='')}"
+
+    def _call(self, method, path="", query=None, body=None, **kw):
+        return call(self.hoster, method, self.base + path, query, body, **kw)
+
+    def action(self, name, **body):
+        return self._call("POST", f"/{name}", body=body)
+
+    def delete(self):
+        return self._call("DELETE", timeout=60)
+
+    def console(self, n=200):
+        return self._call("GET", "/console", {"tail": n})["lines"]
+
+    def command(self, text):
+        return self._call("POST", "/console", body={"command": text})
+
+    def files(self, path):
+        return self._call("GET", "/files", {"path": path})["entries"]
+
+    def download(self, path):
+        """An open response to stream from; the caller closes it."""
+        return _open(self.hoster, "GET", self.base + "/file", {"path": path}, timeout=60)
+
+    def upload(self, path, stream, length):
+        return self._call("PUT", "/file", {"path": path}, stream, length=length, timeout=600)
+
+    def delete_file(self, path):
+        return self._call("DELETE", "/file", {"path": path})
+
+    def mkdir(self, path):
+        return self._call("POST", "/folder", {"path": path})
+
+    def mods(self):
+        return self._call("GET", "/mods", timeout=60)
+
+    def set_mod(self, file, enabled):
+        return self._call("POST", "/mods", body={"file": file, "enabled": enabled})
+
+    def properties(self):
+        return self._call("GET", "/properties")["properties"]
+
+    def set_properties(self, changes):
+        return self._call("POST", "/properties", body=changes)
+
+    # ---- copying, see copies.py
+
+    def info(self):
+        return self._call("GET")
+
+    def export(self):
+        return self._call("GET", "/export")
+
+    def listing(self):
+        return self._call("GET", "/listing", timeout=300)
+
+    def pack(self, paths):
+        """An open response with these files; the caller closes it."""
+        return _open(self.hoster, "POST", self.base + "/pack", body={"paths": paths}, timeout=120)
+
+    def plan(self, listing):
+        return self._call("POST", "/plan", body=listing, timeout=300)["need"]
+
+    def unpack(self, stream, length):
+        return self._call("PUT", "/unpack", body=stream, length=length, timeout=600)
+
+    def apply(self, packfix, loose):
+        return self._call("POST", "/apply", body={"packfix": packfix, "loose": loose}, timeout=600)
+
+    def freeze(self, on):
+        return self._call("POST", "/freeze", body={"on": on}, timeout=120)["running"]
+
+    def standby(self, on, listing_id=None):
+        return self._call("POST", "/standby", body={"on": on, "listing_id": listing_id})

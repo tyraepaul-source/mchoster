@@ -1,0 +1,54 @@
+{% extends "routing/_layout.html" %}
+{% from "_ui.html" import icon, csrf_field, copy, confirm with context %}
+{% macro mode_form(title='') %}
+<form method="post" action="{{ url_for('routing.mode') }}" class="stack" data-conditional>{{ csrf_field() }}
+  {% if title %}<header><h2>{{ title }}</h2></header>{% endif %}
+  <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+    {% for key, (label, text) in MODES.items() %}<label class="choice"><input type="radio" name="mode" value="{{ key }}" {{ 'checked' if s.mode == key }}><b>{{ label }}</b><small>{{ text }}</small></label>{% endfor %}
+  </div>
+  <fieldset data-when="mode=all" hidden><label class="field"><span>This site's domain</span><input name="site_domain" value="{{ s.site_domain or guess }}" placeholder="mchoster.example.com"><small>Where people open mchoster itself</small></label></fieldset>
+  <fieldset data-when="mode=external" hidden><label class="field"><span>Address of that program's machine <span class="faint">(optional)</span></span><input name="trusted_proxies" value="{{ s.trusted_proxies }}" placeholder="192.168.0.10"><small>Lets mchoster see who is really visiting, instead of the proxy. Not needed if it runs on this machine</small></label></fieldset>
+  <div><button class="btn primary">Save</button></div>
+</form>
+{% endmacro %}
+{% block action %}{% if s.mode != 'external' %}<div class="row"><a class="btn" href="{{ url_for('routing.nginx') }}">Import from nginx</a><a class="btn primary" href="{{ url_for('routing.edit') }}">{{ icon('plus') }}Add route</a></div>{% endif %}{% endblock %}
+{% block tab %}
+{% if s.mode == 'external' %}
+<section class="card"><header><h2>Who handles incoming traffic?</h2></header><div class="body">{{ mode_form() }}</div></section>
+{% else %}
+<section class="card" data-routing>
+  <div class="body" id="ports" style="gap:12px">
+    {% for p in ports %}<div class="port">
+      <div class="row" style="gap:4px 12px"><span class="status" data-tone="{{ p.tone }}"><i class="dot"></i><span><b>{{ p.name }}</b></span></span><span>{{ p.label }}</span>{% if p.where %}<span class="faint">{{ p.where }}</span>{% endif %}{% if p.detail and not p.command and p.tone == 'ok' %}<span class="faint">{{ p.detail }}</span>{% endif %}
+        {% if p.start %}<form method="post" action="{{ url_for('routing.start') }}" class="push">{{ csrf_field() }}<button class="btn sm">Start</button></form>{% endif %}</div>
+      {% if p.detail and p.tone != 'ok' %}<p class="soft">{{ p.detail }}</p>{% endif %}
+      {% if p.command %}<div>{{ copy(p.command) }}</div>{% endif %}
+    </div>{% endfor %}
+  </div>
+  <footer>
+    <details class="more" style="flex:1"><summary>Forwarding from the internet</summary><div class="stack sm" style="padding-top:12px">
+      <p class="soft">For visitors from outside your home, forward these ports on your internet router to this machine, <code>{{ lan_ip }}</code>:</p>
+      <table class="table" style="max-width:420px"><thead><tr><th>Outside port</th><th>Inside port</th><th>Type</th></tr></thead><tbody>{% for out, inside, type in forward %}<tr><td class="num">{{ out }}</td><td class="num">{{ inside }}</td><td>{{ type }}</td></tr>{% endfor %}</tbody></table></div></details>
+    <button type="button" class="btn sm" data-open="mode">Change who handles traffic</button>
+  </footer>
+</section>
+<dialog id="mode" class="mid">{{ mode_form('Who handles incoming traffic?') }}</dialog>
+<section class="card">
+  <table class="table responsive" data-routes>
+    <thead><tr><th style="width:32%">Address</th><th style="width:26%">Goes to</th><th>Status</th><th><span hidden>Actions</span></th></tr></thead><tbody>
+    {% if s.mode == 'all' %}<tr><td class="full"><b>{{ s.site_domain }}</b><small>This site</small></td><td data-label="Goes to" class="soft">mchoster</td><td></td><td></td></tr>{% endif %}
+    {% if s.mode == 'all' and s.page_pattern and s.page_pattern.split('/')[0] != s.site_domain %}<tr><td class="full"><b>{{ s.page_pattern }}</b><small>Server pages</small></td><td data-label="Goes to" class="soft">mchoster</td><td></td><td></td></tr>{% endif %}
+    {% for r in routes %}{% set idle = s.mode == 'minecraft' and r.kind in ('http', 'redirect') %}
+    <tr data-route="{{ r.id }}"><td class="full"><a class="name" href="{{ url_for('routing.edit', route_id=r.id) }}">{{ 'Everything else' if r.host == '*' else (r.host or 'This machine') ~ r.path }}{{ ':' ~ r.port if r.kind == 'bedrock' }}</a><small>{{ ROUTE_KINDS[r.kind][0] }}{{ ', only at home' if r.options.home_only }}</small></td>
+      <td data-label="Goes to" class="full"><span class="mono" style="overflow-wrap:anywhere">{{ r.target|replace('http://', '') }}</span></td>
+      <td data-label="Status" class="full">{% if idle %}<span class="status" data-tone="off"><i class="dot"></i><span>Not used</span></span><small>Websites are handled by another program</small>{% else %}<span data-check><span class="status" data-tone="off"><i class="dot"></i><span>{{ 'Checking' if r.enabled else 'Off' }}</span></span></span>{% endif %}</td>
+      <td class="end"><div class="row tight"><form method="post" action="{{ url_for('routing.route_action', route_id=r.id, action='toggle') }}">{{ csrf_field() }}<button class="btn ghost sm">Turn {{ 'off' if r.enabled else 'on' }}</button></form><button type="button" class="btn ghost sm icon-only" data-open="del-{{ r.id }}" aria-label="Delete" title="Delete">{{ icon('trash-2') }}</button></div></td></tr>
+    {% endfor %}
+    {% for srv in given %}<tr><td class="full"><b style="overflow-wrap:anywhere">{{ srv.join_host }}</b><small>Added automatically</small></td><td data-label="Goes to"><a class="name" style="font-weight:400" href="{{ url_for('server_console', server_id=srv.id) }}">{{ srv.name }}</a><small>on {{ srv.hoster }}</small></td><td></td><td></td></tr>{% endfor %}
+    {% if not routes and not given and s.mode != 'all' %}<tr><td colspan="4" class="soft full">No routes yet. Add one, or let servers get addresses by themselves under Server addresses.</td></tr>{% endif %}
+    </tbody></table>
+</section>
+{% if s.mode == 'all' and not routes|selectattr('host', 'equalto', '*')|list %}<p class="hint">Any other domain gets a page saying it isn't recognised yet.</p>{% endif %}
+{% for r in routes %}{{ confirm('del-' ~ r.id, url_for('routing.route_action', route_id=r.id, action='delete'), 'Delete this route?', ('Everything else' if r.host == '*' else r.host ~ r.path) ~ ' will no longer lead to ' ~ r.target ~ '.', 'Delete route') }}{% endfor %}
+{% endif %}
+{% endblock %}

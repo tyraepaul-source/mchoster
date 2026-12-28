@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, status, copy, power, confirm, csrf_field with context %}
+{% block title %}{{ srv.name }}{% endblock %}
+{% block content %}
+{% set live = srv.live %}
+<div id="server" class="stack" style="gap:20px" data-server="{{ srv.id }}" data-link="{{ live.link.other if live.link else '' }}">
+  <div class="head">
+    <div class="stack sm">
+      <div class="row" style="gap:12px"><h1>{{ srv.name }}</h1>{{ status(live) }}</div>
+      <div class="row soft" style="gap:6px 16px">
+        <span>{{ type_label(srv) }}</span>
+        <span class="row tight" style="gap:6px" title="The machine this server runs on">{{ icon('hard-drive') }}Running on {% if 'manage_hosters' in perms %}<a class="link" href="{{ url_for('admin_hosters') }}#hoster-{{ srv.hoster_id }}">{{ srv.hoster }}</a>{% else %}{{ srv.hoster }}{% endif %}</span>
+        {% if srv.user_id != user.id %}<span class="row tight" style="gap:6px">{{ icon('user') }}{{ srv.owner }}</span>{% endif %}
+        {% if srv.address and live.status != 'missing' %}{{ copy(srv.address, 40) }}{% if srv.web_page %}<a class="link" href="//{{ srv.web_page }}">Public page</a>{% endif %}{% if srv.direct and 'manage_servers' in perms %}<span class="faint">Direct: {{ srv.direct }}</span>{% endif %}{% endif %}
+      </div>
+    </div>
+    <div class="row">{{ power(live) }}</div>
+  </div>
+  <div class="note" data-f="phase" {{ 'hidden' if not live.phase }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.phase or '' }}</span></div>
+  <div class="note bad" role="alert" data-f="error" {{ 'hidden' if not live.error }}>{{ icon('circle-alert') }}<span>{{ live.error or '' }}</span></div>
+  {% if live.link %}{% set link = live.link %}
+  <div class="card linked"><div class="body row">
+    <div class="stack sm" style="flex:1 1 320px;gap:2px"><b>{% if link.is_copy %}Live copy of <a class="link" href="{{ url_for('server_console', server_id=link.other) }}">{{ link.name }}</a> on {{ link.hoster }}{% else %}<a class="link" href="{{ url_for('server_console', server_id=link.other) }}">Live copy</a> on {{ link.hoster }}{% endif %}</b>
+      <span class="soft" data-f="synced">&nbsp;</span></div>
+    {% if 'manage_servers' in perms %}<button type="button" class="btn" data-open="unlink" data-f="can" data-can="unlink" {{ 'hidden' if not live.can.unlink }}>Unlink this one</button>{% endif %}
+  </div></div>
+  {% if 'manage_servers' in perms %}
+  <dialog id="unlink"><form method="post" action="{{ url_for('server_unlink', server_id=srv.id) }}">{{ csrf_field() }}
+    {% if link.is_copy %}<header><h2>Unlink this copy?</h2><p>{{ link.name }} keeps running on {{ link.hoster }}, and players notice nothing. This copy stays here, stopped, and no longer follows it.</p></header>
+    {% else %}<header><h2>Move {{ srv.name }} to {{ link.hoster }}?</h2><p>Unlinking this one makes the copy on {{ link.hoster }} the one that runs.</p></header>
+    <ul class="soft" style="padding-left:18px;display:grid;gap:6px"><li>The last changes are copied, so nothing is lost.</li><li>Players get a warning in chat 60 seconds ahead, with a countdown. If nobody is online, it starts right away.</li><li>They are then disconnected, and can rejoin at the same address once it has started there, like after a restart.</li><li>{{ srv.name }} keeps its name, address and settings. The files on {{ srv.hoster }} stay as “{{ link.name }}”, offline.</li></ul>{% endif %}
+    <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">{{ 'Unlink' if link.is_copy else 'Unlink and move' }}</button></div>
+  </form></dialog>{% endif %}{% endif %}
+  <dl class="facts">
+    <div><dt>Players</dt><dd data-f="players">–</dd></div>
+    <div><dt>CPU</dt><dd><span data-f="cpu">–</span> <small>of {{ srv.vcpus|threads }}</small></dd></div>
+    <div><dt>Memory</dt><dd><span data-f="mem_bytes">–</span> <small>of {{ srv.ram_gb }} GB</small></dd></div>
+    <div><dt>Disk</dt><dd><span data-f="disk_bytes">–</span> <small>of {{ srv.disk_gb }} GB</small></dd></div>
+    <div><dt>Uptime</dt><dd data-f="uptime">–</dd></div>
+  </dl>
+  <nav class="tabs" aria-label="Server">
+    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('files', 'Files'), ('settings', 'Settings')] if key != 'mods' or srv.preset not in ('vanilla', 'paper') %}
+    <a href="{{ url_for('server_' ~ key, server_id=srv.id) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% block tab %}{% endblock %}
+</div>
+{% endblock %}

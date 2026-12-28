@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, csrf_field with context %}
+{% block title %}{{ 'Edit route' if route else 'Add route' }}{% endblock %}
+{% block width %}narrow{% endblock %}
+{% macro flag(name, label, text='') %}<label class="check"><input type="checkbox" name="{{ name }}" value="1" {{ 'checked' if f.get(name) }}><span>{{ label }}{% if text %}<small>{{ text }}</small>{% endif %}</span></label>{% endmacro %}
+{% block content %}
+<div class="head"><h1>{{ 'Edit route' if route else 'Add route' }}</h1></div>
+<form method="post" class="stack" style="gap:24px" data-conditional>{{ csrf_field() }}
+  <div class="choices">{% for key, ic in [('http', 'globe'), ('java', 'pickaxe'), ('bedrock', 'box'), ('redirect', 'send')] %}
+    <label class="choice"><input type="radio" name="kind" value="{{ key }}" {{ 'checked' if f.get('kind') == key }}>{{ icon(ic) }}<b>{{ ROUTE_KINDS[key][0] }}</b><small>{{ ROUTE_KINDS[key][1] }}</small></label>{% endfor %}
+  </div>
+  <div class="stack">
+    <fieldset data-when="everything!" class="stack">
+      <label class="field"><span>Domain <span class="faint" data-when="kind=bedrock" hidden>(optional)</span></span><input name="host" value="{{ '' if f.get('host') == '*' else f.get('host', '') }}" placeholder="photos.example.com" autocapitalize="none" spellcheck="false" autocomplete="off">
+        <small data-when="kind=http java redirect"><code>*.example.com</code> covers every name in front of it</small>
+        <small data-when="kind=bedrock" hidden>Bedrock never says which domain the player typed, so the port decides. This is just a reminder for you</small></label>
+    </fieldset>
+    <label class="field"><span data-when="kind=http java bedrock">Goes to</span><span data-when="kind=redirect" hidden>Send visitors to</span><input name="target" value="{{ f.get('target', '') }}" required autocapitalize="none" spellcheck="false" autocomplete="off" data-placeholder='{"http":"192.168.0.5:8096","java":"192.168.0.5:25565","bedrock":"192.168.0.5:19132","redirect":"https://example.com"}'>
+      <small data-when="kind=http java bedrock">The machine and port it runs on. Use <code>127.0.0.1</code> for this machine</small></label>
+    <fieldset data-when="kind=bedrock" hidden><label class="field"><span>Public port</span><input name="port" type="number" min="1024" max="65535" value="{{ f.get('port') or 19132 }}"><small>19132 is what the game expects. A second server needs another one, which players then type in</small></label></fieldset>
+    <fieldset data-when="kind=redirect" class="stack sm" hidden>{{ flag('keep_path', 'Keep the rest of the address', '/photos stays /photos') }}{{ flag('permanent', 'Permanent', 'Browsers remember it, so it\'s hard to take back') }}</fieldset>
+  </div>
+  <details class="more" {{ 'open' if route and (f.get('path') or f.get('home_only') or f.get('everything')) }}><summary>More options</summary>
+  <div class="stack" style="padding-top:16px;gap:20px">
+    <fieldset data-when="kind=http java redirect">{{ flag('everything', 'Use this for everything else', 'Catches every domain that has no route of its own') }}</fieldset>
+    <fieldset data-when="kind=http redirect" class="stack" style="gap:20px">
+      <label class="field"><span>Only this path</span><input name="path" value="{{ f.get('path', '') }}" placeholder="/photos"><small>Leave empty for the whole domain</small></label>
+      <label class="field"><span>HTTPS certificate</span><select name="tls">{% for key, label in [('auto', 'Automatic'), ('self', 'Self-signed (behind Cloudflare, or only used at home)'), ('off', 'No HTTPS')] %}<option value="{{ key }}" {{ 'selected' if f.get('tls', 'auto') == key }}>{{ label }}</option>{% endfor %}</select><small>Automatic gets a free trusted certificate and renews it. Certificates you added under Settings are used first</small></label>
+      {{ flag('home_only', 'Only at home', 'Visitors from the internet are refused') }}
+    </fieldset>
+    <fieldset data-when="kind=http" class="stack" style="gap:20px">
+      <div class="cols">
+        <label class="field"><span>Largest upload</span><select name="max_upload_mb"><option value="">Same as everywhere ({{ size_label(s.max_upload_mb) }})</option>{% set now = f.get('max_upload_mb', '')|string %}{% for v, label in upload_options %}<option value="{{ v }}" {{ 'selected' if now == v|string }}>{{ label }}</option>{% endfor %}{% if now and now not in upload_options|map('first')|map('string')|list %}<option value="{{ now }}" selected>{{ now }} MB</option>{% endif %}</select></label>
+        <label class="field"><span>Wait for an answer</span><select name="timeout"><option value="">Same as everywhere</option>{% set now = f.get('timeout', '')|string %}{% for v, label in timeout_options %}<option value="{{ v }}" {{ 'selected' if now == v|string }}>{{ label }}</option>{% endfor %}{% if now and now not in timeout_options|map('first')|map('string')|list %}<option value="{{ now }}" selected>{{ now }} seconds</option>{% endif %}</select></label>
+      </div>
+      {{ flag('stream', 'Pass everything on immediately', 'For AI chats and live feeds that arrive in pieces') }}
+      {{ flag('strip_path', 'Leave out the path', 'The app gets / instead of the path above') }}
+      {{ flag('verify_cert', 'Check the app\'s own certificate', 'Only for apps on https with a trusted certificate') }}
+      <label class="field"><span>Backups</span><textarea name="backups" rows="2" placeholder="192.168.0.6:8096">{{ f.get('backups', '') }}</textarea><small>Used in this order when the main one doesn't answer. One per line</small></label>
+      <label class="field"><span>Extra headers for the app</span><textarea name="request_headers" rows="2" placeholder="X-Example: value">{{ f.get('request_headers', '') }}</textarea></label>
+      <label class="field"><span>Extra headers for visitors</span><textarea name="response_headers" rows="2" placeholder="X-Frame-Options: DENY">{{ f.get('response_headers', '') }}</textarea></label>
+    </fieldset>
+    <fieldset data-when="kind=java" hidden>{{ flag('proxy', 'Send players\' real addresses', 'Only if the server is set up for the PROXY protocol, or nobody can join') }}</fieldset>
+    <p class="soft" data-when="kind=bedrock" hidden>There is nothing else to set for Bedrock.</p>
+  </div></details>
+  <div class="row"><button class="btn primary">{{ 'Save' if route else 'Add route' }}</button><a class="btn ghost" href="{{ url_for('routing.routes') }}">Cancel</a></div>
+</form>
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "_root.html" %}
+{% from "_ui.html" import icon, plan_card with context %}
+{% block title %}Minecraft server hosting{% endblock %}
+{% block body %}
+<div class="public">
+  <header><a class="brand" href="{{ url_for('index') }}">{{ icon('pickaxe') }}mchoster</a>
+    <div class="row"><a class="btn ghost" href="{{ url_for('login') }}">Log in</a>{% if registration %}<a class="btn" href="{{ url_for('register') }}">Sign up</a>{% endif %}</div></header>
+  <main>
+    <section class="hero">
+      <h1>Your own Minecraft server, ready in minutes.</h1>
+      <p>Vanilla, Paper, mods or a complete modpack. You get the console, the files and an address to share with friends.</p>
+      {% if plans and registration %}<a class="btn primary" href="{{ url_for('register') }}">Create an account</a>{% endif %}
+    </section>
+    {% if plans %}
+    <div class="stack"><h2>Plans</h2>
+    <div class="plans">{% for p in plans %}{{ plan_card(p, url_for('order_new', listing_id=p.id), 'Choose plan') }}{% endfor %}</div></div>
+    {% else %}<p class="soft">No plans are on sale yet. Please check back later.</p>{% endif %}
+  </main>
+</div>
+{% endblock %}

@@ -1,0 +1,12 @@
+# runtime state - never commit
+site-data/
+hoster-data/
+logs/
+site/config.json
+hoster/config.json
+__pycache__/
+*.pyc
+
+# downloaded by the router
+router/bin/
+.venv/

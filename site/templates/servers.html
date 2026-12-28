@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, status, copy, power with context %}
+{% block title %}Servers{% endblock %}
+{% block content %}
+{% set creates = 'manage_servers' in perms %}
+<div class="head">
+  <div><h1>Servers</h1>{% if servers %}<p id="summary">&nbsp;</p>{% endif %}</div>
+  {% if creates and hosters %}<a class="btn primary" href="{{ url_for('server_new') }}">{{ icon('plus') }}New server</a>
+  {% elif not homelab %}<a class="btn primary" href="{{ url_for('plans') }}">{{ icon('plus') }}Get a server</a>{% endif %}
+</div>
+{% if servers %}
+{% if servers|length > 3 %}
+<form id="filters" class="row">
+  <div class="with-icon" style="flex:1 1 220px">{{ icon('search') }}<input name="q" type="search" placeholder="Search by name, owner or type" aria-label="Search"></div>
+  {% if hosters|length > 1 %}<select name="hoster" aria-label="Hoster" style="width:170px"><option value="">All hosters</option>{% for h in hosters %}<option value="{{ h.id }}">{{ h.name }}</option>{% endfor %}</select>{% endif %}
+  <select name="status" aria-label="Status" style="width:170px"><option value="">Any status</option><option value="ok">Running</option><option value="busy">In progress</option><option value="off">Stopped</option><option value="bad">Needs attention</option></select>
+</form>
+{% endif %}
+<div class="card">
+  <table class="table responsive" data-live>
+    <thead><tr><th>Name</th><th>Status</th><th>Running on</th><th>Address</th><th>Players</th><th>CPU</th><th>Memory</th>{% if all or limited %}<th>Owner</th>{% endif %}<th><span hidden>Actions</span></th></tr></thead>
+    <tbody>
+    {% for s in servers %}
+    <tr data-server="{{ s.id }}" data-hoster="{{ s.hoster_id }}" data-search="{{ (s.name ~ ' ' ~ s.owner ~ ' ' ~ type_label(s) ~ ' ' ~ s.hoster)|lower }}">
+      <td class="full"><a class="name" href="{{ url_for('server_console', server_id=s.id) }}">{{ s.name }}</a><small>{{ type_label(s) }}</small></td>
+      <td data-label="Status">{{ status(s.live) }}</td>
+      <td data-label="Running on" class="nowrap">{% if 'manage_hosters' in perms %}<a class="name" style="font-weight:400" href="{{ url_for('admin_hosters') }}#hoster-{{ s.hoster_id }}">{{ s.hoster }}</a>{% else %}{{ s.hoster }}{% endif %}</td>
+      <td data-label="Address" class="nowrap full">{% if s.address and s.live.status != 'missing' %}{{ copy(s.address, 22) }}{% else %}<span class="faint">–</span>{% endif %}</td>
+      <td data-label="Players" class="num nowrap" data-f="players">–</td>
+      <td data-label="CPU" class="num" data-f="cpu">–</td>
+      <td data-label="Memory" class="num" data-f="mem">–</td>
+      {% if all or limited %}<td data-label="Owner">{{ s.owner }}</td>{% endif %}
+      <td class="end"><div class="row tight">{{ power(s.live, small=True) }}</div></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p id="no-match" class="soft" style="padding:32px;text-align:center" hidden>No servers match these filters.</p>
+</div>
+{% elif creates and not hosters and limited %}
+<div class="empty">{{ icon('server') }}<h2>No servers yet</h2><p>Your account can't use any hoster yet. Ask an admin to give you one.</p></div>
+{% elif creates and not hosters %}
+<div class="empty">{{ icon('hard-drive') }}<h2>Connect a hoster first</h2>
+  <p>A hoster is a machine that runs Minecraft servers. Run <code>./start-hoster</code> on it, then add it here with the token it prints.</p>
+  {% if 'manage_hosters' in perms %}<a class="btn primary" href="{{ url_for('admin_hosters') }}">Go to hosters</a>{% endif %}</div>
+{% else %}
+<div class="empty">{{ icon('server') }}<h2>No servers yet</h2>
+  {% if creates %}<p>Create one and it will be installed and started for you.</p><a class="btn primary" href="{{ url_for('server_new') }}">New server</a>
+  {% elif not homelab %}<p>Pick a plan and your server will be installed and started for you.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a>
+  {% else %}<p>Servers you own will show up here.</p>{% endif %}</div>
+{% endif %}
+{% endblock %}

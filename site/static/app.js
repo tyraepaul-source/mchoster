@@ -1,0 +1,671 @@
+"use strict";
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const CSRF = $('meta[name="csrf"]').content;
+
+/** el("button", {class: "btn", onclick}, "text", child...) */
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+const ICONS = $("svg use").getAttribute("href").split("#")[0];
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `${ICONS}#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+/** Fetch JSON; throws an Error with a message fit to show. */
+async function api(path, { method = "GET", body } = {}) {
+  let resp;
+  try {
+    resp = await fetch(path, { method, body, headers: method === "GET" ? {} : { "X-CSRF-Token": CSRF } });
+  } catch {
+    throw new Error("The site can't be reached. Check your connection.");
+  }
+  if (resp.status === 401) { location.reload(); return new Promise(() => {}); }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `Something went wrong (${resp.status}).`);
+  return data;
+}
+
+function toast(text, bad = false) {
+  const t = el("div", { class: "toast" + (bad ? " error" : ""), role: bad ? "alert" : "status" },
+    icon(bad ? "circle-alert" : "circle-check"), el("span", {}, text));
+  addToast(t);
+  $(".toasts").append(t);
+}
+function addToast(t) {
+  t.append(el("button", { type: "button", "aria-label": "Dismiss", onclick: () => t.remove() }, icon("x")));
+  if (!t.classList.contains("error")) setTimeout(() => t.remove(), 6000);
+}
+$$(".toast").forEach(addToast);
+
+/** Run fn every ms while the tab is visible, never overlapping itself. */
+function every(ms, fn) {
+  let timer;
+  const tick = async () => {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    try { await fn(); } catch { /* the next tick tries again */ }
+    clearTimeout(timer);
+    timer = setTimeout(tick, ms);
+  };
+  document.addEventListener("visibilitychange", tick);
+  tick();
+  return tick;
+}
+
+const bytes = (n) => {
+  if (n == null) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < 4) { n /= 1024; i++; }
+  return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+};
+function duration(sec) {
+  if (sec < 60) return "under a minute";
+  const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+}
+
+/* ---- page furniture ---- */
+$$("time[data-ago]").forEach((t) => {
+  const date = new Date(t.dataset.ago.replace(" ", "T") + "Z");
+  const sec = (Date.now() - date) / 1000;
+  t.title = date.toLocaleString();
+  t.textContent = sec < 60 ? "just now" : sec < 86400 * 14 ? `${duration(sec).split(" ")[0]} ago` : date.toLocaleDateString();
+});
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-open], [data-close], [data-copy], [data-theme-toggle], [data-menu], [data-action]");
+  if (!t) return;
+  if (t.dataset.open) $("#" + t.dataset.open).showModal();
+  else if ("close" in t.dataset) t.closest("dialog").close();
+  else if (t.dataset.copy) copy(t);
+  else if ("themeToggle" in t.dataset) {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch {}
+  } else if ("menu" in t.dataset) {
+    t.setAttribute("aria-expanded", t.closest(".side").classList.toggle("open"));
+  } else if (t.dataset.action) act(t);
+});
+$$("dialog").forEach((d) => d.addEventListener("mousedown", (ev) => { if (ev.target === d) d.close(); }));
+async function copy(btn) {
+  const text = btn.dataset.copy;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch { // the clipboard API needs https, and a homelab often has none
+    const area = el("textarea", { style: "position:fixed;opacity:0" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  const use = $("use", btn);
+  use.setAttribute("href", `${ICONS}#check`);
+  setTimeout(() => use.setAttribute("href", `${ICONS}#copy`), 1500);
+}
+$$("[data-must-match]").forEach((input) => {
+  const btn = $("button[type=submit]", input.form);
+  btn.disabled = true;
+  input.addEventListener("input", () => { btn.disabled = input.value.trim() !== input.dataset.mustMatch; });
+});
+$$("form").forEach((f) => f.addEventListener("submit", (ev) => {
+  const btn = ev.submitter;
+  // No double submits. Deferred so later handlers get to cancel first.
+  setTimeout(() => { if (btn && f.method === "post" && !ev.defaultPrevented) btn.disabled = true; });
+}));
+window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
+
+/* ---- live server state: fills [data-f] inside [data-server] ---- */
+function show(live) {
+  $$(`[data-server="${live.id}"]`).forEach((root) => {
+    root.dataset.status = live.status;
+    // Linked, unlinked or moved elsewhere: the rest of the page has changed too.
+    if ("link" in root.dataset && root.dataset.link !== String(live.link?.other ?? "") && !$("dialog[open]")) location.reload();
+    for (const n of $$("[data-f]", root)) {
+      const f = n.dataset.f;
+      if (f === "status") {
+        n.dataset.tone = live.tone;
+        $("span:last-child", n).textContent = live.label;
+      } else if (f === "players") {
+        n.textContent = live.players ? `${live.players.online} / ${live.players.max}` : "–";
+        n.title = (live.players?.names || []).join(", ");
+      } else if (f === "cpu") n.textContent = live.cpu == null ? "–" : `${live.cpu}%`;
+      else if (f === "mem") n.textContent = live.mem == null ? "–" : `${live.mem}%`;
+      else if (f === "mem_bytes" || f === "disk_bytes") n.textContent = live[f] == null ? "–" : bytes(live[f]);
+      else if (f === "uptime") n.textContent = live.status === "running" && live.started_at
+        ? duration((Date.now() - new Date(live.started_at)) / 1000) : "–";
+      else if (f === "phase") {
+        n.hidden = !live.phase;
+        $("span", n).textContent = live.phase || "";
+      } else if (f === "error") {
+        n.hidden = !live.error;
+        $("span", n).textContent = live.error || "";
+      } else if (f === "synced") n.textContent = linkText(live);
+      else if (f === "can") n.hidden = !n.dataset.can.split(" ").some((c) => live.can[c]);
+      else if (f === "command") n.disabled = !live.can.command;
+    }
+  });
+}
+function linkText({ link }) {
+  if (!link) return "";
+  const at = link.synced && duration(Date.now() / 1000 - link.synced);
+  const state = at ? `Up to date as of ${at === "under a minute" ? "just now" : at + " ago"}` : "Not complete yet";
+  return link.error ? `${state}. ${link.error}` : state;
+}
+let refresh = () => {};
+if ($("table[data-live]")) {
+  refresh = every(4000, async () => {
+    const { servers } = await api("/api/servers");
+    servers.forEach(show);
+    summary(servers);
+    filter();
+  });
+}
+function summary(list) {
+  const n = $("#summary");
+  if (!n) return;
+  const running = list.filter((s) => s.status === "running").length;
+  const wrong = list.filter((s) => s.tone === "bad").length;
+  const players = list.reduce((a, s) => a + (s.players?.online || 0), 0);
+  n.textContent = `${running} of ${list.length} running, ${players} ${players === 1 ? "player" : "players"} online`
+    + (wrong ? `, ${wrong} ${wrong === 1 ? "needs" : "need"} attention` : "");
+}
+async function act(btn) {
+  const { action, id } = btn.dataset;
+  btn.disabled = true;
+  try {
+    show(await api(`/api/servers/${id}/${action}`, { method: "POST" }));
+    refresh();
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+}
+
+/* ---- filters on the servers page ---- */
+const filters = $("#filters");
+function filter() {
+  if (!filters) return;
+  const q = filters.q.value.trim().toLowerCase(), hoster = filters.hoster?.value, status = filters.status.value;
+  let shown = 0;
+  $$("tr[data-server]").forEach((tr) => {
+    const tone = $("[data-f=status]", tr).dataset.tone;
+    const ok = (!q || tr.dataset.search.includes(q)) && (!hoster || tr.dataset.hoster === hoster)
+      && (!status || tone === status);
+    tr.hidden = !ok;
+    shown += ok;
+  });
+  $("#no-match").hidden = shown > 0;
+}
+filters?.addEventListener("input", filter);
+filters?.addEventListener("submit", (ev) => ev.preventDefault());
+
+/* ---- one server ---- */
+const detail = $("#server");
+const SID = detail?.dataset.server;
+if (detail && !$("#console")) refresh = every(4000, async () => show(await api(`/api/servers/${SID}`)));
+
+const con = $("#console");
+if (con) {
+  const out = $("pre", con), form = $("form", con), input = $("input", form);
+  let last = null;
+  refresh = every(2000, async () => {
+    let data;
+    try { data = await api(`/api/servers/${SID}/console`); } catch (e) {
+      if (last === null) out.textContent = e.message;
+      return;
+    }
+    show(data.live);
+    const text = data.lines.join("\n");
+    if (text === last) return;
+    last = text;
+    const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    if (!text) { out.replaceChildren(el("span", { class: "dim" }, ["missing", "unreachable"].includes(data.live.status) ? "No console output is available right now." : "Nothing here yet. Output appears when the server starts.")); return; }
+    out.replaceChildren(...data.lines.map((line) => {
+      const cls = /\bERROR\b|Exception|\bFATAL\b/.test(line) ? "err" : /\bWARN(ING)?\b/.test(line) ? "warn"
+        : line.startsWith("[mchoster]") ? "own" : null;
+      return el("span", { class: cls }, line + "\n");
+    }));
+    if (stick) out.scrollTop = out.scrollHeight;
+  });
+  out.scrollTop = out.scrollHeight;
+  const history = [];
+  let at = 0;
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const cmd = input.value.trim().replace(/^\//, "");
+    if (!cmd) return;
+    const body = new FormData();
+    body.append("command", cmd);
+    try {
+      await api(`/api/servers/${SID}/console`, { method: "POST", body });
+      history.push(cmd); at = history.length;
+      input.value = "";
+      out.scrollTop = out.scrollHeight;
+      setTimeout(refresh, 400);
+    } catch (e) { toast(e.message, true); }
+  });
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") return;
+    ev.preventDefault();
+    at = Math.max(0, Math.min(history.length, at + (ev.key === "ArrowUp" ? -1 : 1)));
+    input.value = history[at] || "";
+  });
+}
+
+/* ---- files ---- */
+const files = $("#files");
+if (files) {
+  const EDITABLE = /\.(properties|json5?|ya?ml|toml|txt|cfg|conf|ini|log|mcmeta|mcfunction|snbt|js|zs|csv|md)$/i;
+  const url = (path, kind = "file") => `/api/servers/${SID}/${kind}?path=${encodeURIComponent(path)}`;
+  const join = (name) => (cwd ? `${cwd}/${name}` : name);
+  let cwd = decodeURIComponent(location.hash.slice(1));
+
+  async function open(path, push = true) {
+    try {
+      const { entries } = await api(url(path, "files"));
+      cwd = path;
+      if (push) window.history.pushState(null, "", path ? "#" + encodeURIComponent(path) : location.pathname);
+      render(entries);
+    } catch (e) {
+      toast(e.message, true);
+      if (path && !push) open("", false);
+    }
+  }
+  function render(entries) {
+    const parts = cwd ? cwd.split("/") : [];
+    const crumb = (label, path) => el("button", { type: "button", onclick: () => open(path) }, label);
+    $(".crumbs").replaceChildren(crumb("Server files", ""), ...parts.flatMap((p, i) =>
+      [icon("chevron-right"), crumb(p, parts.slice(0, i + 1).join("/"))]));
+    $("tbody", files).replaceChildren(...entries.map((f) => {
+      const path = join(f.name), edit = EDITABLE.test(f.name) && f.size < 1 << 20;
+      const name = f.dir || edit
+        ? el("button", { type: "button", class: "open", onclick: () => (f.dir ? open(path) : editFile(path, f.protected)) }, icon(f.dir ? "folder" : "file"), f.name)
+        : el("a", { class: "open", href: url(path) }, icon("file"), f.name);
+      return el("tr", {}, el("td", { class: "full" }, name),
+        el("td", { class: "num soft nowrap" }, f.dir ? "Folder" : bytes(f.size)),
+        el("td", { class: "soft nowrap" }, new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
+        el("td", { class: "end" }, el("div", { class: "row tight" },
+          f.protected ? el("span", { class: "badge", title: "Managed by mchoster" }, "Managed") : null,
+          f.dir ? null : el("a", { class: "btn ghost sm icon-only", href: url(path), "aria-label": `Download ${f.name}`, title: "Download" }, icon("download")),
+          f.protected ? null : el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `Delete ${f.name}`, title: "Delete", onclick: () => askDelete(path, f) }, icon("trash-2")))));
+    }));
+    $("#no-files").hidden = entries.length > 0;
+  }
+
+  const editor = $("#editor"), area = $("textarea", editor);
+  let editing = null, original = "";
+  async function editFile(path, readonly) {
+    try {
+      const resp = await fetch(url(path));
+      if (!resp.ok) throw new Error((await resp.json()).error);
+      area.value = original = await resp.text();
+    } catch (e) { return toast(e.message, true); }
+    original = area.value;
+    editing = path;
+    area.readOnly = readonly;
+    $("h2", editor).textContent = path;
+    $("[data-save]", editor).hidden = readonly;
+    editor.showModal();
+    area.setSelectionRange(0, 0);
+    area.scrollTop = 0;
+  }
+  const mayClose = () => area.value === original || confirm("Close without saving your changes?");
+  editor.addEventListener("cancel", (ev) => { if (!mayClose()) ev.preventDefault(); });
+  $("[data-cancel]", editor).addEventListener("click", () => { if (mayClose()) editor.close(); });
+  $("[data-save]", editor).addEventListener("click", async () => {
+    try {
+      await send(editing, new Blob([area.value]));
+      original = area.value;
+      editor.close();
+      toast(`${editing} saved. Most changes need a restart.`);
+      open(cwd, false);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  const del = $("#delete-file");
+  let doomed = null;
+  function askDelete(path, f) {
+    doomed = path;
+    $("p", del).textContent = f.dir ? `The folder "${path}" and everything in it will be gone for good.` : `"${path}" will be gone for good.`;
+    del.showModal();
+  }
+  $("[data-confirm]", del).addEventListener("click", async () => {
+    del.close();
+    try { await api(url(doomed), { method: "DELETE" }); open(cwd, false); } catch (e) { toast(e.message, true); }
+  });
+
+  function send(path, blob) {
+    const body = new FormData();
+    body.append("file", blob, "file");
+    return api(url(path), { method: "POST", body });
+  }
+  async function upload(list) {
+    const btn = $("[data-upload]");
+    btn.classList.add("working"); btn.disabled = true;
+    let done = 0;
+    for (const f of list) {
+      try { await send(join(f.name), f); done++; } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+    }
+    btn.classList.remove("working"); btn.disabled = false;
+    if (done) toast(done === 1 ? `${list[0].name} uploaded.` : `${done} files uploaded.`);
+    open(cwd, false);
+  }
+  const picker = $("#pick-files");
+  $("[data-upload]").addEventListener("click", () => picker.click());
+  picker.addEventListener("change", () => { upload([...picker.files]); picker.value = ""; });
+  files.addEventListener("dragover", (ev) => { ev.preventDefault(); files.classList.add("dropping"); });
+  files.addEventListener("dragleave", () => files.classList.remove("dropping"));
+  files.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    files.classList.remove("dropping");
+    if (ev.dataTransfer.files.length) upload([...ev.dataTransfer.files]);
+  });
+  const folder = $("#new-folder form");
+  folder.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await api(url(join(folder.folder.value.trim()), "folder"), { method: "POST" });
+      folder.reset(); folder.closest("dialog").close(); open(cwd, false);
+    } catch (e) { toast(e.message, true); }
+  });
+  window.addEventListener("popstate", () => open(decodeURIComponent(location.hash.slice(1)), false));
+  open(cwd, false);
+}
+
+/* ---- mods ---- */
+const modsCard = $("#mods");
+if (modsCard) {
+  const list = $("#mods-list"), empty = $("#mods-empty"), find = $("#mods-search");
+  let mods = [], seen = "";
+  function draw() {
+    const q = find.value.trim().toLowerCase();
+    const rows = mods.filter((m) => !q || `${m.name} ${m.file}`.toLowerCase().includes(q));
+    const off = mods.filter((m) => !m.enabled).length;
+    $("#mods-title").textContent = `${mods.length - off} mods` + (off ? `, ${off} off` : "");
+    list.replaceChildren(...rows.map((m) => el("tr", { class: m.enabled ? null : "off-mod" },
+      el("td", { class: "full" }, el("b", {}, m.name), el("small", {}, m.enabled ? m.file : `Off: ${m.reason || "switched off"}`)),
+      el("td", { class: "soft" }, m.version.startsWith("$") ? "" : m.version.slice(0, 40)),
+      el("td", { class: "num soft nowrap" }, bytes(m.size)),
+      el("td", { class: "end" }, el("button", { type: "button", class: "btn sm", onclick: (ev) => toggle(m, ev.currentTarget) }, m.enabled ? "Turn off" : "Turn on")))));
+    empty.hidden = rows.length > 0;
+    empty.textContent = mods.length ? "No mods match." : "This server has no mods yet. Upload .jar files to the mods folder under Files.";
+  }
+  async function toggle(m, btn) {
+    btn.disabled = true;
+    const body = new FormData();
+    body.append("file", m.file);
+    if (!m.enabled) body.append("enabled", "1");
+    try {
+      await api(`/api/servers/${SID}/mods`, { method: "POST", body });
+      toast(`${m.name} is ${m.enabled ? "off" : "on"}. This applies the next time the server starts.`);
+      load();
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  }
+  async function load() {
+    let data;
+    try { data = await api(`/api/servers/${SID}/mods`); } catch (e) {
+      if (!mods.length) empty.textContent = e.message;
+      return;
+    }
+    const text = JSON.stringify(data);
+    if (text === seen) return;
+    seen = text;
+    mods = data.mods;
+    draw();
+    const r = data.report?.state ? data.report : null;
+    $("#fix-report").hidden = !r;
+    if (!r) return;
+    const note = $("#fix-summary"), busy = r.state === "running";
+    note.className = "note" + (r.state === "stuck" ? " bad" : "");
+    note.replaceChildren(busy ? el("i", { class: "dot", "data-tone": "busy", style: "margin-top:7px" }) : icon(r.state === "fixed" ? "circle-check" : "circle-alert"),
+      el("span", {}, busy ? "Working on it. Each test start can take several minutes, and you can leave this page." : r.summary));
+    const steps = $(".steps");
+    steps.replaceChildren(...r.steps.map((t) => el("li", {}, t)));
+    steps.scrollTop = steps.scrollHeight;
+    $("#fix-players").hidden = !mods.some((m) => !m.enabled && m.reason && !/client-only|game client|second copy|by hand/.test(m.reason));
+  }
+  find.addEventListener("input", draw);
+  every(5000, async () => {
+    const status = $("#server").dataset.status;
+    $("#run-fix").disabled = !["stopped", "crashed"].includes(status);
+    $("#run-fix").title = status === "running" ? "Stop the server first" : "";
+    await load();
+  });
+}
+
+/* ---- choosing what a server runs ---- */
+const pick = $("#type-picker");
+if (pick) {
+  const form = pick.closest("form");
+  const val = (name) => form.querySelector(`[name="${name}"]:checked`)?.value;
+  const version = $("[name=version]", pick), loaderVersion = $("[name=loader_version]", pick);
+  const wanted = version.dataset.value;
+  let latest = 0;
+
+  async function fill(select, query, first) {
+    const mine = ++latest;
+    select.replaceChildren(el("option", { value: "" }, "Loading…"));
+    try {
+      const { versions } = await api("/api/versions?" + new URLSearchParams(query));
+      if (mine !== latest) return;
+      select.replaceChildren(...(first ? [el("option", { value: "" }, first)] : []),
+        ...versions.map((v) => el("option", { value: v }, v)));
+      if (!first && versions.includes(wanted)) select.value = wanted;
+    } catch (e) {
+      if (mine === latest) select.replaceChildren(el("option", { value: "" }, "Couldn't load versions"));
+      toast(e.message, true);
+    }
+  }
+  const flavour = () => (val("kind") === "modded" ? val("loader") : val("kind"));
+  let filled = null;
+  async function sync() {
+    const kind = val("kind");
+    $$("fieldset[data-for]", pick).forEach((f) => { f.hidden = f.disabled = !f.dataset.for.split(" ").includes(kind); });
+    if (["vanilla", "paper", "modded"].includes(kind) && filled !== flavour()) {
+      filled = flavour();
+      await fill(version, { kind: filled });
+      loaders();
+    }
+    if (kind === "modpack" && !searched) search();
+  }
+  function loaders() {
+    if (val("kind") === "modded" && version.value) fill(loaderVersion, { kind: val("loader"), mc: version.value }, "Recommended");
+  }
+  version.addEventListener("change", loaders);
+  $$("[name=kind], [name=loader]", pick).forEach((r) => r.addEventListener("change", sync));
+
+  // modpacks
+  const results = $("#pack-results"), chosen = $("#pack-chosen"), q = $("#pack-search");
+  const project = $("[name=pack_project]", pick), packVersion = $("[name=pack_version]", pick);
+  let searched = false, timer, round = 0;
+  const source = () => val("pack_source") || "modrinth";
+  async function search() {
+    searched = true;
+    const mine = ++round;
+    const upload = source() === "upload";
+    $("#pack-upload")?.toggleAttribute("hidden", !upload);
+    $("#pack-browse").hidden = upload;
+    if (upload) return;
+    q.placeholder = source() === "curseforge" ? "Name, Project ID or file link" : "Search modpacks";
+    results.hidden = false;
+    $("#pack-note").textContent = "";
+    results.replaceChildren(el("div", { class: "pack soft" }, "Searching…"));
+    try {
+      const { packs, note } = await api("/api/modpacks?" + new URLSearchParams({ source: source(), q: q.value }));
+      if (mine !== round) return;
+      results.replaceChildren(...packs.map((p) => el("button", { type: "button", class: "pack", onclick: () => choose(p) }, ...face(p))));
+      if (!packs.length && !note) results.replaceChildren(el("div", { class: "pack soft" }, "No modpacks found."));
+      results.hidden = !results.children.length;
+      $("#pack-note").textContent = note || "";
+    } catch (e) {
+      if (mine === round) results.replaceChildren(el("div", { class: "pack soft" }, e.message));
+    }
+  }
+  const face = (p) => [p.icon ? el("img", { src: p.icon, alt: "", loading: "lazy" }) : el("span", { class: "ph" }),
+    el("div", {}, el("b", {}, p.name), el("small", {}, p.summary)),
+    el("span", { class: "faint small nowrap" }, `${Intl.NumberFormat("en", { notation: "compact" }).format(p.downloads)} downloads`)];
+  async function choose(p) {
+    project.value = p.id;
+    $("#pack-face").replaceChildren(...face(p));
+    results.hidden = q.parentElement.hidden = $("#pack-note").hidden = true;
+    chosen.hidden = false;
+    packVersion.replaceChildren(el("option", { value: "" }, "Loading…"));
+    try {
+      const { versions } = await api("/api/modpacks/versions?" + new URLSearchParams({ source: source(), project: p.id }));
+      packVersion.replaceChildren(...versions.map((v) => el("option", { value: v.id }, `${v.name} (Minecraft ${v.mc}${v.loader ? ", " + v.loader : ""})${v.client_only ? " - no server pack" : ""}`)));
+      if (p.version && versions.some((v) => v.id === p.version)) packVersion.value = p.version;
+    } catch (e) { toast(e.message, true); unchoose(); }
+  }
+  function unchoose() {
+    project.value = "";
+    packVersion.replaceChildren();
+    chosen.hidden = true;
+    results.hidden = q.parentElement.hidden = $("#pack-note").hidden = false;
+  }
+  $("#pack-change").addEventListener("click", unchoose);
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 400); });
+  q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
+  $$("[name=pack_source]", pick).forEach((r) => r.addEventListener("change", () => { unchoose(); search(); }));
+  form.addEventListener("submit", (ev) => {
+    if (val("kind") === "modpack" && source() !== "upload" && !project.value) {
+      ev.preventDefault();
+      toast("Pick a modpack first.", true);
+    }
+  });
+  sync();
+
+  // sizes: presets, which hosters fit, and the Paper hint
+  const size = ["vcpus", "ram_gb", "disk_gb"].map((n) => form.querySelector(`[name="${n}"]`));
+  function fit() {
+    const [cpu, ram, disk] = size.map((i) => Number(i.value));
+    $$("[data-size]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.size === `${cpu},${ram},${disk}`));
+    $$("[data-free]").forEach((c) => {
+      const [t, r, d] = c.dataset.free.split(",").map(Number), ok = cpu <= t && ram <= r && disk <= d;
+      const input = $("input", c);
+      $("[data-fit]", c).textContent = ok ? "" : "Not enough room for this size";
+      if (input.type === "radio") { input.disabled = !ok; if (!ok) input.checked = false; }
+    });
+    const radios = $$("[data-free] input[type=radio]");
+    if (radios.length && !radios.some((i) => i.checked)) { const first = radios.find((i) => !i.disabled); if (first) first.checked = true; }
+    const hint = $("#paper-hint");
+    if (hint) hint.hidden = !(val("kind") === "paper" && (cpu < 4 || ram < 12));
+  }
+  if (size[0]) {
+    size.forEach((i) => i.addEventListener("input", fit));
+    $$("[data-size]").forEach((b) => b.addEventListener("click", () => {
+      b.dataset.size.split(",").forEach((v, i) => { size[i].value = v; });
+      fit();
+    }));
+    $$("[name=kind]", pick).forEach((r) => r.addEventListener("change", fit));
+    fit();
+  }
+}
+
+/* ---- hosters: reload when the picture changes, unless a dialog is open ---- */
+if ($("[data-hosters]")) every(15000, async () => {
+  if ($("dialog[open]")) return;
+  const html = await (await fetch(location.href)).text();
+  const next = new DOMParser().parseFromString(html, "text/html");
+  $$("[data-refresh]").forEach((n) => {
+    const fresh = next.getElementById(n.id);
+    if (fresh) n.replaceWith(fresh);
+  });
+});
+
+/* ---- parts of a form that only apply to some choices ----
+   data-when="name=a b" shows for those values, "name!" when a box is not ticked */
+$$("[data-conditional]").forEach((form) => {
+  const sync = () => {
+    $$("[data-when]", form).forEach((n) => {
+      const [, name, not, values] = n.dataset.when.match(/^(\w+)(!)?=?(.*)$/);
+      const chosen = $(`[name="${name}"]:checked`, form);
+      // "everything else" isn't offered for Bedrock, so a tick left there doesn't count
+      const show = not ? !chosen || chosen.closest("fieldset").hidden : !!chosen && values.split(" ").includes(chosen.value);
+      n.hidden = !show;
+      if (n.tagName === "FIELDSET") n.disabled = !show;
+    });
+    const kind = $("[name=kind]:checked", form)?.value, target = $("[data-placeholder]", form);
+    if (kind && target) target.placeholder = JSON.parse(target.dataset.placeholder)[kind];
+  };
+  form.addEventListener("change", () => { sync(); sync(); });
+  sync(); sync();
+});
+$$("[data-all]").forEach((box) => box.addEventListener("change", () => {
+  $$(`[name="${box.dataset.all}"]:not(:disabled)`).forEach((i) => { i.checked = box.checked; });
+}));
+
+/* ---- address patterns: show what a server would get ---- */
+const patterns = $("[data-patterns]");
+if (patterns) {
+  const sample = { random_id: "k7m2xq", name: "my-server", id: "12", owner: "alex" };
+  let last = patterns.join_pattern;
+  $$("[data-preview]", patterns).forEach((note) => {
+    const input = patterns[note.dataset.preview], idle = note.textContent;
+    const draw = () => {
+      const text = input.value.trim();
+      note.textContent = text ? `For example ${text.replace(/\{(\w+)\}/g, (all, t) => sample[t] ?? all)}` : idle;
+    };
+    input.addEventListener("input", draw);
+    input.addEventListener("focus", () => { last = input; });
+    draw();
+  });
+  $$("[data-token]", patterns).forEach((b) => b.addEventListener("click", () => {
+    const at = last.selectionStart ?? last.value.length;
+    last.setRangeText(b.dataset.token, at, last.selectionEnd ?? at, "end");
+    last.focus();
+    last.dispatchEvent(new Event("input"));
+  }));
+}
+
+/* ---- how routes and ports are doing ---- */
+if ($("[data-routing]")) {
+  let before = null;
+  every(6000, async () => {
+    const { routes, ports } = await api("/admin/routing/status");
+    for (const [id, r] of Object.entries(routes)) {
+      const cell = $(`[data-route="${id}"] [data-check]`);
+      if (!cell) continue;
+      const s = el("span", { class: "status", "data-tone": r.tone }, el("i", { class: "dot" }), el("span", {}, r.label));
+      cell.replaceChildren(s, ...(r.detail ? [el("small", { class: "faint small", style: "display:block" }, r.detail)] : []));
+    }
+    const now = JSON.stringify(ports.map((p) => [p.name, p.label, p.detail]));
+    if (before !== null && now !== before && !$("dialog[open]")) {
+      const next = new DOMParser().parseFromString(await (await fetch(location.href)).text(), "text/html");
+      $("#ports").replaceWith(next.getElementById("ports"));
+    }
+    before = now;
+  });
+}
+
+/* ---- what an admin may use ---- */
+$$("[data-limits]").forEach((box) => {
+  const all = $("[name=lim_all]", box);
+  box.addEventListener("input", (ev) => {
+    if (ev.target === all) {
+      if (!all.checked) return;
+      $$("input[type=number]", box).forEach((n) => { n.value = 0; });
+      $$("input[type=checkbox]", box).forEach((n) => { n.checked = true; });
+      return;
+    }
+    // Any other change means it is no longer simply everything.
+    all.checked = false;
+    if (ev.target.type === "number" && ev.target.value > 0) {
+      const row = ev.target.closest(".limit");
+      if (row) $("input[type=checkbox]", row).checked = true;
+    }
+  });
+});

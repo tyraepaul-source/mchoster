@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, csrf_field with context %}
+{% block title %}Import from nginx{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Import from nginx</h1><p>{{ 'Choose what to bring over. Nothing changes in nginx.' if found else 'Copies your sites into mchoster. Nothing changes in nginx.' }}</p></div></div>
+{% if not found %}
+<section class="card"><header><h2>nginx on this machine</h2></header><div class="body"><p class="soft">Reads <code>/etc/nginx/nginx.conf</code> and everything it includes.</p><div><a class="btn primary" href="{{ url_for('routing.nginx', here=1) }}">Read it</a></div></div></section>
+<form class="card" method="post">{{ csrf_field() }}<header><h2>nginx on another machine</h2></header><div class="body"><p class="soft">Run <code>sudo nginx -T</code> there and paste everything it prints. A single site file works too.</p>
+  <textarea name="text" class="mono" rows="10" required aria-label="Configuration">{{ text }}</textarea><div><button class="btn">Continue</button></div></div></form>
+{% else %}
+<form method="post" class="stack">{{ csrf_field() }}<input type="hidden" name="apply" value="1"><textarea name="text" hidden>{{ text }}</textarea>
+  {% if rows %}
+  <section class="card"><table class="table responsive"><thead><tr><th style="width:40px"><input type="checkbox" data-all="pick" aria-label="Select all"></th><th>Address</th><th>Goes to</th><th>Right now</th></tr></thead><tbody>
+  {% for r in rows %}<tr><td><input type="checkbox" name="pick" value="{{ r.key }}" id="p{{ loop.index }}" {{ 'checked' if r.up and not r.taken }} {{ 'disabled' if r.taken }}></td><td class="full"><label for="p{{ loop.index }}"><b>{{ 'Everything else' if r.host == '*' else r.host ~ r.path }}</b></label><small>{{ 'This site' if r.own else ROUTE_KINDS[r.kind][0] }}</small></td><td data-label="Goes to" class="mono" style="overflow-wrap:anywhere">{{ r.target|replace('http://', '') }}</td>
+    <td data-label="Right now">{% if r.taken %}<span class="faint">Already added</span>{% else %}<span class="status" data-tone="{{ 'ok' if r.up else 'bad' }}"><i class="dot"></i><span>{{ 'Answering' if r.up else 'Not answering' }}</span></span>{% endif %}</td></tr>{% endfor %}
+  </tbody></table></section>
+  <p class="hint">Sites that aren't answering are left unticked. HTTPS stays self-signed unless nginx used Let's Encrypt; you can change that for each route.</p>
+  {% if found.upload is not none %}<label class="check"><input type="checkbox" name="upload" value="1" checked><span>Use nginx's upload limit: {{ size_label(found.upload)|lower if not found.upload else size_label(found.upload) }}</span></label>{% endif %}
+  {% else %}<div class="empty">{{ icon('route') }}<h2>No sites found</h2><p>There is nothing in this configuration that forwards to another address.</p></div>{% endif %}
+  {% if found.notes %}<section class="card"><header><h2>Not brought over</h2></header><div class="body"><ul class="steps">{% for n in found.notes %}<li>{{ n }}</li>{% endfor %}</ul></div></section>{% endif %}
+  <div class="row">{% if rows %}<button class="btn primary">Add selected routes</button>{% endif %}<a class="btn ghost" href="{{ url_for('routing.nginx') }}">Back</a></div>
+</form>
+{% endif %}
+{% endblock %}

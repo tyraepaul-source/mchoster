@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, tone, ago, confirm, csrf_field with context %}
+{% block title %}Orders{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Orders</h1><p>{{ 'Paid orders are created automatically. Approve one by hand if it was paid another way.' if stripe else 'Stripe isn\'t set up, so paid orders wait here until you approve them.' }}</p></div></div>
+{% if orders %}
+<div class="card"><table class="table responsive"><thead><tr><th>Plan</th><th>Customer</th><th>Status</th><th>Price</th><th>Placed</th><th></th></tr></thead><tbody>
+{% for o in orders %}
+<tr><td class="full"><span style="font-weight:500">{{ o.plan or 'Deleted plan' }}</span><small>#{{ o.id }}</small></td><td data-label="Customer">{{ o.username or 'Unknown' }}</td>
+  <td data-label="Status">{{ tone(ORDER_STATUS[o.status]) }}{% if o.note %}<small>{{ o.note }}</small>{% endif %}</td><td data-label="Price" class="num">{{ o.amount_cents|money }}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
+  <td class="end"><div class="row tight">
+  {% if o.server_id and 'manage_servers' in perms %}<a class="btn sm" href="{{ url_for('server_console', server_id=o.server_id) }}">Open server</a>{% endif %}
+  {% if o.status in ('pending_payment', 'paid', 'failed') %}<form method="post" action="{{ url_for('admin_order_action', order_id=o.id, action='approve') }}">{{ csrf_field() }}<button class="btn primary sm">{{ 'Approve' if o.status == 'pending_payment' else 'Try again' }}</button></form><button type="button" class="btn sm" data-open="cancel-{{ o.id }}">Cancel</button>{% endif %}</div></td></tr>
+{% endfor %}</tbody></table></div>
+{% for o in orders if o.status in ('pending_payment', 'paid', 'failed') %}{{ confirm('cancel-' ~ o.id, url_for('admin_order_action', order_id=o.id, action='cancel'), 'Cancel order #' ~ o.id ~ '?', 'This does not refund a payment. Do that in your Stripe dashboard.' if o.status == 'paid' else 'The customer can place a new order.', 'Cancel order') }}{% endfor %}
+{% else %}<div class="empty">{{ icon('receipt') }}<h2>No orders yet</h2><p>Orders show up here as customers place them.</p></div>{% endif %}
+{% endblock %}

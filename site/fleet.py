@@ -1,0 +1,162 @@
+"""What is actually happening on the hosters.
+
+A background thread asks every hoster for an overview every few seconds and
+keeps the answers here. Pages read from this, so they are fast even when a
+hoster is down, and never show a status nobody has confirmed: if the hoster is
+silent the server is "unreachable", and if the hoster does not know the server
+it is "missing" - regardless of what the database last said.
+"""
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import db
+import hosters as hoster_api
+from hosters import HosterError
+
+INTERVAL = 4
+STALE = 30          # seconds without an answer before a snapshot is ignored
+NEW_GRACE = 30      # a server this young may not be on the hoster's list yet
+
+# status: (label, tone, is it changing right now)
+STATUS = {
+    "running": ("Running", "ok", False),
+    "starting": ("Starting", "busy", True),
+    "provisioning": ("Installing", "busy", True),
+    "fixing": ("Testing pack", "busy", True),
+    "copying": ("Copying", "busy", True),
+    "stopping": ("Stopping", "busy", True),
+    "stopped": ("Stopped", "off", False),
+    "crashed": ("Crashed", "bad", False),
+    "error": ("Install failed", "bad", False),
+    "unreachable": ("Hoster unreachable", "bad", False),
+    "missing": ("Missing", "bad", False),
+}
+
+_snap: dict[int, dict] = {}
+_pool = ThreadPoolExecutor(16)
+_ready = threading.Event()
+
+
+def poll(hoster) -> dict:
+    asked = time.time()
+    try:
+        data = hoster_api.overview(hoster)
+        snap = {"ok": True, "error": None, "silent": False, "at": time.time(), "asked": asked,
+                "capacity": data["capacity"], "servers": {s["id"]: s for s in data["servers"]}}
+    except (HosterError, KeyError, TypeError) as exc:
+        old = _snap.get(hoster["id"], {})
+        snap = {"ok": False, "error": str(exc), "silent": getattr(exc, "unreachable", False), "at": time.time(), "asked": asked,
+                "capacity": old.get("capacity") or json.loads(hoster["last_capacity"] or "{}"),
+                "servers": {}}
+    current = _snap.get(hoster["id"])
+    if current and current["asked"] > asked:
+        return current           # a newer answer arrived while we waited
+    _snap[hoster["id"]] = snap
+    if snap["ok"]:
+        db.run("UPDATE hosters SET last_seen=datetime('now'), last_capacity=? WHERE id=?",
+               json.dumps(snap["capacity"]), hoster["id"])
+        for row in db.all("SELECT * FROM servers WHERE hoster_id=?", hoster["id"]):
+            live = snap["servers"].get(row["hoster_server_id"])
+            if not live:
+                continue
+            spec = live["spec"]
+            new = (live["status"], live["error"], live["host_port"], spec.get("version") or "",
+                   spec.get("loader") or "", spec.get("loader_version") or "")
+            if new != tuple(row[k] for k in ("status", "error", "host_port", "version",
+                                              "loader", "loader_version")):
+                db.run("UPDATE servers SET status=?, error=?, host_port=?, version=?, loader=?, "
+                       "loader_version=? WHERE id=? AND hoster_server_id=?", *new, row["id"],
+                       row["hoster_server_id"])       # it may have moved while we asked
+    return snap
+
+
+def poll_all():
+    rows = db.all("SELECT * FROM hosters")
+    list(_pool.map(poll, rows))
+    for gone in set(_snap) - {r["id"] for r in rows}:
+        _snap.pop(gone, None)
+    _ready.set()
+
+
+def _loop():
+    while True:
+        try:
+            poll_all()
+        except Exception as exc:  # keep polling whatever happens
+            print(f"[site] poller: {exc!r}", flush=True)
+        time.sleep(INTERVAL)
+
+
+def start():
+    threading.Thread(target=_loop, daemon=True).start()
+
+
+def hoster_state(hoster_id) -> dict:
+    _ready.wait(8)
+    snap = _snap.get(hoster_id)
+    if not snap or time.time() - snap["at"] > STALE:
+        return {"ok": False, "error": "no answer yet", "capacity": {}, "servers": {}}
+    return snap
+
+
+def describe(srv) -> dict:
+    """Confirmed state of a server row, ready for templates and the JSON API."""
+    snap = hoster_state(srv["hoster_id"])
+    live = snap["servers"].get(srv["hoster_server_id"])
+    numbers, phase, error, started = {}, None, None, None
+    if live:
+        status, error, phase = live["status"], live["error"], live["phase"]
+        numbers, started = live["live"], live["started_at"]
+    elif not snap["ok"]:
+        status, error = "unreachable", snap["error"]
+    elif db.one("SELECT created_at > datetime('now', ?) new FROM servers WHERE id=?",
+                f"-{NEW_GRACE} seconds", srv["id"])["new"]:
+        status = "provisioning"
+    else:
+        status = "missing"
+        error = "The hoster has no record of this server, so there is nothing to start. " \
+                "You can remove the entry."
+    label, tone, busy = STATUS.get(status, (status, "off", False))
+    players = numbers.get("players")
+    ram = srv["ram_gb"] * 1024 ** 3
+    disk = srv["disk_gb"] * 1024 ** 3
+    return {
+        "id": srv["id"], "status": status, "label": label, "tone": tone, "busy": busy,
+        "error": error, "phase": phase, "started_at": started,
+        "players": players,
+        # Percent of what the server was given, not of one thread.
+        "cpu": round(numbers["cpu_pct"] / srv["vcpus"]) if "cpu_pct" in numbers else None,
+        "mem": round(100 * numbers["mem_bytes"] / ram) if "mem_bytes" in numbers else None,
+        "mem_bytes": numbers.get("mem_bytes"),
+        "disk": round(100 * numbers["disk_bytes"] / disk) if "disk_bytes" in numbers else None,
+        "disk_bytes": numbers.get("disk_bytes"),
+        "can": {
+            "start": status in ("stopped", "crashed"),
+            "stop": status in ("starting", "running", "fixing"),
+            "restart": status == "running",
+            "retry": status == "error",
+            "fix": status == "crashed" and srv["preset"] not in ("vanilla", "paper"),
+            "command": status in ("starting", "running"),
+            "duplicate": status in ("starting", "running", "stopped", "crashed"),
+        },
+    }
+
+
+def fits(cap: dict, vcpus, ram_gb, disk_gb) -> bool:
+    return (vcpus <= cap.get("available_threads", 0) and ram_gb <= cap.get("available_ram_gb", 0)
+            and disk_gb <= cap.get("available_disk_gb", 0))
+
+
+def candidates(listing) -> list:
+    """Hosters a customer's order for this plan may be placed on right now,
+    emptiest first. Only live, reachable, isolated and selected ones."""
+    chosen = json.loads(listing["hoster_ids"] or "[]")
+    out = []
+    for h in db.all("SELECT * FROM hosters WHERE status='live'"):
+        snap = hoster_state(h["id"])
+        if h["id"] in chosen and snap["ok"] and snap["capacity"].get("isolated") \
+                and fits(snap["capacity"], listing["vcpus"], listing["ram_gb"], listing["disk_gb"]):
+            out.append((snap["capacity"]["available_ram_gb"], h))
+    return [h for _, h in sorted(out, key=lambda x: -x[0])]

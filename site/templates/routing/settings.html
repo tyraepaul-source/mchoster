@@ -1,0 +1,41 @@
+{% extends "routing/_layout.html" %}
+{% from "_ui.html" import icon, csrf_field, confirm with context %}
+{% macro flag(name, label, text) %}<label class="check"><input type="checkbox" name="{{ name }}" value="1" {{ 'checked' if s[name] }}><span>{{ label }}<small>{{ text }}</small></span></label>{% endmacro %}
+{% block tab %}
+<form class="card" method="post">{{ csrf_field() }}
+  <header><h2>All websites</h2><p>These defaults suit most setups. A route can have its own upload and time limit.</p></header>
+  <div class="body" style="gap:20px">
+    <div class="cols">
+      <label class="field"><span>Largest upload</span><select name="max_upload_mb">{% for v, label in uploads %}<option value="{{ v }}" {{ 'selected' if s.max_upload_mb == v }}>{{ label }}</option>{% endfor %}</select><small>Cloudflare's free plan stops at 100 MB, whatever you pick here</small></label>
+      <label class="field"><span>Wait for an answer</span><select name="timeout">{% for v, label in timeouts %}<option value="{{ v }}" {{ 'selected' if s.timeout == v }}>{{ label }}</option>{% endfor %}</select><small>How long a slow app may take before visitors see an error</small></label>
+    </div>
+    {{ flag('redirect_https', 'Always use HTTPS', 'Visitors on http are sent to https') }}
+    {{ flag('compress', 'Compress pages', 'Loads faster and uses less of your upload speed') }}
+    <details class="more"><summary>Advanced</summary><div class="stack" style="padding-top:16px;gap:20px">
+      {{ flag('cloudflare', 'See real visitors behind Cloudflare', 'Uses the address Cloudflare passes on. Only Cloudflare itself is believed') }}
+      {{ flag('http3', 'HTTP/3', 'Faster on bad connections. Needs port 443 forwarded for UDP too') }}
+      {{ flag('hsts', 'Tell browsers to never use http', 'Browsers remember this for a year, so only turn it on when HTTPS works for good') }}
+      {{ flag('access_log', 'Keep a log of visits', 'In logs/access.log, up to 250 MB') }}
+      <label class="field"><span>Blocked addresses</span><textarea name="blocked" rows="2" placeholder="203.0.113.7">{{ s.blocked }}</textarea><small>IP addresses or ranges that can't open any website</small></label>
+      <label class="field"><span>Email for certificates</span><input name="email" type="email" value="{{ s.email }}"><small>Optional. Given to Let's Encrypt as the contact for your certificates</small></label>
+      <div class="cols">
+        <label class="field"><span>http port</span><input name="http_port" type="number" min="1" max="65535" value="{{ s.http_port }}" required></label>
+        <label class="field"><span>https port</span><input name="https_port" type="number" min="1" max="65535" value="{{ s.https_port }}" required></label>
+        <label class="field"><span>Minecraft Java port</span><input name="java_port" type="number" min="1" max="65535" value="{{ s.java_port }}" required></label>
+      </div>
+      <p class="hint">The ports on this machine. If you change the web ports, forward 80 and 443 on your internet router to the new ones.</p>
+    </div></details>
+  </div>
+  <footer><button class="btn primary">Save</button></footer>
+</form>
+<section class="card">
+  <header><h2>Your own certificates</h2><button type="button" class="btn sm push" data-open="add-cert">{{ icon('plus') }}Add certificate</button><p>Not needed for most people: certificates are fetched and renewed automatically. Add one if you have your own, such as a Cloudflare origin certificate.</p></header>
+  {% if certs %}<table class="table responsive" style="border-top:1px solid var(--line)"><tbody>{% for c in certs %}<tr><td class="full"><b>{{ c.names|join(', ') }}</b><small>Valid until {{ c.expires }}</small></td><td class="end"><button type="button" class="btn ghost sm icon-only" data-open="cert-{{ c.id }}" aria-label="Remove" title="Remove">{{ icon('trash-2') }}</button></td></tr>{% endfor %}</tbody></table>{% endif %}
+</section>
+<dialog id="add-cert"><form method="post" action="{{ url_for('routing.certificate_new') }}">{{ csrf_field() }}
+  <header><h2>Add a certificate</h2><p>Paste both as text. It is used for every domain it covers.</p></header>
+  <label class="field"><span>Certificate</span><textarea name="cert" class="mono" rows="5" required placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+  <label class="field"><span>Private key</span><textarea name="key" class="mono" rows="5" required placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Add certificate</button></div></form></dialog>
+{% for c in certs %}{{ confirm('cert-' ~ c.id, url_for('routing.certificate_delete', cid=c.id), 'Remove this certificate?', 'Its domains switch to automatic certificates.', 'Remove') }}{% endfor %}
+{% endblock %}

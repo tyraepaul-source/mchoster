@@ -1,0 +1,1233 @@
+#!/usr/bin/env python3
+"""mchoster site.
+
+Two modes: *public*, where people register and order plans, and *homelab*,
+where only admin accounts can sign in. Every server action is relayed to a
+hoster agent; the site never touches a server's files or process itself.
+"""
+import ipaddress
+import json
+import re
+import sys
+import threading
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request,
+                   session, url_for)
+from flask.sessions import SecureCookieSessionInterface
+from werkzeug.exceptions import HTTPException
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import auth
+import billing
+import config as site_cfg
+import copies
+import db
+import fleet
+import hosters as hoster_api
+import limits
+import modpacks
+import provisioning
+import routing
+import routing_views
+from auth import has_perm, login_required, needs
+from copies import CopyError
+from hosters import HosterError, Remote
+from limits import LimitError
+from modpacks import PackError
+from provisioning import ProvisionError
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=site_cfg.secret_key(),
+    SESSION_COOKIE_NAME="mchoster",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    MAX_CONTENT_LENGTH=1 << 30,
+)
+
+
+class Sessions(SecureCookieSessionInterface):
+    def get_cookie_secure(self, app):
+        return request.is_secure
+
+
+class RealVisitor:
+    """Behind a proxy we trust, use the visitor's address and scheme, not the
+    proxy's. Anyone else sending these headers is ignored."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __call__(self, environ, start_response):
+        if self.trusted(environ.get("REMOTE_ADDR", "")):
+            passed = environ.get("HTTP_X_REAL_IP") \
+                or environ.get("HTTP_X_FORWARDED_FOR", "").split(",")[-1].strip()
+            secure = environ.get("HTTP_X_FORWARDED_PROTO") == "https"
+            try:
+                ip = ipaddress.ip_address(passed)
+                # A plain nginx reports Cloudflare as the visitor; Cloudflare knows better.
+                if any(ip in net for net in routing.CLOUDFLARE):
+                    secure = secure or '"https"' in environ.get("HTTP_CF_VISITOR", "")
+                    ip = ipaddress.ip_address(environ.get("HTTP_CF_CONNECTING_IP", passed))
+                environ["REMOTE_ADDR"] = str(ip)
+            except ValueError:
+                pass
+            if secure:
+                environ["wsgi.url_scheme"] = "https"
+        return self.inner(environ, start_response)
+
+    @staticmethod
+    def trusted(peer) -> bool:
+        try:
+            ip = ipaddress.ip_address(peer)
+            return ip.is_loopback or any(ip in ipaddress.ip_network(n) for n in
+                                         routing.settings()["trusted_proxies"].split())
+        except ValueError:
+            return False
+
+
+app.session_interface = Sessions()
+app.wsgi_app = RealVisitor(app.wsgi_app)
+app.register_blueprint(routing_views.bp)
+app.jinja_env.trim_blocks = app.jinja_env.lstrip_blocks = True
+db.init_schema()
+
+STATIC_VERSION = str(int(max(p.stat().st_mtime for p in Path(app.static_folder).iterdir())))
+ORDER_LOCK = threading.Lock()
+
+ORDER_STATUS = {   # status: (label, tone)
+    "pending_payment": ("Awaiting payment", "busy"), "paid": ("Paid, not placed yet", "bad"),
+    "provisioning": ("Creating server", "busy"), "active": ("Active", "ok"),
+    "failed": ("Failed", "bad"), "cancelled": ("Cancelled", "off")}
+HOSTER_STATUS = {
+    "live": ("Live", "Customers and admins can create servers here"),
+    "beta": ("Beta", "Only admins can create servers here"),
+    "offline": ("Offline", "Nobody can create servers here")}
+
+STARTUP = {      # when a hoster's machine is turned on
+    "off": ("Nothing", ""),
+    "running": ("Servers that were running", "Servers that were running start again after a reboot"),
+    "all": ("Every server", "Every server starts after a reboot")}
+
+# server.properties settings offered as a form: key, label, kind, detail
+PROPERTIES = [
+    ("motd", "Message in the server list", "text", ""),
+    ("max-players", "Player limit", "number", (1, 1000)),
+    ("gamemode", "Game mode", "select", ("survival", "creative", "adventure", "spectator")),
+    ("difficulty", "Difficulty", "select", ("peaceful", "easy", "normal", "hard")),
+    ("view-distance", "View distance (chunks)", "number", (3, 32)),
+    ("simulation-distance", "Simulation distance (chunks)", "number", (3, 32)),
+    ("pvp", "Players can fight each other", "bool", ""),
+    ("white-list", "Whitelist: only listed players can join", "bool", ""),
+    ("hardcore", "Hardcore", "bool", ""),
+    ("enable-command-block", "Command blocks", "bool", ""),
+    ("online-mode", "Check accounts with Mojang (turn off only if you know why)", "bool", ""),
+]
+
+
+# ----------------------------------------------------------------- plumbing
+
+@app.before_request
+def _csrf():
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.endpoint != "stripe_webhook":
+        auth.check_csrf()
+
+
+@app.after_request
+def _headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    resp.headers.setdefault("Content-Security-Policy", (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https://cdn.modrinth.com https://media.forgecdn.net; "
+        "form-action 'self' https://checkout.stripe.com; base-uri 'none'; frame-ancestors 'none'"))
+    if request.endpoint != "static":
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+@app.context_processor
+def _globals():
+    user = auth.current_user()
+    return dict(user=user, perms=auth.perms(user), is_admin=auth.is_admin(user),
+                limited=bool(user) and limits.of(user) is not None, limits_of=limits.of,
+                homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
+                csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
+                ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS,
+                STARTUP=STARTUP)
+
+
+@app.template_filter("threads")
+def _threads(n):
+    return f"{n} thread" if n == 1 else f"{n} threads"
+
+
+@app.template_filter("money")
+def _money(cents):
+    return "Free" if not cents else f"${cents / 100:,.2f}"
+
+
+@app.template_filter("from_json")
+def _from_json(value):
+    return json.loads(value or "[]")
+
+
+@app.template_filter("perm_label")
+def _perm_label(key):
+    return site_cfg.PERMISSIONS.get(key, (key,))[0]
+
+
+def wants_json() -> bool:
+    return request.path.startswith("/api/")
+
+
+@app.errorhandler(HTTPException)
+def _http_error(exc):
+    text = {403: "Your account doesn't have access to this.",
+            404: "There's nothing at this address.",
+            413: "That file is too large (1 GiB at most)."}.get(exc.code, exc.description)
+    if wants_json():
+        return jsonify(error=text), exc.code
+    return render_template("error.html", code=exc.code, text=text), exc.code
+
+
+@app.errorhandler(HosterError)
+def _hoster_error(exc):
+    if wants_json():
+        # 401 would tell the browser its own login expired.
+        code = exc.status if exc.status in (400, 403, 404, 409, 413) else 502
+        return jsonify(error=str(exc)), code
+    flash(str(exc), "error")
+    return redirect(url_for("servers"))
+
+
+@app.errorhandler(PackError)
+def _pack_error(exc):
+    return jsonify(error=str(exc)), 502
+
+
+def actor() -> str:
+    return auth.current_user()["username"]
+
+
+def form_int(name, low, high, label=None) -> int:
+    try:
+        n = int(request.form.get(name, ""))
+    except ValueError:
+        n = low - 1
+    if not low <= n <= high:
+        raise ProvisionError(f"{label or name} must be a whole number from {low} to {high}.")
+    return n
+
+
+def form_name(default="") -> str:
+    name = " ".join(request.form.get("name", "").split()) or default
+    if not name or len(name) > 60:
+        raise ProvisionError("Enter a name of up to 60 characters.")
+    return name
+
+
+def new_account(role="user", perms=(), limited="") -> bool:
+    """Create an account from the posted form. Flashes and returns None on error."""
+    username, password = request.form.get("username", "").strip(), request.form.get("password", "")
+    if not auth.USERNAME.fullmatch(username):
+        flash("Usernames are 3-32 letters, digits, dots, dashes or underscores.", "error")
+    elif len(password) < 8:
+        flash("Passwords need at least 8 characters.", "error")
+    elif db.one("SELECT 1 FROM users WHERE username=?", username):
+        flash("That username is taken.", "error")
+    else:
+        uid = db.run("INSERT INTO users (username, email, password_hash, role, perms, limits) "
+                     "VALUES (?,?,?,?,?,?)", username, request.form.get("email", "").strip()[:200],
+                     auth.hash_password(password), role, json.dumps(list(perms)), limited).lastrowid
+        return db.one("SELECT * FROM users WHERE id=?", uid)
+    return None
+
+
+# ------------------------------------------------------------------ account
+
+@app.get("/")
+def index():
+    if auth.current_user():
+        return redirect(url_for("servers"))
+    if site_cfg.homelab():
+        return redirect(url_for("login"))
+    return render_template("index.html", plans=visible_plans())
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if auth.current_user():
+        return redirect(url_for("servers"))
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        key = (request.remote_addr, username.lower())
+        if auth.login_throttle.blocked(key):
+            flash("Too many failed attempts. Wait ten minutes and try again.", "error")
+            return render_template("login.html"), 429
+        user = auth.authenticate(username, request.form.get("password", ""))
+        if user and auth.may_sign_in(user):
+            auth.login_throttle.clear(key)
+            auth.login(user)
+            target = request.args.get("next", "")
+            # Only same-site paths: "//host" and "/\host" lead elsewhere.
+            safe = re.match(r"/(?![/\\])", target)
+            return redirect(target if safe else url_for("servers"))
+        auth.login_throttle.hit(key)
+        flash("Only admins can sign in to this site." if user and not user["disabled"]
+              else "That username and password don't match an active account.", "error")
+    return render_template("login.html")
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if not site_cfg.registration_open():
+        flash("Registration is closed on this site.", "error")
+        return redirect(url_for("login"))
+    if request.method == "POST":
+        if auth.register_throttle.blocked(request.remote_addr):
+            flash("Too many new accounts from your network. Try again later.", "error")
+        elif user := new_account():
+            auth.register_throttle.hit(request.remote_addr)
+            auth.login(user)
+            db.audit(user["username"], "user.register")
+            return redirect(url_for("plans"))
+    return render_template("register.html")
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("index"))
+
+
+@app.route("/account", methods=["GET", "POST"])
+@login_required
+def account():
+    if request.method == "POST":
+        user, new = auth.current_user(), request.form.get("new", "")
+        if not auth.check_password(request.form.get("current", ""), user["password_hash"]):
+            flash("The current password is not correct.", "error")
+        elif len(new) < 8:
+            flash("Passwords need at least 8 characters.", "error")
+        elif new != request.form.get("again", ""):
+            flash("The new passwords don't match.", "error")
+        else:
+            db.run("UPDATE users SET password_hash=? WHERE id=?", auth.hash_password(new), user["id"])
+            auth.login(db.one("SELECT * FROM users WHERE id=?", user["id"]))
+            db.audit(user["username"], "user.password")
+            flash("Password changed. Other devices have been signed out.", "ok")
+            return redirect(url_for("account"))
+    return render_template("account.html")
+
+
+# ------------------------------------------------------------------ servers
+
+SERVER_SQL = ("SELECT s.*, u.username owner, h.name hoster, h.host hoster_host, "
+              "h.public_host FROM servers s JOIN users u ON u.id=s.user_id "
+              "JOIN hosters h ON h.id=s.hoster_id ")
+
+
+def decorate(row) -> dict:
+    srv = dict(row)
+    srv["live"] = copies.overlay(row, fleet.describe(row))
+    srv["direct"] = f"{srv['public_host'] or srv['hoster_host']}:{srv['host_port']}" \
+        if srv["host_port"] else None
+    srv["address"] = routing.join_address(row) if srv["direct"] else None
+    if not srv["address"]:
+        srv["address"], srv["direct"] = srv["direct"], None
+    return srv
+
+
+def visible_servers() -> list[dict]:
+    user = auth.current_user()
+    return [decorate(r) for r in db.all(SERVER_SQL + "ORDER BY s.name COLLATE NOCASE, s.id")
+            if limits.may_control(user, r)]
+
+
+def usable_hosters(where="1") -> list:
+    """Hosters the signed-in admin may use."""
+    return [h for h in db.all(f"SELECT * FROM hosters WHERE {where} ORDER BY name COLLATE NOCASE")
+            if limits.may_use(auth.current_user(), h["id"])]
+
+
+def load_server(server_id):
+    """(server, Remote) for a server this user may control, else 404."""
+    row = db.one(SERVER_SQL + "WHERE s.id=?", server_id)
+    if not row or not limits.may_control(auth.current_user(), row):
+        abort(404)
+    hoster = db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"])
+    return decorate(row), Remote(hoster, row["hoster_server_id"])
+
+
+@app.get("/servers")
+@login_required
+def servers():
+    return render_template("servers.html", servers=visible_servers(),
+                           all=limits.sees_all(auth.current_user()),
+                           hosters=usable_hosters() if auth.is_admin(auth.current_user()) else [])
+
+
+@app.get("/api/servers")
+@login_required
+def api_servers():
+    return jsonify(servers=[s["live"] for s in visible_servers()])
+
+
+@app.get("/api/servers/<int:server_id>")
+@login_required
+def api_server(server_id):
+    return jsonify(load_server(server_id)[0]["live"])
+
+
+@app.get("/servers/<int:server_id>")
+@login_required
+def server_console(server_id):
+    return render_template("server/console.html", srv=load_server(server_id)[0], tab="console")
+
+
+@app.get("/servers/<int:server_id>/files")
+@login_required
+def server_files(server_id):
+    return render_template("server/files.html", srv=load_server(server_id)[0], tab="files")
+
+
+@app.get("/servers/<int:server_id>/mods")
+@login_required
+def server_mods(server_id):
+    srv = load_server(server_id)[0]
+    if srv["preset"] in ("vanilla", "paper"):
+        abort(404)
+    return render_template("server/mods.html", srv=srv, tab="mods")
+
+
+@app.route("/api/servers/<int:server_id>/mods", methods=["GET", "POST"])
+@login_required
+def api_mods(server_id):
+    srv, remote = load_server(server_id)
+    if request.method == "GET":
+        return jsonify(remote.mods())
+    file, on = request.form.get("file", ""), bool(request.form.get("enabled"))
+    remote.set_mod(file, on)
+    db.audit(actor(), "mod.on" if on else "mod.off", f"#{server_id} {srv['name']}: {file}")
+    return jsonify(ok=True)
+
+
+@app.get("/servers/<int:server_id>/settings")
+@login_required
+def server_settings(server_id):
+    srv, remote = load_server(server_id)
+    props = None
+    if srv["live"]["status"] not in ("missing", "unreachable", "provisioning", "error"):
+        try:
+            props = remote.properties()
+        except HosterError as exc:
+            flash(str(exc), "error")
+    hosters = []
+    if has_perm("manage_servers") and srv["live"]["can"].get("duplicate") and not srv["copy_kind"]:
+        hosters = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
+    return render_template("server/settings.html", srv=srv, tab="settings", props=props,
+                           fields=PROPERTIES, hosters=hosters,
+                           follower=copies.live_copy(server_id))
+
+
+@app.post("/servers/<int:server_id>/duplicate")
+@needs("manage_servers")
+def server_duplicate(server_id):
+    srv, _ = load_server(server_id)
+    try:
+        hoster = db.one("SELECT * FROM hosters WHERE id=?", request.form.get("hoster_id"))
+        if not hoster:
+            raise ProvisionError("Choose where the copy should go.")
+        live = request.form.get("copy") == "live"
+        if not live and request.form.get("copy") != "shallow":
+            raise ProvisionError("Choose what kind of copy to make.")
+        new = provisioning.duplicate(
+            auth.current_user(), srv, hoster, live, form_int("vcpus", 1, 1024, "CPU threads"),
+            form_int("ram_gb", 1, 4096, "RAM"), form_int("disk_gb", 1, 100_000, "Disk"))
+        db.audit(actor(), "server.duplicate", f"#{server_id} {srv['name']} -> #{new} on "
+                                              f"{hoster['name']} ({'live' if live else 'shallow'})")
+        flash(f"Copying {srv['name']} to {hoster['name']}. It keeps running meanwhile.", "ok")
+        return redirect(url_for("server_console", server_id=new))
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_settings", server_id=server_id))
+
+
+@app.post("/servers/<int:server_id>/unlink")
+@needs("manage_servers")
+def server_unlink(server_id):
+    srv, _ = load_server(server_id)
+    try:
+        flash(copies.unlink(srv), "ok")
+        db.audit(actor(), "server.unlink", f"#{server_id} {srv['name']} on {srv['hoster']}")
+    except CopyError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_console", server_id=server_id))
+
+
+@app.post("/api/servers/<int:server_id>/<any(start, stop, restart, retry, fix):action>")
+@login_required
+def api_server_action(server_id, action):
+    srv, remote = load_server(server_id)
+    if srv["live"]["held"] and not srv["live"]["can"].get(action):
+        abort(409, srv["live"]["phase"] or "This server stands by for another one. Unlink it first.")
+    extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action == "retry" else {}
+    remote.action(action, **extra)
+    db.audit(actor(), f"server.{action}", f"#{server_id} {srv['name']}")
+    fleet.poll(remote.hoster)
+    return jsonify(load_server(server_id)[0]["live"])
+
+
+@app.post("/servers/<int:server_id>/rename")
+@login_required
+def server_rename(server_id):
+    srv, _ = load_server(server_id)
+    try:
+        name = form_name()
+        db.run("UPDATE servers SET name=? WHERE id=?", name, server_id)
+        db.audit(actor(), "server.rename", f"#{server_id} {srv['name']} -> {name}")
+        flash("Name saved.", "ok")
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_settings", server_id=server_id))
+
+
+@app.post("/servers/<int:server_id>/properties")
+@login_required
+def server_properties(server_id):
+    srv, remote = load_server(server_id)
+    known = remote.properties()
+    changes = {}
+    for key, label, kind, detail in PROPERTIES:
+        if key not in known and not request.form.get(key):
+            continue
+        value = request.form.get(key, "")
+        if kind == "bool":
+            value = "true" if value else "false"
+        elif kind == "number":
+            if not value.isdigit() or not detail[0] <= int(value) <= detail[1]:
+                flash(f"{label} must be between {detail[0]} and {detail[1]}.", "error")
+                return redirect(url_for("server_settings", server_id=server_id))
+        elif kind == "select" and value not in (*detail, known.get(key)):
+            continue
+        if known.get(key) != value:
+            changes[key] = value[:300]
+    if changes:
+        remote.set_properties(changes)
+        db.audit(actor(), "server.settings", f"#{server_id} {', '.join(changes)}")
+    running = srv["live"]["can"]["stop"]
+    flash("Settings saved." + (" Restart the server to apply them." if changes and running else ""),
+          "ok")
+    return redirect(url_for("server_settings", server_id=server_id))
+
+
+@app.post("/servers/<int:server_id>/delete")
+@login_required
+def server_delete(server_id):
+    srv, remote = load_server(server_id)
+    status = srv["live"]["status"]
+    followers = copies.followers(server_id)
+    if followers or srv["copy_step"] in ("switch", "start", "failover"):
+        flash("These servers are changing places. Wait until that is done." if srv["copy_step"] else
+              f"{followers[0]['name']} still depends on this server. " + (
+                  "Unlink it first." if followers[0]["copy_kind"] == "live"
+                  else "Wait until it is copied, or delete the copy."), "error")
+        return redirect(url_for("server_settings", server_id=server_id))
+    try:
+        remote.delete()
+    except HosterError as exc:
+        # Gone already is fine. An unreachable hoster may still have the data,
+        # so only someone who manages servers may drop the entry regardless.
+        forced = exc.unreachable and request.form.get("force") and has_perm("manage_servers")
+        if exc.status != 404 and not forced:
+            flash(f"Not deleted: {exc}", "error")
+            return redirect(url_for("server_settings", server_id=server_id))
+    db.run("UPDATE orders SET server_id=NULL WHERE server_id=?", server_id)
+    db.run("DELETE FROM servers WHERE id=?", server_id)
+    db.audit(actor(), "server.delete", f"#{server_id} {srv['name']} on {srv['hoster']} ({status})")
+    fleet.poll(remote.hoster)
+    routing.publish()
+    flash(f"{srv['name']} was deleted.", "ok")
+    return redirect(url_for("servers"))
+
+
+@app.route("/api/servers/<int:server_id>/console", methods=["GET", "POST"])
+@login_required
+def api_console(server_id):
+    srv, remote = load_server(server_id)
+    if request.method == "POST":
+        remote.command(request.form.get("command", ""))
+        return jsonify(ok=True)
+    if srv["live"]["status"] in ("missing", "unreachable"):
+        return jsonify(lines=[], live=srv["live"])
+    return jsonify(lines=remote.console(500), live=srv["live"])
+
+
+@app.get("/api/servers/<int:server_id>/files")
+@login_required
+def api_files(server_id):
+    return jsonify(entries=load_server(server_id)[1].files(request.args.get("path", "")))
+
+
+@app.route("/api/servers/<int:server_id>/file", methods=["GET", "POST", "DELETE"])
+@login_required
+def api_file(server_id):
+    srv, remote = load_server(server_id)
+    path = request.args.get("path", "")
+    if request.method == "GET":
+        resp = remote.download(path)
+
+        def stream():
+            with resp:
+                while chunk := resp.read(1 << 16):
+                    yield chunk
+        name = quote(path.rsplit("/", 1)[-1])
+        return Response(stream(), mimetype="application/octet-stream", headers={
+            "Content-Length": resp.headers["Content-Length"],
+            "Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
+    if request.method == "DELETE":
+        remote.delete_file(path)
+        db.audit(actor(), "file.delete", f"#{server_id} {srv['name']}: {path}")
+    else:
+        if "file" not in request.files:
+            abort(400, "No file was sent.")
+        stream = request.files["file"].stream
+        size = stream.seek(0, 2)
+        stream.seek(0)
+        remote.upload(path, stream, size)
+        db.audit(actor(), "file.write", f"#{server_id} {srv['name']}: {path}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/servers/<int:server_id>/folder")
+@login_required
+def api_folder(server_id):
+    load_server(server_id)[1].mkdir(request.args.get("path", ""))
+    return jsonify(ok=True)
+
+
+# ----------------------------------------------------------- creating servers
+
+@app.route("/servers/new", methods=["GET", "POST"])
+@needs("manage_servers")
+def server_new():
+    if request.method == "POST":
+        try:
+            hoster = db.one("SELECT * FROM hosters WHERE id=?", request.form.get("hoster_id"))
+            if not hoster:
+                raise ProvisionError("Choose a hoster.")
+            if not limits.may_use(auth.current_user(), hoster["id"]):
+                raise ProvisionError(f"Your account can't use {hoster['name']}.")
+            name = form_name()
+            size = (form_int("vcpus", 1, 1024, "CPU threads"), form_int("ram_gb", 1, 4096, "RAM"),
+                    form_int("disk_gb", 1, 100_000, "Disk"))
+            upload = request.files.get("pack_file")
+            if request.form.get("kind") == "modpack" and upload and upload.filename:
+                chosen = uploaded_pack(hoster, upload)
+            else:
+                chosen = provisioning.read_type(request.form)
+            chosen["autofix"] = bool(request.form.get("autofix"))
+            sid = provisioning.create_direct(auth.current_user(), hoster, name, chosen, *size,
+                                             online_mode=bool(request.form.get("online_mode")))
+            return redirect(url_for("server_console", server_id=sid))
+        except (ProvisionError, HosterError) as exc:
+            flash(str(exc), "error")
+    rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
+    return render_template("server_new.html", hosters=rows, form=request.form, room=room,
+                           curseforge=modpacks.curseforge_enabled())
+
+
+def room(hoster, state) -> dict:
+    """What is free on a hoster for the signed-in admin, whichever runs out first."""
+    c, mine = state["capacity"], limits.left(auth.current_user(), hoster["id"])
+    free = {k: c.get(f"available_{k}", 0) if state["ok"] else 0 for k in mine}
+    return {"limited": any(v is not None for v in mine.values()),
+            **{k: free[k] if v is None else min(free[k], v) for k, v in mine.items()}}
+
+
+def uploaded_pack(hoster, upload) -> dict:
+    loader = request.form.get("upload_loader", "")
+    version = request.form.get("upload_version", "").strip()
+    if loader and loader not in provisioning.LOADERS:
+        raise ProvisionError("Choose Fabric, Forge or NeoForge.")
+    if version and not re.fullmatch(r"\d+(\.\d+)+", version):
+        raise ProvisionError("Enter the Minecraft version like 1.20.1, or leave it empty.")
+    size = upload.stream.seek(0, 2)
+    upload.stream.seek(0)
+    sent = hoster_api.call(hoster, "PUT", "/uploads", body=upload.stream, length=size, timeout=900)
+    name = re.sub(r"\.(zip|mrpack)$", "", upload.filename.rsplit("/", 1)[-1], flags=re.I)[:80]
+    return {"preset": "modpack", "version": version, "loader": loader, "loader_version": "",
+            "modpack": {"source": "upload", "name": name, "upload_id": sent["upload_id"]}}
+
+
+@app.get("/api/versions")
+@login_required
+def api_versions():
+    kind, mc = request.args.get("kind", ""), request.args.get("mc") or None
+    if kind not in provisioning.PRESETS or (mc and not re.fullmatch(r"\d+(\.\d+)+", mc)):
+        abort(400)
+    error = None
+    for h in db.all("SELECT * FROM hosters"):
+        if fleet.hoster_state(h["id"])["ok"]:
+            try:
+                query = {"kind": kind, **({"mc": mc} if mc else {})}
+                return jsonify(hoster_api.call(h, "GET", "/versions", query))
+            except HosterError as exc:
+                error = exc
+    raise error or HosterError("No hoster is reachable to look up versions.")
+
+
+@app.get("/api/modpacks")
+@login_required
+def api_modpacks():
+    return jsonify(modpacks.search(request.args.get("source", "modrinth"),
+                                   request.args.get("q", "").strip()[:300]))
+
+
+@app.get("/api/modpacks/versions")
+@login_required
+def api_modpack_versions():
+    try:
+        return jsonify(versions=modpacks.versions(request.args.get("source", "modrinth"),
+                                                  request.args.get("project", "")))
+    except ValueError:
+        abort(400)
+
+
+# ---------------------------------------------------------- plans and orders
+
+def visible_plans() -> list[dict]:
+    user = auth.current_user()
+    return [{**dict(p), "available": bool(provisioning.candidates(user, p) if user else fleet.candidates(p)),
+             "limit_reached": bool(user) and provisioning.limit_reached(user, p)}
+            for p in db.all("SELECT * FROM listings WHERE enabled=1 AND archived=0 "
+                            "ORDER BY price_cents, id")]
+
+
+def public_only():
+    if site_cfg.homelab():
+        abort(404)
+
+
+@app.get("/plans")
+@login_required
+def plans():
+    public_only()
+    return render_template("plans.html", plans=visible_plans())
+
+
+@app.route("/plans/<int:listing_id>", methods=["GET", "POST"])
+@login_required
+def order_new(listing_id):
+    public_only()
+    user = auth.current_user()
+    plan = next((p for p in visible_plans() if p["id"] == listing_id), None)
+    if not plan:
+        abort(404)
+    if request.method == "POST":
+        try:
+            name = form_name()
+            if plan["preset"] == "any":
+                chosen = provisioning.read_type(request.form)
+            else:
+                chosen = {k: plan[k] for k in ("preset", "version", "loader", "loader_version")}
+                chosen["modpack"] = json.loads(plan["modpack"] or "null")
+            with ORDER_LOCK:
+                if provisioning.limit_reached(user, plan):
+                    raise ProvisionError("You already have as many of this plan as it allows.")
+                if not provisioning.candidates(user, plan):
+                    raise ProvisionError(provisioning.FULL)
+                order_id = db.run(
+                    "INSERT INTO orders (user_id, listing_id, amount_cents, config) VALUES (?,?,?,?)",
+                    user["id"], plan["id"], plan["price_cents"],
+                    json.dumps({"name": name, "chosen": chosen})).lastrowid
+            db.audit(actor(), "order.create", f"order {order_id}: {plan['name']}")
+            if not plan["price_cents"]:
+                try:
+                    sid = provisioning.fulfil(order_id, ("pending_payment",), paid=False)
+                except ProvisionError:
+                    db.run("UPDATE orders SET status='cancelled' WHERE id=?", order_id)
+                    raise
+                return redirect(url_for("server_console", server_id=sid))
+            if site_cfg.stripe_enabled():
+                return redirect(checkout(order_id))
+            flash("Order placed. An admin will confirm it, then your server is created.", "ok")
+            return redirect(url_for("orders"))
+        except (ProvisionError, RuntimeError) as exc:
+            flash(str(exc), "error")
+    return render_template("order_new.html", plan=plan, form=request.form,
+                           curseforge=modpacks.curseforge_enabled())
+
+
+def checkout(order_id) -> str:
+    order = db.one("SELECT o.*, l.name, l.currency FROM orders o JOIN listings l "
+                   "ON l.id=o.listing_id WHERE o.id=?", order_id)
+    back = url_for("orders", _external=True)
+    try:
+        sess = billing.create_checkout_session(
+            order_id=order_id, amount_cents=order["amount_cents"], currency=order["currency"],
+            product_name=order["name"], success_url=back + "?paid=1", cancel_url=back)
+    except RuntimeError as exc:
+        db.audit("system", "stripe.error", str(exc))
+        raise ProvisionError("The payment page could not be opened. Your order is saved - "
+                             "try paying again from Orders.") from exc
+    db.run("UPDATE orders SET stripe_session_id=? WHERE id=?", sess["id"], order_id)
+    return sess["url"]
+
+
+@app.get("/orders")
+@login_required
+def orders():
+    public_only()
+    if request.args.get("paid"):
+        flash("Thanks! Your server is created as soon as the payment is confirmed.", "ok")
+        return redirect(url_for("orders"))
+    rows = db.all("SELECT o.*, l.name plan FROM orders o LEFT JOIN listings l ON l.id=o.listing_id "
+                  "WHERE o.user_id=? ORDER BY o.id DESC", auth.current_user()["id"])
+    return render_template("orders.html", orders=rows, stripe=site_cfg.stripe_enabled())
+
+
+@app.post("/orders/<int:order_id>/<any(pay, cancel):action>")
+@login_required
+def order_action(order_id, action):
+    public_only()
+    order = db.one("SELECT * FROM orders WHERE id=? AND user_id=? AND status='pending_payment'",
+                   order_id, auth.current_user()["id"])
+    if not order:
+        abort(404)
+    if action == "pay" and site_cfg.stripe_enabled():
+        try:
+            return redirect(checkout(order_id))
+        except ProvisionError as exc:
+            flash(str(exc), "error")
+    elif action == "cancel":
+        cancel_order(order_id)
+    return redirect(url_for("orders"))
+
+
+def cancel_order(order_id):
+    if db.run("UPDATE orders SET status='cancelled', updated_at=datetime('now') WHERE id=? "
+              "AND status IN ('pending_payment','paid','failed')", order_id).rowcount:
+        db.audit(actor(), "order.cancel", f"order {order_id}")
+        flash("Order cancelled.", "ok")
+
+
+@app.post("/webhook/stripe")
+def stripe_webhook():
+    try:
+        event = billing.verify_webhook(request.get_data(),
+                                       request.headers.get("Stripe-Signature", ""))
+        sess = event["data"]["object"]
+        order_id = int((sess.get("metadata") or {}).get("order_id") or 0)
+    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+        return jsonify(error=str(exc)), 400
+    if event.get("type") in ("checkout.session.completed",
+                             "checkout.session.async_payment_succeeded") \
+            and sess.get("payment_status") == "paid":
+        try:
+            # 'cancelled' too: they paid on a page opened before cancelling.
+            provisioning.fulfil(order_id, ("pending_payment", "cancelled"), paid=True)
+        except ProvisionError:
+            pass  # recorded on the order; answering 200 stops pointless retries
+    return jsonify(received=True)
+
+
+# -------------------------------------------------------------------- admin
+
+@app.get("/admin/hosters")
+@needs("manage_hosters")
+def admin_hosters():
+    by_hoster: dict = {}
+    for row in db.all(SERVER_SQL + "ORDER BY s.name COLLATE NOCASE"):
+        by_hoster.setdefault(row["hoster_id"], []).append(decorate(row))
+    rows, user = [], auth.current_user()
+    for h in usable_hosters():
+        state = fleet.hoster_state(h["id"])
+        known = {s["hoster_server_id"] for s in by_hoster.get(h["id"], [])}
+        mine = [s for s in by_hoster.get(h["id"], []) if limits.may_control(user, s)]
+        rows.append({"row": h, "state": state, "servers": mine,
+                     "others": len(by_hoster.get(h["id"], [])) - len(mine),
+                     "unknown": [s for s in state["servers"] if s not in known]})
+    return render_template("admin/hosters.html", hosters=rows)
+
+
+@app.post("/admin/hosters/save")
+@needs("manage_hosters")
+def admin_hoster_save():
+    f = {k: request.form.get(k, "").strip() for k in
+         ("id", "name", "host", "port", "token", "status", "public_host", "notes")}
+    try:
+        name = form_name()
+        port = form_int("port", 1, 65535, "Port")
+        if f["status"] not in HOSTER_STATUS:
+            raise ProvisionError("Choose a status.")
+        for key in ("host", "public_host"):
+            if (key == "host" or f[key]) and not re.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", f[key]):
+                raise ProvisionError("Enter an IP address or hostname, without http:// or a path.")
+        old = db.one("SELECT * FROM hosters WHERE id=?", f["id"]) if f["id"] else None
+        if limits.of(auth.current_user()) and not (
+                old and limits.may_use(auth.current_user(), old["id"])):
+            abort(403)
+        token = f["token"] or (old["token"] if old else "")
+        if not token:
+            raise ProvisionError("The control token is required.")
+        values = (name, f["host"], port, token, f["status"], f["public_host"], f["notes"][:500])
+        if old:
+            db.run("UPDATE hosters SET name=?, host=?, port=?, token=?, status=?, public_host=?, "
+                   "notes=? WHERE id=?", *values, old["id"])
+            hid = old["id"]
+        else:
+            hid = db.run("INSERT INTO hosters (name, host, port, token, status, public_host, notes)"
+                         " VALUES (?,?,?,?,?,?,?)", *values).lastrowid
+        db.audit(actor(), "hoster.update" if old else "hoster.create",
+                 f"{name} {f['host']}:{port} ({f['status']})")
+        state = fleet.poll(db.one("SELECT * FROM hosters WHERE id=?", hid))
+        startup = request.form.get("startup")
+        if state["ok"] and startup in STARTUP and startup != state["capacity"].get("startup"):
+            hoster = db.one("SELECT * FROM hosters WHERE id=?", hid)
+            try:
+                hoster_api.call(hoster, "POST", "/startup", body={"mode": startup}, timeout=40)
+                db.audit(actor(), "hoster.startup", f"{name}: {startup}")
+                fleet.poll(hoster)
+            except HosterError as exc:
+                flash("What starts with the machine was not changed: " + (
+                    "update this hoster's files and run ./start-hoster restart there first."
+                    if exc.status == 404 else str(exc)), "error")
+        if state["ok"]:
+            flash(f"{name} is connected.", "ok")
+        else:
+            flash(f"{name} was saved, but isn't answering: {state['error']}", "error")
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("admin_hosters"))
+
+
+@app.post("/admin/hosters/<int:hoster_id>/delete")
+@needs("manage_hosters")
+def admin_hoster_delete(hoster_id):
+    hoster = db.one("SELECT * FROM hosters WHERE id=?", hoster_id) or abort(404)
+    if not limits.may_use(auth.current_user(), hoster_id):
+        abort(403)
+    if db.one("SELECT 1 FROM servers WHERE hoster_id=?", hoster_id):
+        flash(f"{hoster['name']} still has servers. Delete them first.", "error")
+    else:
+        for l in db.all("SELECT * FROM listings"):
+            ids = json.loads(l["hoster_ids"] or "[]")
+            if hoster_id in ids:
+                db.run("UPDATE listings SET hoster_ids=? WHERE id=?",
+                       json.dumps([i for i in ids if i != hoster_id]), l["id"])
+        db.run("DELETE FROM hosters WHERE id=?", hoster_id)
+        db.audit(actor(), "hoster.delete", hoster["name"])
+        flash(f"{hoster['name']} was removed.", "ok")
+    return redirect(url_for("admin_hosters"))
+
+
+@app.get("/admin/plans")
+@needs("manage_listings")
+def admin_plans():
+    hosters = {h["id"]: h for h in db.all("SELECT * FROM hosters")}
+    rows = [{**dict(p), "available": bool(fleet.candidates(p)),
+             "hosters": [hosters[i]["name"] for i in json.loads(p["hoster_ids"]) if i in hosters],
+             "sold": db.one("SELECT COUNT(*) c FROM servers WHERE listing_id=?", p["id"])["c"]}
+            for p in db.all("SELECT * FROM listings WHERE archived=0 ORDER BY price_cents, id")]
+    return render_template("admin/plans.html", plans=rows)
+
+
+@app.route("/admin/plans/new", methods=["GET", "POST"], defaults={"plan_id": None})
+@app.route("/admin/plans/<int:plan_id>", methods=["GET", "POST"])
+@needs("manage_listings")
+def admin_plan_edit(plan_id):
+    plan = None
+    if plan_id:
+        plan = db.one("SELECT * FROM listings WHERE id=? AND archived=0", plan_id) or abort(404)
+    if request.method == "POST":
+        try:
+            f = request.form
+            name = form_name()
+            valid = {h["id"] for h in db.all("SELECT id FROM hosters")}
+            ids = [i for i in map(int, f.getlist("hoster_ids")) if i in valid
+                   and limits.may_use(auth.current_user(), i)]
+            if plan:                 # hosters this admin can't use stay as they were
+                ids += [i for i in json.loads(plan["hoster_ids"]) if i in valid
+                        and not limits.may_use(auth.current_user(), i)]
+            if not ids:
+                raise ProvisionError("Select at least one hoster that can run this plan.")
+            if not re.fullmatch(r"\d{1,6}([.,]\d{1,2})?", f.get("price", "").strip()):
+                raise ProvisionError("Enter the price like 5 or 4.99.")
+            cents = round(float(f["price"].strip().replace(",", ".")) * 100)
+            if 0 < cents < 50:
+                raise ProvisionError("Stripe can't charge less than $0.50. Use 0 for a free plan.")
+            if f.get("kind") == "any":
+                t = {"preset": "any", "version": "", "loader": "", "loader_version": "", "modpack": None}
+            elif plan and f.get("kind") == "keep":
+                t = {k: plan[k] for k in ("preset", "version", "loader", "loader_version")}
+                t["modpack"] = json.loads(plan["modpack"] or "null")
+            else:
+                t = provisioning.read_type(f)
+            values = dict(
+                name=name, description=f.get("description", "").strip()[:500], **{
+                    **t, "modpack": json.dumps(t["modpack"]) if t["modpack"] else ""},
+                vcpus=form_int("vcpus", 1, 1024, "CPU threads"),
+                ram_gb=form_int("ram_gb", 1, 4096, "RAM"),
+                disk_gb=form_int("disk_gb", 1, 100_000, "Disk"),
+                per_user=form_int("per_user", 0, 1000, "Servers per customer"),
+                price_cents=cents, enabled=int(bool(f.get("enabled"))), hoster_ids=json.dumps(ids))
+            if plan:
+                db.run(f"UPDATE listings SET {', '.join(k + '=?' for k in values)} WHERE id=?",
+                       *values.values(), plan_id)
+            else:
+                db.run(f"INSERT INTO listings ({', '.join(values)}) "
+                       f"VALUES ({', '.join('?' * len(values))})", *values.values())
+            db.audit(actor(), "plan.update" if plan else "plan.create", name)
+            flash("Plan saved.", "ok")
+            return redirect(url_for("admin_plans"))
+        except (ProvisionError, ValueError) as exc:
+            flash(str(exc), "error")
+    rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters()]
+    return render_template("admin/plan_edit.html", plan=plan, hosters=rows, form=request.form,
+                           selected=json.loads(plan["hoster_ids"]) if plan else [],
+                           curseforge=modpacks.curseforge_enabled())
+
+
+@app.post("/admin/plans/<int:plan_id>/<any(toggle, delete):action>")
+@needs("manage_listings")
+def admin_plan_action(plan_id, action):
+    plan = db.one("SELECT * FROM listings WHERE id=?", plan_id) or abort(404)
+    if action == "toggle":
+        db.run("UPDATE listings SET enabled=1-enabled WHERE id=?", plan_id)
+    else:  # kept for the orders and servers that refer to it
+        db.run("UPDATE listings SET archived=1, enabled=0 WHERE id=?", plan_id)
+        flash(f"{plan['name']} was deleted. Existing servers keep running.", "ok")
+    db.audit(actor(), f"plan.{action}", plan["name"])
+    return redirect(url_for("admin_plans"))
+
+
+@app.get("/admin/orders")
+@needs("manage_billing")
+def admin_orders():
+    return render_template("admin/orders.html", stripe=site_cfg.stripe_enabled(), orders=db.all(
+        "SELECT o.*, u.username, l.name plan FROM orders o LEFT JOIN users u ON u.id=o.user_id "
+        "LEFT JOIN listings l ON l.id=o.listing_id ORDER BY o.id DESC LIMIT 200"))
+
+
+@app.post("/admin/orders/<int:order_id>/<any(approve, cancel):action>")
+@needs("manage_billing")
+def admin_order_action(order_id, action):
+    if action == "cancel":
+        cancel_order(order_id)
+    else:
+        try:
+            db.audit(actor(), "order.approve", f"order {order_id}")
+            provisioning.fulfil(order_id, ("pending_payment", "paid", "failed"), paid=True)
+            flash("The server is being created.", "ok")
+        except ProvisionError as exc:
+            flash(str(exc), "error")
+    return redirect(url_for("admin_orders"))
+
+
+@app.get("/admin/users")
+@needs("manage_users", "manage_admins")
+def admin_users():
+    counted = ("SELECT u.*, (SELECT COUNT(*) FROM servers s WHERE s.user_id=u.id) servers "
+               "FROM users u WHERE role IN ({}) ORDER BY username COLLATE NOCASE")
+    return render_template(
+        "admin/users.html", permissions=site_cfg.PERMISSIONS, manageable=may_manage,
+        hosters=db.all("SELECT * FROM hosters ORDER BY name COLLATE NOCASE"),
+        servers=db.all(SERVER_SQL + "ORDER BY s.name COLLATE NOCASE, s.id"),
+        users=db.all(counted.format("'user'")) if has_perm("manage_users") else [],
+        admins=db.all(counted.format("'admin','superadmin'")) if has_perm("manage_admins") else [])
+
+
+@app.post("/admin/users/new")
+@needs("manage_users")
+def admin_user_new():
+    if user := new_account():
+        db.audit(actor(), "user.create", user["username"])
+        flash(f"{user['username']} was created.", "ok")
+    return redirect(url_for("admin_users"))
+
+
+def grantable_perms() -> list[str]:
+    """Admins can only pass on permissions they hold themselves."""
+    asked = set(request.form.getlist("perms"))
+    return [p for p in site_cfg.ALL_PERMISSIONS if p in asked and has_perm(p)]
+
+
+def read_limits(current) -> str:
+    """Limits from the form. Only admins without any can hand out hosters and
+    servers, or an allowance could be passed on again and again."""
+    if limits.of(auth.current_user()) or not request.form.get("limits"):
+        return current
+    return limits.read(request.form)
+
+
+@app.post("/admin/admins/new")
+@needs("manage_admins")
+def admin_admin_new():
+    try:
+        if user := new_account("admin", grantable_perms(), read_limits(limits.NOTHING)):
+            db.audit(actor(), "admin.create", f"{user['username']}: {user['perms']} {user['limits']}")
+            flash(f"{user['username']} was created.", "ok")
+    except LimitError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("admin_users"))
+
+
+def may_manage(target) -> bool:
+    """Never themselves or the superadmin, and no admin who holds more than they do."""
+    me = auth.current_user()
+    needed = "manage_users" if target["role"] == "user" else "manage_admins"
+    return not (target["role"] == "superadmin" or target["id"] == me["id"] or not has_perm(needed)
+                or auth.perms(target) - auth.perms(me)
+                or (target["role"] == "admin" and limits.of(me) and limits.hands_out(target)))
+
+
+def manageable(user_id):
+    """An account the current admin may change."""
+    target = db.one("SELECT * FROM users WHERE id=?", user_id) or abort(404)
+    if not may_manage(target):
+        abort(403)
+    return target
+
+
+@app.post("/admin/users/<int:user_id>/<any(toggle, password, perms, delete):action>")
+@needs("manage_users", "manage_admins")
+def admin_user_action(user_id, action):
+    target = manageable(user_id)
+    name = target["username"]
+    if action == "toggle":
+        db.run("UPDATE users SET disabled=1-disabled WHERE id=?", user_id)
+        flash(f"{name} was {'enabled' if target['disabled'] else 'disabled'}.", "ok")
+    elif action == "password":
+        password = request.form.get("password", "")
+        if len(password) < 8:
+            flash("Passwords need at least 8 characters.", "error")
+            return redirect(url_for("admin_users"))
+        db.run("UPDATE users SET password_hash=? WHERE id=?", auth.hash_password(password), user_id)
+        flash(f"{name} has a new password and was signed out everywhere.", "ok")
+    elif action == "perms":
+        if target["role"] != "admin":
+            abort(400)
+        try:
+            limited = read_limits(target["limits"])
+        except LimitError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("admin_users"))
+        db.run("UPDATE users SET perms=?, limits=? WHERE id=?", json.dumps(grantable_perms()),
+               limited, user_id)
+        name_and = f"{name}: {limited}" if limited != target["limits"] else name
+        flash(f"Saved for {name}.", "ok")
+        db.audit(actor(), "user.perms", name_and)
+        return redirect(url_for("admin_users"))
+    else:
+        if db.one("SELECT 1 FROM servers WHERE user_id=?", user_id):
+            flash(f"{name} still has servers. Delete those first, or disable the account.", "error")
+            return redirect(url_for("admin_users"))
+        if db.one("SELECT 1 FROM orders WHERE user_id=?", user_id):
+            flash(f"{name} has order history, which is kept. Disable the account instead.", "error")
+            return redirect(url_for("admin_users"))
+        db.run("DELETE FROM users WHERE id=?", user_id)
+        flash(f"{name} was deleted.", "ok")
+    db.audit(actor(), f"user.{action}", name)
+    return redirect(url_for("admin_users"))
+
+
+@app.get("/admin/settings")
+@needs("manage_settings", "manage_billing")
+def admin_settings():
+    cfg = site_cfg.load()
+    return render_template(
+        "admin/settings.html", mode=site_cfg.mode(), open=cfg.get("registration_open", True),
+        saved={k: bool(cfg.get(k)) for k in
+               ("curseforge_key", "stripe_secret", "stripe_webhook_secret")},
+        webhook_url=url_for("stripe_webhook", _external=True), autostart=site_cfg.autostart())
+
+
+def update_secrets(*keys):
+    """Saved secrets are never shown; an empty field keeps what is stored."""
+    changes = {k: request.form[k].strip() for k in keys if request.form.get(k, "").strip()}
+    changes.update({k: "" for k in keys if request.form.get(f"clear_{k}")})
+    site_cfg.update(**changes)
+
+
+@app.post("/admin/settings/<any(general, startup, curseforge, stripe):section>")
+@needs("manage_settings", "manage_billing")
+def admin_settings_save(section):
+    if not has_perm("manage_billing" if section == "stripe" else "manage_settings"):
+        abort(403)
+    if section == "general":
+        mode = request.form.get("mode")
+        if mode not in ("public", "homelab"):
+            abort(400)
+        site_cfg.update(mode=mode, registration_open=bool(request.form.get("registration_open")))
+    elif section == "startup":
+        try:
+            site_cfg.autostart("on" if request.form.get("autostart") else "off")
+        except RuntimeError as exc:
+            flash(f"Not saved. {exc}", "error")
+            return redirect(url_for("admin_settings"))
+    elif section == "curseforge":
+        key = request.form.get("curseforge_key", "").strip()
+        if key and not request.form.get("clear_curseforge_key"):
+            try:
+                problem = modpacks.key_problem(key)
+            except PackError as exc:
+                problem = f"The key could not be checked: {exc}. Try again in a moment."
+            if problem:
+                flash(f"Not saved. {problem}", "error")
+                return redirect(url_for("admin_settings"))
+        update_secrets("curseforge_key")
+    else:
+        update_secrets("stripe_secret", "stripe_webhook_secret")
+    db.audit(actor(), "settings.update", section)
+    flash("Settings saved.", "ok")
+    return redirect(url_for("admin_settings"))
+
+
+@app.get("/admin/audit")
+@needs("view_audit")
+def admin_audit():
+    return render_template("admin/audit.html", rows=db.all(
+        "SELECT * FROM audit_log ORDER BY id DESC LIMIT 300"))
+
+
+# ------------------------------------------------------ public server pages
+
+@app.get("/<path:path>")
+def server_page(path):
+    """The page a server gets under Routing > Server addresses. Anyone with the
+    link can see it, so it shows what the server list in the game would."""
+    row = db.one(SERVER_SQL + "WHERE s.web_page!='' AND s.web_page=?",
+                 f"{re.sub(r':[0-9]+$', '', request.host).lower()}/{path.rstrip('/')}")
+    if not row:
+        abort(404)
+    return render_template("server_page.html", srv=decorate(row))
+
+
+# ---------------------------------------------------------------------- run
+
+def main():
+    port = site_cfg.port()
+    fleet.start()
+    routing.start()
+    copies.start()
+    try:
+        from waitress import serve
+    except ImportError:
+        print(f"[site] waitress is missing - using the development server on :{port}", flush=True)
+        app.run(host="0.0.0.0", port=port, threaded=True)
+        return
+    print(f"[site] serving on http://0.0.0.0:{port}", flush=True)
+    serve(app, host="0.0.0.0", port=port, threads=24, ident=None,
+          max_request_body_size=1 << 30, channel_timeout=900,
+          clear_untrusted_proxy_headers=False)      # RealVisitor decides which to believe
+
+
+if __name__ == "__main__":
+    main()

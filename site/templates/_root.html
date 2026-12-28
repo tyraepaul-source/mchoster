@@ -1,0 +1,22 @@
+{% from "_ui.html" import icon with context %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf() }}">
+<title>{% block title %}{% endblock %} · mchoster</title>
+<script src="{{ url_for('static', filename='theme.js', v=v) }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=v) }}">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2318181b'/><path d='M8 22V10l8 7 8-7v12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+</head>
+<body>
+{% block body %}{% endblock %}
+<div class="toasts">
+{% for cat, msg in get_flashed_messages(with_categories=true) %}
+<div class="toast {{ cat }}" role="{{ 'alert' if cat == 'error' else 'status' }}">{{ icon('circle-alert' if cat == 'error' else 'circle-check') }}<span>{{ msg }}</span></div>
+{% endfor %}
+</div>
+<script src="{{ url_for('static', filename='app.js', v=v) }}" defer></script>
+</body>
+</html>

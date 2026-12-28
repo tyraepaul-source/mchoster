@@ -1,0 +1,7 @@
+{% extends "server/_layout.html" %}
+{% block tab %}
+<div class="console" id="console">
+  <pre tabindex="0" aria-label="Console output"><span class="dim">Loading…</span></pre>
+  <form><span aria-hidden="true">&gt;</span><input data-f="command" placeholder="Type a command, for example: op YourName" aria-label="Server command" autocomplete="off" spellcheck="false" autocapitalize="none" {{ 'disabled' if not srv.live.can.command }}><button class="btn sm" data-f="command" {{ 'disabled' if not srv.live.can.command }}>Send</button></form>
+</div>
+{% endblock %}
