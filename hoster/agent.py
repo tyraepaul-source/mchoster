@@ -42,15 +42,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent.parent))
 import backends
 import config as cfg
 import mirror
 import packfix
 import presets
 import safefs
+import updater
 from backends import BackendError
 
-VERSION = "0.4.0"
+VERSION = updater.installed()    # read once: what runs, not what is on disk by now
 ACTIVE = ("provisioning", "fixing", "starting", "running", "stopping")
 MONITOR_INTERVAL = 4
 DISK_INTERVAL = 60
@@ -163,6 +165,7 @@ def capacity(excluding=None) -> dict:
         "available_ram_gb": max(0, tr - cfg.reserve_ram_gb() - ram),
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
+        "update": updater.status("hoster"),
         "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
@@ -722,6 +725,31 @@ def start_everything():
                 update(rec, error=f"Not started when the machine came on: {exc}")
 
 
+def refuse_while_updating():
+    """For requests only. A restarted agent has to be able to start servers while
+    the updater is still watching it."""
+    if (updater.status("hoster") or {}).get("state") == "working":
+        raise ApiError("this hoster is being updated - try again in a minute", 409)
+
+
+def update_self(version):
+    """Move this hoster to a release. The site only names it: the files come from
+    mchoster's own releases, so a control token can't be used to run other code."""
+    if not isinstance(version, str) or not updater.VERSION_RE.fullmatch(version):
+        raise ApiError("invalid version")
+    if updater.number(version) <= updater.number(VERSION):
+        raise ApiError(f"this hoster already runs {VERSION}", 409)
+    with LOCK:
+        busy = [r for r in SERVERS.values() if r["status"] in ("provisioning", "fixing", "stopping")
+                or not idle(r)]
+        if busy:
+            raise ApiError(f"a server is busy ({busy[0]['status']}) - try again when that is done", 409)
+        try:
+            updater.begin("hoster", version)
+        except updater.UpdateError as exc:
+            raise ApiError(str(exc), 409) from exc
+
+
 def set_startup(mode):
     """off: nothing starts by itself. running: whatever ran when the machine went
     down. all: every server."""
@@ -829,7 +857,11 @@ class Handler(BaseHTTPRequestHandler):
                                                                       q.get("mc"))})
         if (method, parts) == ("POST", ["servers"]):
             body = self.body()
+            refuse_while_updating()
             return self.reply(202, public(create_copy(body) if body.get("copy") else create(body)))
+        if (method, parts) == ("POST", ["update"]):
+            update_self(self.body().get("version"))
+            return self.reply(202, {"ok": True})
         if (method, parts) == ("POST", ["startup"]):
             set_startup(self.body().get("mode"))
             return self.reply(200, {"ok": True})
@@ -944,7 +976,9 @@ class Handler(BaseHTTPRequestHandler):
             set_standby(rec, bool(data.get("on")), data.get("listing_id"))
             return self.reply(200, public(rec))
         elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "restart", "retry", "fix"):
-            action(rec, rest[0], self.body())
+            body = self.body()
+            refuse_while_updating()
+            action(rec, rest[0], body)
             return self.reply(202, public(rec))
         raise ApiError("unknown endpoint", 404)
 

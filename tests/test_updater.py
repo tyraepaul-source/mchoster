@@ -1,0 +1,111 @@
+"""Replacing files, and getting back to exactly what was there."""
+import io
+import json
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import updater as up
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, self.new = Path(tmp.name, "here"), Path(tmp.name, "new")
+        for name, value in (("ROOT", self.root), ("WORK", self.root / ".update"),
+                            ("MARK", self.root / ".update/installing.json"),
+                            ("LAST", self.root / ".update/last.json")):
+            self.addCleanup(setattr, up, name, getattr(up, name))
+            setattr(up, name, value)
+        self.write(self.root, {"VERSION": "1.0.0", "site/app.py": "old", "same": "x", "site/config.json": "{}",
+                               "site-data/world": "precious", "mine.txt": "my own file"})
+        self.write(self.new, {"VERSION": "1.1.0", "site/app.py": "new", "same": "x", "site/extra.py": "added"})
+        up.WORK.mkdir()
+
+    @staticmethod
+    def write(folder, files):
+        for path, text in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text)
+
+    def here(self):
+        return {str(p.relative_to(self.root)): p.read_text() for p in self.root.rglob("*")
+                if p.is_file() and ".update" not in p.parts}
+
+    def test_install_and_back(self):
+        before = self.here()
+        up.install(self.new, "1.1.0")
+        self.assertEqual(self.here(), {**before, "VERSION": "1.1.0", "site/app.py": "new",
+                                       "site/extra.py": "added"})
+        self.assertFalse(up.MARK.exists())
+        up.put_back(up.read_json(up.LAST))
+        self.assertEqual(self.here(), before)
+
+    def test_files_a_release_dropped_go_and_can_return(self):
+        up.install(self.new, "1.1.0")
+        (self.new / "site/extra.py").unlink()
+        (self.new / "VERSION").write_text("1.2.0")
+        middle = self.here()
+        up.install(self.new, "1.2.0")
+        self.assertNotIn("site/extra.py", self.here())
+        self.assertIn("mine.txt", self.here())
+        up.put_back(up.read_json(up.LAST))
+        self.assertEqual(self.here(), middle)
+
+    def test_power_loss_or_full_disk_halfway(self):
+        before, real, count = self.here(), up._put, []
+
+        class PowerLoss(BaseException):
+            pass
+
+        def put(source, target):
+            count.append(target)
+            if len(count) == 3:
+                raise PowerLoss
+            real(source, target)
+        self.addCleanup(setattr, up, "_put", real)
+        back, up._put, up.put_back = up.put_back, put, lambda undo: None    # nobody left to undo it
+        with self.assertRaises(PowerLoss):
+            up.install(self.new, "1.1.0")
+        up._put, up.put_back = real, back
+        self.assertNotEqual(self.here(), before)
+        up.recover()
+        self.assertEqual(self.here(), before)
+
+    def test_only_a_sound_release_is_unpacked(self):
+        def release(files, sha=None, version="1.1.0"):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                for name, text in files.items():
+                    info = tarfile.TarInfo(name)
+                    if text is None:
+                        info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+                    else:
+                        info.size = len(text)
+                    tar.addfile(info, io.BytesIO((text or "").encode()))
+            up._get = lambda *a: buf.getvalue()
+            return {"url": "u", "version": version,
+                    "sha256": sha or up.hashlib.sha256(buf.getvalue()).hexdigest()}
+        self.addCleanup(setattr, up, "_get", up._get)
+        good = {"mchoster/VERSION": "1.1.0", "mchoster/a": "a"}
+        self.assertEqual(up.files(up.unpack(release(good))), ["VERSION", "a"])
+        for bad in (release(good, sha="0" * 64), release(good, version="1.2.0"),
+                    release({**good, "../x": "a"}), release({**good, "/tmp/x": "a"}),
+                    release({**good, "mchoster/link": None}),
+                    release({**good, "mchoster/site/config.json": "{}"}),
+                    release({**good, "mchoster/site-data/mchoster.db": "x"})):
+            with self.assertRaises(up.UpdateError):
+                up.unpack(bad)
+
+    def test_versions(self):
+        self.assertLess(up.number("0.9.0"), up.number("0.10.0"))
+        for bad in ("", "1", "1.0", "v1.0.0", "1.0.0; rm -rf", None):
+            self.assertEqual(up.number(bad), (0,))
+
+
+if __name__ == "__main__":
+    unittest.main()

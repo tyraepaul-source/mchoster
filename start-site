@@ -78,6 +78,7 @@ ask_admin() {
 
 prepare() {
   need_basics
+  undo_interrupted_update start
   need_flask
   if [[ ! -f "$CONFIG" ]]; then
     "$PY" - "$CONFIG" "$(free_port 24422)" <<'PY'
@@ -133,7 +134,7 @@ case "${1:-start}" in
     # The site starts the router too, but websites shouldn't depend on that.
     find_python
     if [[ "$(setting routing "" | grep -oE "'mode': '(all|minecraft)'")" && ! -e "$ROOT/site-data/router-stopped" ]]; then "$ROOT/start-router" start; fi ;;
-  update)    update start-site ;;
+  update)    update site ;;
   autostart) autostart "${2:-status}" start-site ;;
   logs)      [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" ;;
   *)         die "usage: $0 [start|restart|stop|status|logs|update|autostart on|off]" ;;

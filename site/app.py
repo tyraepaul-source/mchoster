@@ -32,12 +32,14 @@ import modpacks
 import provisioning
 import routing
 import routing_views
+import updates
 from auth import has_perm, login_required, needs
 from copies import CopyError
 from hosters import HosterError, Remote
 from limits import LimitError
 from modpacks import PackError
 from provisioning import ProvisionError
+from updater import UpdateError
 
 app = Flask(__name__)
 app.config.update(
@@ -151,10 +153,17 @@ def _headers(resp):
     return resp
 
 
+def may_update_all(user) -> bool:
+    """Updating touches every machine, so it isn't for admins with limits."""
+    return bool(user) and has_perm("manage_settings", user) and limits.of(user) is None
+
+
 @app.context_processor
 def _globals():
     user = auth.current_user()
-    return dict(user=user, perms=auth.perms(user), is_admin=auth.is_admin(user),
+    may_update = may_update_all(user)
+    return dict(update=updates.latest() if may_update and updates.pending() else None,
+                may_update=may_update, version=updates.VERSION, user=user, perms=auth.perms(user), is_admin=auth.is_admin(user),
                 limited=bool(user) and limits.of(user) is not None, limits_of=limits.of,
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
@@ -1190,6 +1199,42 @@ def admin_settings_save(section):
     return redirect(url_for("admin_settings"))
 
 
+@app.get("/admin/update")
+@needs("manage_settings")
+def admin_update():
+    if not may_update_all(auth.current_user()):
+        abort(403)
+    return render_template("admin/update.html", machines=updates.machines(), target=updates.target(),
+                           latest=updates.latest(), run=updates.progress(), pending=updates.pending(),
+                           routed=routing.settings()["mode"] != "external")
+
+
+@app.get("/api/update")
+@needs("manage_settings")
+def api_update():
+    if not may_update_all(auth.current_user()):
+        abort(403)
+    return jsonify(run=updates.progress(), version=updates.VERSION)
+
+
+@app.post("/admin/update/<any(check, start):action>")
+@needs("manage_settings")
+def admin_update_action(action):
+    if not may_update_all(auth.current_user()):
+        abort(403)
+    try:
+        if action == "check":
+            updates.check()
+            fleet.poll_all()
+            if not updates.pending():
+                flash("You have the newest version.", "ok")
+        else:
+            updates.begin(bool(request.form.get("router")), actor())
+    except (UpdateError, OSError) as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("admin_update"))
+
+
 @app.get("/admin/audit")
 @needs("view_audit")
 def admin_audit():
@@ -1217,6 +1262,10 @@ def main():
     fleet.start()
     routing.start()
     copies.start()
+    updates.start()
+    # Read every page now: during an update the files change before this program does.
+    for name in app.jinja_env.list_templates():
+        app.jinja_env.get_template(name)
     try:
         from waitress import serve
     except ImportError:

@@ -70,8 +70,8 @@ Run these in the `mchoster` folder.
 | `./start-hoster token` | a new token, if you lost the old one |
 | `./start-hoster configure` | port, isolation, and what stays free for the machine |
 
-**Updating**: `./start-site update`, and `./start-hoster update` on every hoster. Your
-settings and servers are kept, and Minecraft keeps running. Update the hosters first.
+**Updating**: when there is a new version, the site shows it to admins. Press **Update**
+and it updates every hoster and then itself. More in [Updates](#updates).
 
 **After a reboot**: tick **Settings > After a restart** to start the site with its machine,
 and choose under **Hosters > Edit** what each hoster starts: nothing, the servers that were
@@ -216,6 +216,27 @@ because TCPShield answers for them all itself. mchoster gives it a neutral one.
 Servers see routed players as coming from the router's address, so IP bans in the
 game would hit everyone. Ban by name instead.
 
+## Updates
+
+The site asks GitHub for a new release every 6 hours, and shows admins without limits a
+message with an **Update** button. **Settings > Updates** has the details and a **Check now**.
+
+An update goes one machine at a time, hosters first and the site last, and stops at the
+first problem. Minecraft servers keep running (except on hosters without isolation, where
+they restart). On each machine it:
+
+1. downloads the release from GitHub and compares its checksum. A hoster is only told the
+   version and gets the files itself, so a control token can't be used to run other code;
+2. tries the new version on the side, with copies of that machine's settings and database;
+3. saves the current version, then replaces the files. If the machine loses power halfway,
+   the old version is put back at the next start;
+4. restarts. If that fails, the old version is put back and started again.
+
+The last three versions, with a copy of the site's database, are kept in `.update/`. Hosters
+that can't be reached are skipped and offered again later. In a git clone the update is a
+fast-forward, and refused if you changed files. Without the site: `./start-site update` or
+`./start-hoster update` does the same on one machine.
+
 ## Payments
 
 Add your Stripe keys in **Settings**, and the webhook address shown there in
@@ -233,10 +254,14 @@ hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            mirror.py (receiving copies). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by the start scripts
+updater.py installs a new version, or puts the old one back
 tests/run  automated tests
 ```
 
-`site-data/`, `hoster-data/`, `logs/` and both `config.json` files hold state and
+To release: change `VERSION`, tag the commit `v` + that version, and attach `start-site`,
+`start-hoster` and `mchoster.tar.gz` (`git archive --prefix=mchoster/ -o mchoster.tar.gz HEAD`).
+
+`site-data/`, `hoster-data/`, `logs/`, `.update/` and both `config.json` files hold state and
 secrets and are not in git.
 
 ## Not done yet

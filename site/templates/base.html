@@ -21,7 +21,7 @@
       {% if not homelab and 'manage_billing' in perms %}{{ item('admin_orders', 'Orders', 'receipt') }}{% endif %}
       {% if 'manage_routing' in perms %}{{ item('routing.routes', 'Routing', 'route', ('routing.edit', 'routing.addresses', 'routing.settings', 'routing.nginx')) }}{% endif %}
       {% if 'manage_users' in perms or 'manage_admins' in perms %}{{ item('admin_users', 'Users', 'users') }}{% endif %}
-      {% if 'manage_settings' in perms or 'manage_billing' in perms %}{{ item('admin_settings', 'Settings', 'settings') }}{% endif %}
+      {% if 'manage_settings' in perms or 'manage_billing' in perms %}{{ item('admin_settings', 'Settings', 'settings', ('admin_update',)) }}{% endif %}
       {% if 'view_audit' in perms %}{{ item('admin_audit', 'Audit log', 'scroll-text') }}{% endif %}
       {% endif %}
     </nav>

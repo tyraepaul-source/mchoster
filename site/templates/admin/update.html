@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, csrf_field, ago with context %}
+{% block title %}Updates{% endblock %}
+{% block width %}narrow{% endblock %}
+{% block content %}
+{% set working = run and run.state == 'working' %}
+<div class="head"><div><h1>Updates</h1><p>{% if working %}Installing mchoster {{ run.version }}{% elif pending and version != target %}mchoster {{ target }} is available. You have {{ version }}.{% elif pending %}Some hosters run an older version than this site.{% else %}You have the newest version, {{ version }}.{% endif %}
+  {% if latest.page.startswith('https://github.com/') %}&ensp;<a class="link" href="{{ latest.page }}" rel="noreferrer" target="_blank">Release notes</a>{% endif %}</p></div>
+  {% if not working %}<form method="post" action="{{ url_for('admin_update_action', action='check') }}">{{ csrf_field() }}<button class="btn">{{ icon('rotate-cw') }}Check now</button></form>{% endif %}</div>
+{% if run %}
+<div class="note {{ 'bad' if run.state == 'failed' }}" id="update-run" data-state="{{ run.state }}" role="status">{% if working %}<i class="dot" data-tone="busy" style="margin-top:7px"></i>{% else %}{{ icon('circle-check' if run.state == 'done' else 'circle-alert') }}{% endif %}<span data-text>{{ run.text }}</span></div>
+{% endif %}
+<section class="card"><table class="table"><tbody>
+  {% for m in machines %}{% set step = (run.steps.get(m.id|string) if run and (working or run.state == 'failed')) or none %}
+  <tr data-machine="{{ m.id }}"><td><b>{{ m.name }}</b><small>Hoster{{ ', ' ~ m.version if m.version }}</small></td>
+    <td class="end"><span class="status" style="white-space:normal;text-align:left" data-tone="{{ ({'done': 'ok', 'working': 'busy', 'failed': 'bad'}.get(step.state, 'off')) if step else 'ok' if m.current else 'off' }}"><i class="dot"></i><span data-step>{% if step %}{{ step.text }}{% elif not m.ok %}Can't be reached{% elif m.current %}Up to date{% elif not m.able %}Run <code>./start-hoster update</code> there once{% else %}Will be updated{% endif %}</span></span></td></tr>
+  {% endfor %}
+  <tr><td><b>This site</b><small>{{ version }}</small></td><td class="end"><span class="status" data-tone="{{ 'ok' if version == target else 'off' }}"><i class="dot"></i><span>{{ 'Up to date' if version == target else 'Updated last' }}</span></span></td></tr>
+</tbody></table></section>
+{% if pending and not working %}
+<form method="post" action="{{ url_for('admin_update_action', action='start') }}" class="stack">{{ csrf_field() }}
+  <ul class="soft" style="padding-left:18px;display:grid;gap:6px">
+    <li>Minecraft servers keep running and players stay connected.{% if machines|selectattr('stops')|list %} Except on {{ machines|selectattr('stops')|map(attribute='name')|join(', ') }}, which has no isolation: servers there restart.{% endif %}</li>
+    <li>Each machine first tries the new version on the side. If it doesn't start, the old one is put back and the update stops.</li>
+    <li>This site is away for a few seconds at the end.</li></ul>
+  {% if routed and version != target %}<label class="check"><input type="checkbox" name="router" value="1" checked><span>Also restart the routing if it changed<small>Players who joined through this machine are disconnected for a moment. Without this, it changes at its next restart.</small></span></label>{% endif %}
+  <div><button class="btn primary">{{ 'Update to ' ~ target if version != target else 'Update the hosters' }}</button></div>
+</form>
+{% endif %}
+{% endblock %}

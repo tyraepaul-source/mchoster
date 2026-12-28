@@ -16,6 +16,7 @@
 {% for cat, msg in get_flashed_messages(with_categories=true) %}
 <div class="toast {{ cat }}" role="{{ 'alert' if cat == 'error' else 'status' }}">{{ icon('circle-alert' if cat == 'error' else 'circle-check') }}<span>{{ msg }}</span></div>
 {% endfor %}
+{% if update and request.endpoint != 'admin_update' %}<div class="toast offer" role="status" data-version="{{ update.version }}" hidden>{{ icon('download') }}<span>mchoster {{ update.version }} is available.<a class="btn sm primary" href="{{ url_for('admin_update') }}">Update</a></span></div>{% endif %}
 </div>
 <script src="{{ url_for('static', filename='app.js', v=v) }}" defer></script>
 </body>

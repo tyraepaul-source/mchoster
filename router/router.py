@@ -8,6 +8,7 @@ site-data/router-status.json. It has no settings and no network API of its own.
 """
 import asyncio
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -22,6 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "site-data" / "routing.json"
 STATUS = ROOT / "site-data" / "router-status.json"
 RETRY = 5            # seconds between attempts to open a port that is taken
+
+# Which version of itself is running, so that an update knows if a restart is due.
+FILES = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()
 
 
 def explain(exc, port) -> dict:
@@ -83,7 +87,7 @@ class Router:
 
     def report(self):
         s = self.state
-        out = {"pid": os.getpid(), "mode": s["mode"], "seen": self.mtime, "java": None, "web": None,
+        out = {"pid": os.getpid(), "files": FILES, "mode": s["mode"], "seen": self.mtime, "java": None, "web": None,
                "bedrock": {str(p): explain(b.error, p) for p, b in self.bedrock.items()},
                "connections": {k: v for k, v in self.java.open.items() if v}}
         if s["mode"] in ("minecraft", "all"):

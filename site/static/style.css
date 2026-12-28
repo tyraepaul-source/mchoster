@@ -284,3 +284,7 @@ textarea.mono { font-size: 13px; }
   .limit { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .limit .check { grid-column: 1 / -1; padding-bottom: 0; }
 }
+
+.toast.offer span { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.toast.offer .icon:first-child { margin-top: 8px; } .toast.offer > button { align-self: center; }
+.toast[hidden] { display: none; }

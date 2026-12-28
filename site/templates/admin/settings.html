@@ -8,6 +8,9 @@
 {% block width %}narrow{% endblock %}
 {% block content %}
 <div class="head"><h1>Settings</h1></div>
+{% if may_update %}
+<section class="card"><header><h2>mchoster {{ version }}</h2>{% if update %}<span class="badge">{{ update.version }} is available</span>{% endif %}<a class="btn push" href="{{ url_for('admin_update') }}">{{ 'Update' if update else 'Updates' }}</a></header></section>
+{% endif %}
 {% if 'manage_settings' in perms %}
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='general') }}">{{ csrf_field() }}
   <header><h2>How this site is used</h2></header>

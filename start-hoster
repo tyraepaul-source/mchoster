@@ -144,6 +144,7 @@ need_docker() {
 do_start() {  # start|boot
   if is_running; then say "already running (use ./start-hoster restart to restart it)"; do_status; return 0; fi
   need_basics
+  undo_interrupted_update "$1"
   TOKEN=""
   [[ -f "$CONFIG" ]] || first_config
   [[ -n "$TOKEN" ]] && show_token
@@ -181,7 +182,7 @@ case "${1:-start}" in
   token)     need_python; [[ -f "$CONFIG" ]] || die "run ./start-hoster first"; new_token; show_token ;;
   configure) configure ;;
   boot)      exec >>"$LOG" 2>&1 </dev/null; do_start boot ;;      # what cron runs
-  update)    update start-hoster ;;
+  update)    update hoster ;;
   autostart) autostart "${2:-status}" start-hoster ;;
   logs)      [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" ;;
   *)         die "usage: $0 [start|restart|stop|status|logs|update|token|configure|autostart on|off]" ;;

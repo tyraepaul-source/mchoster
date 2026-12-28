@@ -50,7 +50,18 @@ function addToast(t) {
   t.append(el("button", { type: "button", "aria-label": "Dismiss", onclick: () => t.remove() }, icon("x")));
   if (!t.classList.contains("error")) setTimeout(() => t.remove(), 6000);
 }
-$$(".toast").forEach(addToast);
+$$(".toast:not(.offer)").forEach(addToast);
+// A new version stays on screen until it is dismissed, once per version and browser.
+$$(".toast.offer").forEach((t) => {
+  let seen;
+  try { seen = localStorage.getItem("update-seen"); } catch {}
+  if (seen === t.dataset.version) return;
+  t.append(el("button", { type: "button", "aria-label": "Not now", onclick: () => {
+    try { localStorage.setItem("update-seen", t.dataset.version); } catch {}
+    t.remove();
+  } }, icon("x")));
+  t.hidden = false;
+});
 
 /** Run fn every ms while the tab is visible, never overlapping itself. */
 function every(ms, fn) {
@@ -669,3 +680,32 @@ $$("[data-limits]").forEach((box) => {
     }
   });
 });
+
+/* ---- updating mchoster ---- */
+const updating = $("#update-run[data-state=working]");
+if (updating) {
+  const text = $("[data-text]", updating);
+  let away = 0;
+  setInterval(async () => {
+    let run;
+    try {
+      const resp = await fetch("/api/update");
+      if (!resp.ok) throw new Error();
+      ({ run } = await resp.json());
+      away = 0;
+    } catch {                     // expected: the site itself restarts at the end
+      text.textContent = ++away < 90 ? "The site is restarting. This page continues by itself."
+        : "The site hasn't come back yet. On its machine, run ./start-site status.";
+      return;
+    }
+    if (run.state !== "working") return location.reload();
+    text.textContent = run.text;
+    for (const [id, step] of Object.entries(run.steps)) {
+      const row = $(`[data-machine="${id}"]`);
+      if (row) {
+        $("[data-step]", row).textContent = step.text;
+        $(".status", row).dataset.tone = { done: "ok", working: "busy", failed: "bad" }[step.state] || "off";
+      }
+    }
+  }, 2000);
+}

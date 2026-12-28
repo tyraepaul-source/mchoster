@@ -122,19 +122,16 @@ except OSError:
     print("127.0.0.1")'
 }
 
-update() {  # SCRIPT
-  if [[ -d "$ROOT/.git" ]]; then
-    need git git
-    git -C "$ROOT" pull --ff-only || die "git could not update this folder"
-  else
-    need curl curl
-    local tmp; tmp="$(mktemp)"
-    say "downloading the newest version ..."
-    curl -fsSL -o "$tmp" "${MCHOSTER_URL:-https://github.com/tyraepaul-source/mchoster/releases/latest/download/mchoster.tar.gz}" \
-      && tar -xzf "$tmp" -C "$ROOT" --strip-components=1 || { rm -f "$tmp"; die "the update could not be downloaded"; }
-    rm -f "$tmp"
-  fi
-  exec "$ROOT/$1" restart
+update() {  # site|hoster
+  need_python
+  [[ ! -d "$ROOT/.git" ]] || need git git
+  "$PY" -B "$ROOT/updater.py" apply "$1"
+}
+
+undo_interrupted_update() {  # then goes on with the old version's script
+  [[ -f "$ROOT/.update/installing.json" ]] || return 0
+  "$PY" -B "$ROOT/updater.py" recover || return 0
+  exec "$ROOT/start-$NAME" "$1"
 }
 
 end_screen() {
