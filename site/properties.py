@@ -112,20 +112,25 @@ BEDROCK = {
 MANAGED = {"server-port", "server-ip", "server-portv6", "server-udp-ports", "server-public-ip", "enable-lan-visibility"}
 
 
+def label(key: str, preset: str) -> str:
+    known = (BEDROCK if preset == "bedrock" else JAVA).get(key)
+    words = key.replace("-", " ").replace(".", " ")
+    return known[0] if known else words[:1].upper() + words[1:]
+
+
 def fields(known: dict, preset: str) -> tuple[list[dict], list[dict]]:
     """(the main settings, everything else in the file)"""
     catalogue, main = (BEDROCK, BEDROCK_MAIN) if preset == "bedrock" else (JAVA, JAVA_MAIN)
 
     def field(key):
         value = known.get(key, "")
-        words = key.replace("-", " ").replace(".", " ")
-        label, kind, detail, text = catalogue.get(key) or (words[:1].upper() + words[1:], "text", "", "")
+        _, kind, detail, text = catalogue.get(key) or ("", "text", "", "")
         if key not in catalogue and value in ("true", "false"):
             kind = "bool"
         if (kind == "bool" and value not in ("true", "false", "")) \
                 or (kind == "number" and value and not re.fullmatch(r"-?\d{1,18}", value)):
             kind = "text"                     # e.g. "unlimited", or something a person typed
-        return {"key": key, "label": label, "kind": kind, "detail": detail, "help": text, "value": value,
+        return {"key": key, "label": label(key, preset), "kind": kind, "detail": detail, "help": text, "value": value,
                 "managed": key in MANAGED}
     first = [k for k in main if k in known or k in ("motd", "max-players", "gamemode", "difficulty")
              or preset != "bedrock"]

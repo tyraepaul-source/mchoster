@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import db
 import hosters as hoster_api
+import properties
 from hosters import HosterError
 
 INTERVAL = 4
@@ -104,6 +105,15 @@ def hoster_state(hoster_id) -> dict:
     return snap
 
 
+def waiting(srv, live) -> dict | None:
+    """Settings that were changed since the server started."""
+    if not (new := live.get("waiting")):
+        return None
+    names = sorted(properties.label(k, srv["preset"]) for k in new)
+    return {"max_players": new.get("max-players"),
+            "text": ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")}
+
+
 def describe(srv) -> dict:
     """Confirmed state of a server row, ready for templates and the JSON API."""
     snap = hoster_state(srv["hoster_id"])
@@ -129,6 +139,7 @@ def describe(srv) -> dict:
         "id": srv["id"], "status": status, "label": label, "tone": tone, "busy": busy,
         "error": error, "phase": phase, "started_at": started,
         "players": players, "job": live.get("job") if live else None,
+        "waiting": waiting(srv, live) if live and status == "running" else None,
         "crash": live.get("crash") if live and status in ("starting", "running") else None,
         # Percent of what the server was given, not of one thread.
         "cpu": round(numbers["cpu_pct"] / srv["vcpus"]) if "cpu_pct" in numbers else None,

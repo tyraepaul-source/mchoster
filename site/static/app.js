@@ -173,6 +173,12 @@ function show(live) {
         const ago = live.crash && Date.now() / 1000 - live.crash.at;
         n.hidden = !live.crash || ago > 86400;
         $("span", n).textContent = live.crash ? `This server crashed ${duration(ago)} ago and was started again. ${live.crash.why}` : "";
+      } else if (f === "waiting") {
+        n.hidden = !live.waiting || !live.can.restart;
+        $("span", n).textContent = live.waiting ? `Restart the server to apply: ${live.waiting.text}.` : "";
+      } else if (f === "players_next") {
+        const max = live.waiting?.max_players;
+        n.textContent = max && live.players && String(live.players.max) !== max ? `${max} after a restart` : "";
       } else if (f === "backup_error") {
         n.hidden = !live.backup_error;
         $("span", n).textContent = live.backup_error || "";

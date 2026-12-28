@@ -23,6 +23,7 @@
   {% set pay = payment_note(srv) %}{% if pay %}<div class="note {{ 'bad' if live.paused }}">{{ icon('receipt') }}<span>{{ pay }}{% if srv.user_id == user.id %} <a class="link" href="{{ url_for('orders') }}">My orders</a>{% elif 'manage_billing' in perms %} <a class="link" href="{{ url_for('admin_orders') }}">Orders</a>{% endif %}</span></div>{% endif %}
   <div class="note" data-f="job" {{ 'hidden' if not live.job }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.job.text if live.job }}</span></div>
   <div class="note" data-f="crash" {{ 'hidden' if not live.crash }}>{{ icon('circle-alert') }}<span>{{ live.crash.why if live.crash }}</span></div>
+  <div class="note" data-f="waiting" hidden>{{ icon('rotate-cw') }}<span></span><button type="button" class="btn sm push" data-action="restart" data-id="{{ srv.id }}">Restart now</button></div>
   <div class="note" data-f="phase" {{ 'hidden' if not live.phase }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.phase or '' }}</span></div>
   <div class="note bad" role="alert" data-f="error" {{ 'hidden' if not live.error }}>{{ icon('circle-alert') }}<span>{{ live.error or '' }}</span></div>
   {% if live.link %}{% set link = live.link %}
@@ -39,7 +40,7 @@
     <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">{{ 'Unlink' if link.is_copy else 'Unlink and move' }}</button></div>
   </form></dialog>{% endif %}{% endif %}
   <dl class="facts">
-    <div><dt>Players</dt><dd data-f="players">–</dd></div>
+    <div><dt>Players</dt><dd><span data-f="players">–</span> <small data-f="players_next"></small></dd></div>
     <div><dt>CPU</dt><dd><span data-f="cpu">–</span> <small>of {{ srv.vcpus|threads }}</small></dd></div>
     <div><dt>Memory</dt><dd><span data-f="mem_bytes">–</span> <small>of {{ srv.ram_gb }} GB</small></dd></div>
     <div><dt>Disk</dt><dd><span data-f="disk_bytes">–</span> <small>of {{ srv.disk_gb }} GB</small></dd></div>

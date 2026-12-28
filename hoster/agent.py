@@ -28,6 +28,7 @@ the status stays what it is.
 A *standby* is a live copy of a server that runs elsewhere. It keeps its share of
 the machine free but refuses to start until the site says it is no longer one.
 """
+import contextlib
 import json
 import os
 import re
@@ -138,6 +139,7 @@ def public(rec) -> dict:
     out["job"] = job.public() if job else None
     out["backup"] = {k: last.get(k) for k in ("at", "ok", "error", "result")} if last else None
     out["crash"] = rec.get("crash")
+    out["waiting"] = {k: new for k, (_, new) in (rec.get("waiting") or {}).items()}
     return out
 
 
@@ -338,7 +340,7 @@ def do_start(rec):
     # The owner may have edited these; the port mapping depends on them.
     must = {"server-port": port, "server-ip": ""}
     # Set before launching: the monitor skips servers whose op lock is held.
-    update(rec, status="starting", error=None, phase=None, started_at=now_iso())
+    update(rec, status="starting", error=None, phase=None, started_at=now_iso(), waiting={})
     if is_bedrock(rec["spec"]):
         try:
             presets.update_bedrock(rec["spec"], Path(rec["datadir"]), lambda text: rec.update(phase=text))
@@ -603,6 +605,28 @@ def freeze_bedrock(rec) -> dict | None:
             return {f"worlds/{path}": int(size) for path, _, size in
                     (part.strip().rpartition(":") for part in found[-1].split(", ")) if size.isdigit()}
     return None
+
+
+@contextlib.contextmanager
+def noting_settings(rec, path="server.properties"):
+    """Minecraft reads its settings when it starts. Remember what is changed while it
+    runs, {key: [what it runs with, what it says now]}, until the next start."""
+    def read():
+        return presets.parse_properties(safefs.read_text(rec["datadir"], "server.properties"),
+                                        plain=is_bedrock(rec["spec"]))
+    if safefs.split(path) != ["server.properties"] or rec["status"] not in ("starting", "running"):
+        yield
+        return
+    before = read()
+    yield
+    after, waiting = read(), dict(rec.get("waiting") or {})
+    for key in before.keys() | after.keys():
+        if before.get(key) != after.get(key):
+            runs = waiting[key][0] if key in waiting else before.get(key)
+            waiting[key] = [runs, after.get(key)]
+            if runs == after.get(key):               # changed back
+                del waiting[key]
+    update(rec, waiting=waiting)
 
 
 def touch(rec):
@@ -1285,7 +1309,8 @@ class Handler(BaseHTTPRequestHandler):
                 changes = self.body()
                 if any(not re.fullmatch(r"[a-z0-9.\-]{1,64}", k) for k in changes):
                     raise ApiError("invalid property name")
-                presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
+                with noting_settings(rec):
+                    presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
         elif rest == ["export"] and method == "GET":
             if not rec.get("installed"):
@@ -1399,7 +1424,8 @@ class Handler(BaseHTTPRequestHandler):
             used = safefs.usage_bytes(base)
             if used + n > rec["spec"]["disk_gb"] * 1024 ** 3:
                 raise ApiError("not enough disk left on this server", 413)
-            safefs.write(base, path, self.rfile, n)
+            with noting_settings(rec, path):
+                safefs.write(base, path, self.rfile, n)
             return self.reply(200, {"ok": True})
         if method == "DELETE":
             safefs.delete(base, path)

@@ -383,6 +383,30 @@ class Life(Capacity):
             finally:
                 agent.time.time = now
 
+    def test_settings_changed_while_running(self):
+        self.add("running")
+        rec = next(iter(agent.SERVERS.values()))
+        rec["datadir"] = str(Path(self.tmp.name, "x"))
+        rec["spec"]["preset"] = "paper"
+        file = Path(rec["datadir"], "server.properties")
+        file.parent.mkdir()
+        file.write_text("max-players=20\nmotd=a\n")
+
+        def change(path="server.properties", **new):
+            with agent.noting_settings(rec, path):
+                presets.set_properties(file.parent, {k.replace("_", "-"): v for k, v in new.items()})
+            return agent.public(rec)["waiting"]
+        self.assertEqual(change(max_players=100), {"max-players": "100"})
+        self.assertEqual(change("./server.properties", max_players=200, motd="b"), {"max-players": "200", "motd": "b"})
+        self.assertEqual(change(max_players=20), {"motd": "b"}, "back to what it runs with")
+        self.assertEqual(change("world/server.properties", pvp="false"), {"motd": "b"})
+        self.addCleanup(setattr, agent.BACKEND, "launch", agent.BACKEND.launch)
+        agent.BACKEND.launch = lambda rec: None
+        agent.do_start(rec)
+        self.assertEqual(agent.public(rec)["waiting"], {})
+        rec["status"] = "stopped"
+        self.assertEqual(change(max_players=50), {})
+
     def test_crashes(self):
         self.add("running")
         rec = next(iter(agent.SERVERS.values()))
