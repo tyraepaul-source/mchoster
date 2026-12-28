@@ -441,6 +441,7 @@ def build() -> dict:
     if s.get("acme_ca"):
         web["acme_ca"] = s["acme_ca"]
     return {"mode": s["mode"], "java_port": s["java_port"], "tcpshield": s["tcpshield"],
+            "java_names": "[^.]+".join(map(re.escape, re.split(r"\{\w+\}", s["join_pattern"]))) or None,
             "java_direct": s["java_direct"], "web": web, "certs": certs,
             "routes": routes, "java": java}
 

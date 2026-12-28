@@ -68,6 +68,25 @@ class Relay(unittest.IsolatedAsyncioTestCase):
         front.close()
 
 
+class Lost(unittest.IsolatedAsyncioTestCase):
+    async def test_a_deleted_servers_address_is_not_everything_else(self):
+        java = mc.Java()
+        java.names = r"[^.]+\-[^.]+\.play\.x\.com"
+        java.routes = {name: {"target": "127.0.0.1:1", "name": label} for name, label in
+                       (("*", "Rest"), ("a-on.play.x.com", "On"), ("*.old.play.x.com", "Old"))}
+        front = await asyncio.start_server(java._client, "127.0.0.1", 0)
+        for host, want in (("a-on.play.x.com", b"On isn't"), ("a-gone.play.x.com", b"no server at"),
+                           ("play.x.com", b"Rest isn't"), ("10.0.0.1", b"Rest isn't"),
+                           ("x.a-gone.play.x.com", b"Rest isn't"), ("b-c.old.play.x.com", b"Old isn't")):
+            for state in (1, 2):
+                r, w = await asyncio.open_connection(*front.sockets[0].getsockname())
+                w.write(hello(host, state) + b"\1\0")
+                self.assertIn(want, await asyncio.wait_for(r.read(999), 5), host)
+                w.close()
+        front.close()
+        self.assertEqual(len(java._lost), 4)
+
+
 class Shield(unittest.IsolatedAsyncioTestCase):
     async def ask(self, sent, peer="198.178.119.9", proxy=False, direct=False):
         """What a backend receives when `peer` sends this."""

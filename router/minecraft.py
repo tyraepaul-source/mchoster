@@ -7,6 +7,7 @@ never send it, so every Bedrock route needs a UDP port of its own.
 import asyncio
 import ipaddress
 import json
+import re
 import time
 from collections import Counter
 
@@ -19,6 +20,7 @@ BEDROCK_IDLE = 60
 # https://tcpshield.com/v4/ - only these may tell us who a player really is
 TCPSHIELD = [ipaddress.ip_network(n) for n in ("198.178.119.0/24", "104.234.6.0/25")]
 PREVIEW = "Minecraft server on mchoster\nJoin to play"
+NOBODYS = "There is no server at this address.\nCopy it again from the server's page."
 PROXY_V2 = b"\r\n\r\n\x00\r\nQUIT\n"
 
 
@@ -182,6 +184,8 @@ class Java:
         self.routes: dict[str, dict] = {}
         self.shield = False          # players come through TCPShield
         self.direct = False          # ... but may also join without it
+        self.names = None            # what servers' addresses look like
+        self._lost: set = set()      # names that led nowhere, already in the log
         self.port = None
         self.error = None
         self.open = Counter()        # by route name, for the status page
@@ -251,6 +255,14 @@ class Java:
         if shielded and state == 1 and ipaddress.ip_address(player[0]).is_loopback \
                 and shared(self.routes, host):
             return await self._answer(reader, writer, protocol, state, PREVIEW, "mchoster")
+        if route is self.routes.get("*") and host != "*":
+            nobodys = bool(self.names and re.fullmatch(self.names, host))
+            if state != 1:
+                self._note(host, "was told so" if nobodys else f"went to {route['target']}")
+            # A deleted or renamed server's address. "Everything else" is another
+            # server, which would only complain about the player's version or mods.
+            if nobodys:
+                return await self._answer(reader, writer, protocol, state, NOBODYS)
         try:
             async with asyncio.timeout(5):
                 up_reader, up_writer = await asyncio.open_connection(*split_target(route["target"]))
@@ -277,6 +289,13 @@ class Java:
         finally:
             self.open[name] -= 1
             up_writer.close()
+
+    def _note(self, host, what):
+        """For whoever wonders why somebody ended up on the wrong server."""
+        if host not in self._lost and len(self._lost) < 500:
+            self._lost.add(host)
+            print(f"[router] {time.strftime('%F %T')} a player used {host[:100]!r}, which is no server's "
+                  f"address, and {what}", flush=True)
 
     async def _answer(self, reader, writer, protocol, state, text, version="offline"):
         """Show a message in the server list, or on the disconnect screen."""

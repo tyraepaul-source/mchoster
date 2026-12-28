@@ -64,6 +64,7 @@ class Router:
         s = self.state
         minecraft, websites = s["mode"] in ("minecraft", "all"), s["mode"] == "all"
         self.java.routes = s["java"] if minecraft else {}
+        self.java.names = s.get("java_names")
         self.java.shield, self.java.direct = s.get("tcpshield", False), s.get("java_direct", False)
         await self.java.listen(s["java_port"] if minecraft else None)
 
