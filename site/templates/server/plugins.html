@@ -1,9 +1,9 @@
 {% extends "server/_layout.html" %}
 {% from "_ui.html" import icon with context %}
 {% block tab %}
-<section class="card" id="plugins" data-version="{{ srv.version }}">
+<section class="card" id="plugins" data-version="{{ srv.version }}" data-preset="{{ srv.preset }}">
   <header><h2>Add plugins</h2><button type="button" class="btn push" id="plugin-upload">{{ icon('upload') }}Upload .jar</button><input type="file" id="plugin-file" accept=".jar" multiple hidden>
-    <p style="margin-top:0">From <a class="link" href="https://modrinth.com/plugins" rel="noreferrer" target="_blank">Modrinth</a>. Plugins they need are installed too.</p></header>
+    <p style="margin-top:0">From <a class="link" href="https://modrinth.com/plugins" rel="noreferrer" target="_blank">Modrinth</a>. Plugins they need are installed too.{% if srv.preset == 'folia' %} Only ones made for Folia are shown, because it refuses the others.{% endif %}</p></header>
   <div class="body">
     <div class="with-icon">{{ icon('search') }}<input id="plugin-search" type="search" placeholder="Search plugins" aria-label="Search plugins" autocomplete="off"></div>
     <label class="check"><input type="checkbox" id="plugin-all"><span>Also show plugins not marked for {{ srv.version }}<small>Many work anyway, but some don't</small></span></label>

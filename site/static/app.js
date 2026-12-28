@@ -702,6 +702,69 @@ if (modsCard) {
   });
 }
 
+/* ---- between Paper and Folia ---- */
+const software = $("#software");
+if (software) {
+  const url = `/api/servers/${SID}/software`, open = $("button", software), why = $("[data-why]", software);
+  const dialog = $("#move-software"), form = $("form", dialog), go = $(".btn.primary", form);
+  const NAMES = { paper: "Paper", folia: "Folia" };
+  let can = null;
+  const some = (names) => names.slice(0, 12).join(", ") + (names.length > 12 ? ` and ${names.length - 12} more` : "");
+  const note = (bad, title, text) => el("div", { class: "note" + (bad ? " bad" : "") }, icon("circle-alert"), el("span", {}, el("b", { style: "font-weight:500" }, title), ` ${text}`));
+  async function look() {
+    try { can = await api(url); } catch (e) { can = { problem: e.message }; }
+    open.disabled = !!can.problem;
+    const failed = can.last?.error ? `The last try didn't work: ${can.last.error}` : "";
+    why.textContent = [can.problem, failed].filter(Boolean).join(" ");
+    why.hidden = !why.textContent;
+  }
+  const sync = () => {
+    const v = form.version.value;
+    $("[data-version] small", form).textContent = v === can.version ? "" : `It runs ${can.version} now. Players will need Minecraft ${v}, and the world can't go back to an older version.`;
+    go.disabled = !$("[data-sure]", form).hidden && !form.sure.checked;
+  };
+  open.addEventListener("click", async () => {
+    await look();                          // plugins may have changed since
+    if (can.problem) return;
+    const warn = [], n = can.plugins.length;
+    if (n) warn.push(note(true, n === 1 ? "1 plugin will stop working:" : `${n} plugins will stop working:`, `${some(can.plugins)}. ${n === 1 ? "It isn't" : "They aren't"} made for Folia, so ${n === 1 ? "it is" : "they are"} turned off. Anything that depends on ${n === 1 ? "it" : "them"} may break. Settings are kept, and moving back to Paper turns ${n === 1 ? "it" : "them"} on again.`));
+    if (can.packs.length) warn.push(note(true, "Data packs may break:", `${some(can.packs)}. Folia doesn't run data pack functions.`));
+    if (can.to === "folia" && can.threads < 16) warn.push(note(false, `This server has ${can.threads} thread${can.threads === 1 ? "" : "s"}.`, "Folia is meant for 16 or more. With fewer, Paper is probably faster."));
+    if (can.to === "folia") warn.push(note(false, "Not on Folia:", "scoreboards, teams, and commands such as /clone, /data, /function and /schedule. Backups hold what the game last saved by itself, up to about 5 minutes earlier."));
+    if (can.to === "paper" && can.back) warn.push(note(false, "Plugins:", `The ${can.back === 1 ? "one" : can.back} turned off for Folia will be turned on again.`));
+    $("[data-warnings]", form).replaceChildren(...warn);
+    form.version.replaceChildren(...can.versions.map((v) => el("option", { value: v }, v)));
+    $("[data-version]", form).hidden = can.versions.length === 1 && can.versions[0] === can.version;
+    $("[data-backup]", form).hidden = !can.backup;
+    $("[data-sure]", form).hidden = !n && !can.packs.length;
+    form.sure.checked = false;
+    sync();
+    dialog.showModal();
+  });
+  form.addEventListener("change", sync);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    go.disabled = true;
+    try {
+      await api(url, { method: "POST", body: new FormData(form) });
+      dialog.close();
+      open.disabled = true;
+      why.hidden = false;
+      why.textContent = `Moving to ${NAMES[can.to]}…`;
+      toast(`Moving to ${NAMES[can.to]}. This takes a few minutes, and you can leave this page.`);
+      const from = can.from;
+      const wait = setInterval(async () => {
+        const live = await api(`/api/servers/${SID}`).catch(() => null);
+        if (!live || live.job) return;
+        clearInterval(wait);
+        const now = await api(url).catch(() => null);
+        if (now && now.from !== from) location.reload(); else look();
+      }, 3000);
+    } catch (e) { toast(e.message, true); go.disabled = false; }
+  });
+  look();
+}
+
 /* ---- plugins ---- */
 const pluginsCard = $("#plugins");
 if (pluginsCard) {
@@ -754,7 +817,7 @@ if (pluginsCard) {
   function draw() {
     $("#plugins-title").textContent = have.length ? `${have.length} installed` : "Installed";
     list.replaceChildren(...have.map((p) => el("tr", { class: p.enabled ? null : "off-mod" },
-      el("td", { class: "full" }, el("b", {}, p.name), el("small", {}, `${p.enabled ? "" : "Off: "}${p.broken ? "Not a plugin, or damaged. " : ""}${p.file}`)),
+      el("td", { class: "full" }, el("b", {}, p.name), el("small", {}, `${p.enabled ? "" : "Off: "}${p.broken ? "Not a plugin, or damaged. " : pluginsCard.dataset.preset === "folia" && !p.folia ? "Not made for Folia, which won't load it. " : ""}${p.file}`)),
       el("td", { class: "soft" }, p.version), el("td", { class: "num soft nowrap" }, bytes(p.size)),
       el("td", { class: "end" }, el("div", { class: "row tight" },
         p.update ? el("button", { type: "button", class: "btn sm primary", disabled: busy !== null, title: `Update to ${p.update}`, onclick: () => install(p.project, p.name) }, busy === p.project ? "Updating…" : "Update") : null,
@@ -817,7 +880,7 @@ if (pick) {
   async function sync() {
     const kind = val("kind");
     $$("fieldset[data-for]", pick).forEach((f) => { f.hidden = f.disabled = !f.dataset.for.split(" ").includes(kind); });
-    if (["vanilla", "paper", "modded"].includes(kind) && filled !== flavour()) {
+    if (["vanilla", "paper", "folia", "modded"].includes(kind) && filled !== flavour()) {
       filled = flavour();
       await fill(version, { kind: filled });
       loaders();

@@ -20,7 +20,7 @@ import modpacks
 from hosters import HosterError
 
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
-PRESETS = {"vanilla": "Vanilla", "paper": "Paper", **LOADERS, "modpack": "Modpack", "bedrock": "Bedrock"}
+PRESETS = {"vanilla": "Vanilla", "paper": "Paper", "folia": "Folia", **LOADERS, "modpack": "Modpack", "bedrock": "Bedrock"}
 FULL = "Every server that can run this plan is full right now. Please try again later."
 
 
@@ -63,7 +63,7 @@ def read_type(form) -> dict:
     elif kind == "bedrock":              # always the newest, because players' games are too
         out["version"] = out["loader_version"] = ""
         return out
-    elif kind in ("vanilla", "paper"):
+    elif kind in ("vanilla", "paper", "folia"):
         out["loader_version"] = ""
     else:
         raise ProvisionError("Choose what the server should run.")

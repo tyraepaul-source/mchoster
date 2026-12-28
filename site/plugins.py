@@ -1,4 +1,4 @@
-"""Plugins for Paper servers, from Modrinth.
+"""Plugins for Paper and Folia servers, from Modrinth.
 
 As with modpacks, a visitor only sends a project's id. What is downloaded is looked
 up here, with its checksum.
@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode
 import modpacks
 from modpacks import MODRINTH, PackError
 
-LOADERS = ["paper", "spigot", "bukkit"]       # what runs on Paper
+LOADERS = {"paper": ["paper", "spigot", "bukkit"], "folia": ["folia"]}      # what runs on each
 MOST = 15                                     # plugins one click may bring along
 
 
@@ -23,8 +23,8 @@ def _get(url, body=None):
                         "Try again in a moment, or upload the .jar", exc.status) from exc
 
 
-def search(text: str, mc: str, any_version: bool) -> list[dict]:
-    facets = [["project_type:plugin"], [f"categories:{x}" for x in LOADERS]]
+def search(text: str, mc: str, any_version: bool, preset="paper") -> list[dict]:
+    facets = [["project_type:plugin"], [f"categories:{x}" for x in LOADERS[preset]]]
     if not any_version:
         facets.append([f"versions:{mc}"])
     rows = _get(f"{MODRINTH}/search?" + urlencode({
@@ -52,7 +52,7 @@ def pick(versions: list[dict], mc: str) -> dict | None:
     return next((v for v in fitting if v["version_type"] == "release"), fitting[0] if fitting else None)
 
 
-def resolve(project: str, mc: str, have: set) -> list[dict]:
+def resolve(project: str, mc: str, have: set, preset="paper") -> list[dict]:
     """The plugin and everything it can't do without, in the order to install them."""
     out, queue, seen = [], [project], set(have)
     try:
@@ -63,9 +63,9 @@ def resolve(project: str, mc: str, have: set) -> list[dict]:
             seen.add(info["id"])
             if len(out) >= MOST:
                 raise PackError("that plugin needs too many others")
-            v = pick(_get(f"{MODRINTH}/project/{info['id']}/version?" + urlencode({"loaders": json.dumps(LOADERS)})), mc)
+            v = pick(_get(f"{MODRINTH}/project/{info['id']}/version?" + urlencode({"loaders": json.dumps(LOADERS[preset])})), mc)
             if not v:
-                raise PackError(f"{info['title']} has no version for Paper {mc}")
+                raise PackError(f"{info['title']} has no version for {preset.capitalize()} {mc}")
             f = next((f for f in v["files"] if f["primary"]), v["files"][0])
             if not re.fullmatch(r"[^/\\\0]{1,200}\.jar", f["filename"]):
                 raise PackError(f"{info['title']} isn't offered as a .jar")
@@ -83,7 +83,7 @@ def resolve(project: str, mc: str, have: set) -> list[dict]:
     return out[::-1]
 
 
-def annotate(rows: list[dict], mc: str) -> list[dict]:
+def annotate(rows: list[dict], mc: str, preset="paper") -> list[dict]:
     """Which Modrinth project each installed file is, and whether there is a newer one."""
     hashes = sorted({r["sha1"] for r in rows})
     known, newer = {}, {}
@@ -91,7 +91,7 @@ def annotate(rows: list[dict], mc: str) -> list[dict]:
         try:
             known = _get(f"{MODRINTH}/version_files", {"hashes": hashes, "algorithm": "sha1"})
             newer = _get(f"{MODRINTH}/version_files/update", {
-                "hashes": hashes, "algorithm": "sha1", "loaders": LOADERS, "game_versions": [mc]})
+                "hashes": hashes, "algorithm": "sha1", "loaders": LOADERS[preset], "game_versions": [mc]})
         except PackError:
             pass                                      # the list works without
     for r in rows:

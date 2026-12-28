@@ -1,4 +1,4 @@
-"""What is particular to Paper servers: plugins, and the limit on quick joins.
+"""What is particular to Paper servers, and to Folia, which is made from it: plugins, and the limit on quick joins.
 
 Plugins that are switched off wait in plugins-disabled/, which Paper doesn't read.
 """
@@ -70,13 +70,14 @@ def _field(text, name) -> str:
 def _describe(fh) -> dict:
     sha1 = hashlib.file_digest(fh, "sha1").hexdigest()
     fh.seek(0)
-    out = {"sha1": sha1, "name": "", "version": "", "broken": True}
+    out = {"sha1": sha1, "name": "", "version": "", "broken": True, "folia": False}
     try:
         with zipfile.ZipFile(fh) as zf:
             for name in ("paper-plugin.yml", "plugin.yml"):
                 if name in zf.namelist() and zf.getinfo(name).file_size < 1 << 20:
                     text = zf.read(name).decode("utf-8", "replace")
-                    out.update(name=_field(text, "name")[:100], version=_field(text, "version")[:60], broken=False)
+                    out.update(name=_field(text, "name")[:100], version=_field(text, "version")[:60], broken=False,
+                               folia=_field(text, "folia-supported").lower() == "true")
                     break
     except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, NotImplementedError):
         pass

@@ -7,7 +7,7 @@ records how to start it:
 * ``spec["launch"]``  - arguments after the JVM flags (``-jar server.jar`` or
                         ``@libraries/.../unix_args.txt``)
 
-Presets: vanilla, paper, forge, neoforge, fabric, modpack (a Modrinth ``.mrpack``, a
+Presets: vanilla, paper, folia, forge, neoforge, fabric, modpack (a Modrinth ``.mrpack``, a
 CurseForge pack, or an uploaded zip of either), and bedrock (Mojang's own server for
 phones, consoles and Windows, which is not Java: ``spec["java"]`` is 0).
 
@@ -39,9 +39,11 @@ import safefs
 UA = {"User-Agent": "mchoster/0.2 (self-hosted Minecraft hosting)"}
 TIMEOUT = 60
 
-PRESETS = ("vanilla", "paper", "forge", "neoforge", "fabric", "modpack", "bedrock")
-WITHOUT_MODS = ("vanilla", "paper", "bedrock")
+PRESETS = ("vanilla", "paper", "folia", "forge", "neoforge", "fabric", "modpack", "bedrock")
+WITHOUT_MODS = ("vanilla", "paper", "folia", "bedrock")
 LOADERS = ("forge", "neoforge", "fabric")
+PAPERMC = {"paper": "Paper", "folia": "Folia"}
+PAPERMC_API = "https://fill.papermc.io/v3/projects"
 JAVA_VERSIONS = (8, 11, 17, 21, 25)
 
 # Hosts the .mrpack format allows, plus CurseForge's CDN.
@@ -239,9 +241,8 @@ def list_versions(kind: str, mc: str | None = None) -> list[str]:
                 "fabric": _fabric_loaders}.get(kind, lambda _: [])(mc)[:40]
     if kind == "bedrock":
         return [_bedrock_latest()[0]]
-    if kind == "paper":
-        groups = _cached("paper", lambda: _json(
-            "https://fill.papermc.io/v3/projects/paper"))["versions"]
+    if kind in PAPERMC:
+        groups = _cached(kind, lambda: _json(f"{PAPERMC_API}/{kind}"))["versions"]
         found = {v for g in groups.values() for v in g if _is_release(v)}
     elif kind == "forge":
         found = {k.rsplit("-", 1)[0] for k in _forge_promos()}
@@ -266,16 +267,25 @@ def _vanilla(spec, mc, datadir, log, run_java):
     spec.update(java=_java_for(mc), launch=["-jar", "server.jar"], flags=FLAGS)
 
 
-def _paper(spec, mc, datadir, log, run_java):
-    base = f"https://fill.papermc.io/v3/projects/paper/versions/{urllib.parse.quote(mc)}"
-    builds = _json(base + "/builds")
+def papermc(project, mc, path: Path, log):
+    """Download the newest build of Paper or Folia for a version."""
+    name = PAPERMC[project]
+    builds = _json(f"{PAPERMC_API}/{project}/versions/{urllib.parse.quote(mc)}/builds")
     if not builds:
-        raise InstallError(f"no Paper builds for {mc}")
+        raise InstallError(f"no {name} builds for {mc}")
     build = next((b for b in builds if b.get("channel") == "STABLE"), builds[0])
     app = build["downloads"]["server:default"]
-    log(f"Downloading Paper {mc} build {build['id']}")
-    _download(app["url"], datadir / "server.jar", app.get("checksums"))
-    spec.update(java=_java_for(mc), launch=["-jar", "server.jar"], flags=AIKAR_FLAGS)
+    log(f"Downloading {name} {mc} build {build['id']}")
+    _download(app["url"], path, app.get("checksums"))
+
+
+def papermc_spec(mc) -> dict:
+    return {"java": _java_for(mc), "launch": ["-jar", "server.jar"], "flags": AIKAR_FLAGS}
+
+
+def _paper(spec, mc, datadir, log, run_java):
+    papermc(spec["preset"], mc, datadir / "server.jar", log)
+    spec.update(papermc_spec(mc))
 
 
 def _fabric(spec, mc, datadir, log, run_java):
@@ -388,7 +398,7 @@ def update_bedrock(spec, datadir, log) -> bool:
     return True
 
 
-_INSTALL = {"vanilla": _vanilla, "paper": _paper, "forge": _forge,
+_INSTALL = {"vanilla": _vanilla, "paper": _paper, "folia": _paper, "forge": _forge,
             "neoforge": _neoforge, "fabric": _fabric, "bedrock": _bedrock}
 
 

@@ -21,7 +21,8 @@ INTERVAL = 4
 STALE = 30          # seconds without an answer before a snapshot is ignored
 NEW_GRACE = 30      # a server this young may not be on the hoster's list yet
 
-WITHOUT_MODS = ("vanilla", "paper", "bedrock")
+WITHOUT_MODS = ("vanilla", "paper", "folia", "bedrock")
+PLUGINS = ("paper", "folia")
 
 # status: (label, tone, is it changing right now)
 STATUS = {
@@ -68,6 +69,9 @@ def poll(hoster) -> dict:
                 continue
             pages.sync(hoster, row, live)
             spec = live["spec"]
+            if spec.get("preset") != row["preset"] and {spec.get("preset"), row["preset"]} == set(PLUGINS):
+                db.run("UPDATE servers SET preset=? WHERE id=? AND hoster_server_id=?", spec["preset"], row["id"],
+                       row["hoster_server_id"])         # it was moved, see software.py there
             new = (live["status"], live["error"], live["host_port"], spec.get("version") or "",
                    spec.get("loader") or "", spec.get("loader_version") or "")
             if new != tuple(row[k] for k in ("status", "error", "host_port", "version",

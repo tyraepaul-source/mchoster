@@ -227,16 +227,19 @@ def _read(base, path, length=None):
     raise FsError(f"{path} kept changing")
 
 
+def require_place(rec, keep):
+    if 0 <= keep <= sum(b["kind"] == "manual" for b in on_server(rec)):
+        raise FsError(f"{'both places hold' if keep == 2 else f'all {keep} places hold' if keep > 1 else 'the only place holds'}"
+                      " a backup made by hand, and those are never replaced. Delete one first", 409)
+
+
 def make(rec, found, kind, server, out, keep, ratio, lengths, progress, cancelled) -> dict:
     """Write one backup to the server's folder, outside of it, or both."""
     raw = sum(size for size, _ in found["files"].values())
     need = int(raw * min(1, ratio * 1.1)) + (1 << 20)
     name = new_name(kind)
     if server:
-        have = on_server(rec)
-        if 0 <= keep <= sum(b["kind"] == "manual" for b in have):
-            raise FsError(f"{'both places hold' if keep == 2 else f'all {keep} places hold' if keep > 1 else 'the only place holds'}"
-                          " a backup made by hand, and those are never replaced. Delete one first", 409)
+        require_place(rec, keep)
         while server_room(rec) < need and drop_oldest_automatic(rec, at_least=2):
             pass
         room = server_room(rec)

@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS listings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     description TEXT DEFAULT '',
-    preset TEXT NOT NULL,                        -- vanilla|paper|forge|neoforge|fabric|modpack|bedrock
+    preset TEXT NOT NULL,                        -- vanilla|paper|folia|forge|neoforge|fabric|modpack|bedrock
     version TEXT NOT NULL DEFAULT '1.21.1',
     loader TEXT DEFAULT '',                     -- for modpack
     loader_version TEXT DEFAULT '',

@@ -160,7 +160,7 @@ def _globals():
                 limited=bool(user) and limits.of(user) is not None, limits_of=limits.of,
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
-                ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS,
+                ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
                 advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(),
                 STARTUP=STARTUP)
 
@@ -463,7 +463,7 @@ def api_mods(server_id):
 
 def paper_server(server_id):
     srv, remote = load_server(server_id)
-    if srv["preset"] != "paper":
+    if srv["preset"] not in fleet.PLUGINS:
         abort(404)
     return srv, remote
 
@@ -479,7 +479,7 @@ def server_plugins(server_id):
 def api_plugins(server_id):
     srv, remote = paper_server(server_id)
     if request.method == "GET":
-        return jsonify(plugins=plugins.annotate(remote.plugins(), srv["version"]))
+        return jsonify(plugins=plugins.annotate(remote.plugins(), srv["version"], srv["preset"]))
     file, what = request.form.get("file", ""), request.form.get("do")
     if what not in ("on", "off", "remove"):
         abort(400)
@@ -493,7 +493,7 @@ def api_plugins(server_id):
 def api_plugin_search(server_id):
     srv, _ = paper_server(server_id)
     return jsonify(found=plugins.search(request.args.get("q", "").strip()[:200], srv["version"],
-                                        bool(request.args.get("all"))))
+                                        bool(request.args.get("all")), srv["preset"]))
 
 
 @app.post("/api/servers/<int:server_id>/plugins/install")
@@ -505,15 +505,38 @@ def api_plugin_install(server_id):
     if not re.fullmatch(r"[A-Za-z0-9]{4,20}", project):
         abort(400)
     have = {}
-    for p in plugins.annotate(remote.plugins(), srv["version"]):
+    for p in plugins.annotate(remote.plugins(), srv["version"], srv["preset"]):
         if p["project"]:
             have.setdefault(p["project"], []).append(p["file"])
-    wanted = plugins.resolve(project, srv["version"], set(have))
+    wanted = plugins.resolve(project, srv["version"], set(have), srv["preset"])
     for w in wanted:
         remote.install_plugin({"url": w["url"], "file": w["file"], "hashes": w["hashes"],
                                "replaces": have.get(w["project"], [])})
         db.audit(actor(), "plugin.install", f"#{server_id} {srv['name']}: {w['name']} {w['version']}")
     return jsonify(installed=[{k: w[k] for k in ("name", "version", "fits")} for w in wanted])
+
+
+@app.route("/api/servers/<int:server_id>/software", methods=["GET", "POST"])
+@login_required
+def api_software(server_id):
+    """Moving between Paper and Folia: whether it can, what would break, and doing it."""
+    srv, remote = paper_server(server_id)
+    can = remote.software()
+    if copies.live_copy(server_id):
+        can["problem"] = "It has a live copy. Unlink that first."
+    elif srv["copy_kind"]:
+        can["problem"] = "This is a copy that isn't finished or unlinked yet."
+    if request.method == "GET":
+        return jsonify(**can, backup=srv["backups"] != 0, threads=srv["vcpus"])
+    if can["problem"]:
+        return jsonify(error=can["problem"]), 409
+    if (can["plugins"] or can["packs"]) and not request.form.get("sure"):
+        return jsonify(error="Some plugins or data packs won't work there. Confirm that first."), 409
+    to, version = can["to"], request.form.get("version", "")
+    remote.move_software(to=to, version=version, keep=srv["backups"],
+                         backup=bool(request.form.get("backup")) and srv["backups"] != 0)
+    db.audit(actor(), "server.software", f"#{server_id} {srv['name']}: {srv['preset']} {srv['version']} -> {to} {version}")
+    return jsonify(ok=True)
 
 
 @app.get("/servers/<int:server_id>/settings")

@@ -6,17 +6,19 @@
     {% if keep %}<label class="choice"><input type="radio" name="kind" value="keep" {{ 'checked' if kind == 'keep' }}>{{ icon('check') }}<b>Keep current</b><small>{{ keep }}</small></label>{% endif %}
     {% if any_option %}<label class="choice"><input type="radio" name="kind" value="any" {{ 'checked' if kind == 'any' }}>{{ icon('user') }}<b>Customer's choice</b><small>They pick when ordering</small></label>{% endif %}
     <label class="choice"><input type="radio" name="kind" value="paper" {{ 'checked' if kind == 'paper' }}>{{ icon('gauge') }}<b>Optimized vanilla</b><small>Paper: smoother with more players, supports plugins</small></label>
+    <label class="choice"><input type="radio" name="kind" value="folia" {{ 'checked' if kind == 'folia' }}>{{ icon('users') }}<b>Many players</b><small>Folia: uses many CPU threads, but only runs plugins made for it</small></label>
     <label class="choice"><input type="radio" name="kind" value="vanilla" {{ 'checked' if kind == 'vanilla' }}>{{ icon('leaf') }}<b>Pure vanilla</b><small>Exactly what Mojang ships</small></label>
     <label class="choice"><input type="radio" name="kind" value="modded" {{ 'checked' if kind == 'modded' }}>{{ icon('blocks') }}<b>Modded</b><small>Fabric, Forge or NeoForge, add your own mods</small></label>
     <label class="choice"><input type="radio" name="kind" value="modpack" {{ 'checked' if kind == 'modpack' }}>{{ icon('package') }}<b>Modpack</b><small>Pick one and it's set up for you</small></label>
     <label class="choice"><input type="radio" name="kind" value="bedrock" {{ 'checked' if kind == 'bedrock' }}>{{ icon('smartphone') }}<b>Bedrock</b><small>For phones, consoles and Minecraft for Windows</small></label>
   </div>
   <p id="paper-hint" class="hint" hidden>Optimized vanilla shines with 4 threads and 12 GB of RAM or more. It works on less, with fewer players.</p>
+  <fieldset data-for="folia" hidden><p class="hint">Folia is worth it from about 100 players who are spread out over the world, with 16 threads or more. With fewer, Optimized vanilla runs better. Scoreboards, teams and data pack functions don't work on it.</p></fieldset>
   <fieldset data-for="bedrock" hidden><p class="hint">Java players can't join a Bedrock server, and Bedrock players can't join the others. It always runs the newest version and updates itself when it starts, because players' games do too.</p></fieldset>
   <fieldset data-for="modded" class="stack sm" hidden><legend class="label">Mod loader</legend>
     <div class="segments">{% for val, label in [('fabric', 'Fabric'), ('forge', 'Forge'), ('neoforge', 'NeoForge')] %}<label><input type="radio" name="loader" value="{{ val }}" {{ 'checked' if val == form.get('loader', 'fabric') }}>{{ label }}</label>{% endfor %}</div>
   </fieldset>
-  <fieldset data-for="vanilla paper modded" class="cols" hidden>
+  <fieldset data-for="vanilla paper folia modded" class="cols" hidden>
     <label class="field"><span>Minecraft version</span><select name="version" data-value="{{ form.get('version', '') }}" required></select></label>
     <fieldset data-for="modded" hidden><label class="field"><span>Loader version</span><select name="loader_version"></select></label></fieldset>
   </fieldset>

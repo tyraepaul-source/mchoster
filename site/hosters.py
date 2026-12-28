@@ -128,6 +128,14 @@ class Remote:
     def set_properties(self, changes):
         return self._call("POST", "/properties", body=changes)
 
+    # ---- between Paper and Folia
+
+    def software(self):
+        return self._call("GET", "/software", timeout=60)
+
+    def move_software(self, **wishes):
+        return self._call("POST", "/software", body=wishes, timeout=60)
+
     # ---- the map on its public page, see pages.py
 
     def map(self):

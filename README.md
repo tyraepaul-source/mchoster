@@ -3,7 +3,7 @@
 Run Minecraft servers on your own machines, from one simple website. For a homelab,
 for friends, or for paying customers.
 
-- **Any server**: Vanilla, Paper, Fabric, Forge, NeoForge, or a modpack from Modrinth or
+- **Any server**: Vanilla, Paper, Folia, Fabric, Forge, NeoForge, or a modpack from Modrinth or
   CurseForge, installed for you with the right Java version. Or Bedrock, for phones and consoles.
 - **Backups** by themselves while the game runs, and one button to go back.
 - **Modpacks that won't start** get repaired automatically where possible.
@@ -12,7 +12,7 @@ for friends, or for paying customers.
 - **Safe to share**: each server is sealed off from your network and from other servers.
 - **Admins with limits**: decide which machines, servers and resources each one may use.
 - **Own addresses** for every server, without nginx, if you want.
-- **Add plugins** to Paper servers from Modrinth with one click, and update them.
+- **Add plugins** to Paper and Folia servers from Modrinth with one click, and update them.
 - **A public page** for every server: how to join, or a map of the world to zoom around in.
 - **Sell plans** with Stripe, or leave that off.
 
@@ -189,10 +189,17 @@ have to use the new one.
 
 ## What a server can run
 
-Vanilla, Paper ("optimized vanilla", best with 4 threads and 12 GB or more),
+Vanilla, Paper ("optimized vanilla", best with 4 threads and 12 GB or more), Folia,
 Fabric, Forge, NeoForge, or a modpack: searched on Modrinth, searched on
 CurseForge (needs an API key from console.curseforge.com, not a `cfc_pat_` token), or uploaded as `.mrpack` or a
 server pack `.zip`. The right Java version (8 to 25) is picked automatically.
+
+**Folia** is Paper with the world split over several CPU threads. It pays off from about 100
+players who are spread out, with 16 threads or more. It only runs plugins made for it, and has no
+scoreboards, teams or data pack functions. Paper servers can be moved to Folia and back under
+**Settings > Server software**: the world stays, and plugins Folia refuses are turned off. A world can't go to
+an older Minecraft version, so a move may have to wait until Folia supports yours. Folia can't save on
+command, so its backups hold what the game last saved by itself, up to about 5 minutes earlier.
 
 **Bedrock** is Mojang's server for phones, consoles and Minecraft for Windows. It updates itself
 when it starts, because players' games do too and refuse an older server. Its port has to be

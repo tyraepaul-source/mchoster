@@ -16,6 +16,7 @@ import mirror
 import paper
 import presets
 import safefs
+import software
 
 
 class Files(unittest.TestCase):
@@ -480,6 +481,72 @@ class Life(Capacity):
         rec["crashes"], rec["status"] = None, "starting"
         agent.crash(rec, "x")                       # never came up: another try won't help
         self.assertFalse(rec["again"])
+
+
+class Folia(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name, "srv")
+        (self.base / "plugins").mkdir(parents=True)
+        self.rec = {"id": "srv_x", "status": "stopped", "installed": True, "datadir": str(self.base),
+                    "spec": {"preset": "paper", "version": "1.21.4", "vcpus": 8}}
+        for name in ("list_versions", "papermc_spec"):
+            self.addCleanup(setattr, presets, name, getattr(presets, name))
+        self.known = {"folia": ["26.3", "1.21.11", "1.21.4", "1.20.6"], "paper": ["26.4.1", "26.3", "1.21.4"]}
+        presets.list_versions = lambda kind, mc=None: self.known[kind]
+        presets.papermc_spec = lambda mc: {"java": 21, "launch": ["x"], "flags": []}
+
+    def plugin(self, name, text):
+        with zipfile.ZipFile(self.base / "plugins" / f"{name}.jar", "w") as z:
+            z.writestr("plugin.yml", f"name: {name}\n{text}")
+
+    def test_a_world_never_goes_to_an_older_version(self):
+        self.assertEqual(software.options(self.rec)["versions"], ["1.21.4", "1.21.11", "26.3"])
+        self.rec["spec"]["version"] = "26.4.1"
+        can = software.options(self.rec)
+        self.assertEqual(can["versions"], [])
+        self.assertIn("only up to 26.3", can["problem"])
+        self.rec["spec"]["version"] = "26.3"
+        self.assertIsNone(software.options(self.rec)["problem"])
+        for change in ({"standby": True}, {"installed": False}, {"status": "eula"}):
+            self.assertTrue(software.options({**self.rec, **change})["problem"], change)
+        self.rec["spec"]["preset"] = "fabric"
+        self.assertTrue(software.options(self.rec)["problem"])
+
+    def test_there_and_back(self):
+        self.plugin("Old", "version: 1\n")
+        self.plugin("New", "folia-supported: true\n")
+        self.plugin("Off", "version: 1\n")
+        paper.switch(self.base, "Off.jar", False)
+        (self.base / "world/datapacks/bukkit").mkdir(parents=True)
+        (self.base / "world/datapacks/mine.zip").write_text("x")
+        can = software.options(self.rec)
+        self.assertEqual((can["plugins"], can["fine"], can["packs"]), (["Old"], ["New"], ["mine.zip"]))
+        jar = self.base.parent / "new.jar"
+        jar.write_bytes(b"folia")
+        software.trade(self.rec, "folia", "1.21.4", jar)
+        on = lambda: sorted(p["file"] for p in paper.listing(self.base) if p["enabled"])
+        self.assertEqual((on(), self.rec["spec"]["preset"], (self.base / "server.jar").read_bytes()), (["New.jar"], "folia", b"folia"))
+        self.assertEqual(software.options(self.rec)["back"], 1)
+        software.trade(self.rec, "paper", "26.3", jar)
+        self.assertEqual((on(), self.rec["spec"]["version"]), (["New.jar", "Old.jar"], "26.3"), "Off was off before")
+
+    def test_threads(self):
+        file = self.base / "config/paper-global.yml"
+        software.before_start(self.rec)
+        self.assertEqual((software.threads(self.rec), software._threads(self.base)), ("0", "4"))
+        file.write_text("a: 1\nthreaded-regions:\n  grid-exponent: 4\n  scheduler: EDF\n  threads: -1\ntime:\n  threads: 9\n")
+        software.before_start(self.rec)
+        self.assertEqual(file.read_text(), "a: 1\nthreaded-regions:\n  grid-exponent: 4\n  scheduler: EDF\n  threads: 4\ntime:\n  threads: 9\n")
+        software.set_threads(self.rec, "6")
+        software.before_start(self.rec)
+        self.assertEqual((software.threads(self.rec), software._threads(self.base)), ("6", "6"), "the owner's number stays")
+        software.set_threads(self.rec, "0")
+        self.assertEqual(software._threads(self.base), "4")
+        file.write_text("time:\n  threads: 9\n")
+        software.before_start(self.rec)
+        self.assertEqual(file.read_text(), "time:\n  threads: 9\nthreaded-regions:\n  threads: 4\n")
 
 
 class Isolation(unittest.TestCase):

@@ -32,6 +32,20 @@
 {% elif srv.live.status not in ('missing',) %}
 <p class="soft">Game settings are available once the server is installed and its hoster is reachable.</p>
 {% endif %}
+{% if srv.preset in WITH_PLUGINS and srv.live.status != 'missing' %}{% set to = 'Paper' if srv.preset == 'folia' else 'Folia' %}
+<section class="card" id="software">
+  <header><h2>Server software</h2><p>{% if srv.preset == 'folia' %}Runs on Folia, which spreads the world over several CPU threads. Paper runs every plugin, and is faster with fewer players.{% else %}Runs on Paper. Folia spreads the world over several CPU threads, for 100 or more players who aren't all in one place.{% endif %}</p>
+    <button type="button" class="btn" disabled>{{ icon('cpu') }}Move to {{ to }}</button><p class="hint" style="margin-top:0" data-why>Checking whether it can be moved…</p></header>
+</section>
+<dialog id="move-software" class="mid"><form>
+  <header><h2>Move {{ srv.name }} to {{ to }}?</h2><p>The world, settings and files stay. {% if srv.live.status in ('starting', 'running') %}The server is stopped for it, so players are disconnected, and starts again afterwards.{% endif %}</p></header>
+  <div class="stack sm" data-warnings></div>
+  <label class="field" data-version><span>Minecraft version</span><select name="version"></select><small></small></label>
+  <label class="check" data-backup><input type="checkbox" name="backup" value="1" checked><span>Make a backup first<small>It counts as one made by hand, so it is kept until you delete it</small></span></label>
+  <label class="check" data-sure><input type="checkbox" name="sure" value="1"><span>I understand what won't work on {{ to }}</span></label>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Move to {{ to }}</button></div>
+</form></dialog>
+{% endif %}
 {% if srv.web_page %}
 <form class="card" id="page" data-conditional method="post" action="{{ url_for('server_page_settings', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Public page</h2><p>Anyone with the link can open it, without an account: <a class="link" href="//{{ srv.web_page }}">{{ srv.web_page }}</a></p></header>

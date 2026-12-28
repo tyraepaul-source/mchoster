@@ -58,6 +58,7 @@ import packfix
 import paper
 import presets
 import safefs
+import software
 import updater
 import worldmap
 from backends import BackendError, is_bedrock
@@ -355,6 +356,8 @@ def do_start(rec):
         update(rec, phase=None)
     presets.set_properties(Path(rec["datadir"]), must, plain=is_bedrock(rec["spec"]))
     if is_paper(rec):
+        if rec["spec"]["preset"] == "folia":
+            software.before_start(rec)
         update(rec, throttle=paper.before_start(rec))
     BACKEND.launch(rec)
 
@@ -576,6 +579,17 @@ def freeze(rec, on, limit=FREEZE_LIMIT) -> dict:
         return next((lines[i:] for i in reversed(range(len(lines))) if SAVE_OFF.search(lines[i])), [])
     before = last_off()[:1]
     BACKEND.command(rec, "save-off")
+    if rec["spec"]["preset"] == "folia":
+        # It has no command to save now, but this one does make it leave the files alone.
+        # They hold what it saved by itself, which is at most a few minutes old.
+        deadline = time.time() + 30
+        while time.time() < deadline and rec["status"] == "running":
+            time.sleep(0.5)
+            if last_off()[:1] != before:
+                time.sleep(3)               # for what was on its way to the disk
+                return {"running": True}
+        freeze(rec, False)
+        raise ApiError("the server didn't confirm that it holds its files still", 409)
     # Not "save-all flush": that halts the game until the disk is done. This way
     # the last files land a moment later, which the caller's next pass notices.
     BACKEND.command(rec, "save-all")
@@ -612,15 +626,18 @@ def freeze_bedrock(rec) -> dict | None:
 
 
 def is_paper(rec) -> bool:
-    return rec["spec"]["preset"] == "paper"
+    """Folia is one, too."""
+    return rec["spec"]["preset"] in ("paper", "folia")
 
 
 def settings_of(rec) -> dict:
-    """server.properties, and for Paper the one setting from elsewhere that matters here."""
+    """server.properties, and for Paper and Folia what matters here from other files."""
     found = presets.parse_properties(safefs.read_text(rec["datadir"], "server.properties"),
                                      plain=is_bedrock(rec["spec"]))
     if is_paper(rec) and found:
         found[paper.THROTTLE] = paper.throttle(rec["datadir"]) or rec.get("throttle") or "0"
+        if rec["spec"]["preset"] == "folia":
+            found[software.THREADS] = software.threads(rec)
     return found
 
 
@@ -677,9 +694,10 @@ def begin_job(rec, kind, text, fn):
         except backup.Cancelled:
             pass
         except Exception as exc:
-            if not isinstance(exc, (ApiError, BackendError, safefs.FsError)):
+            known = isinstance(exc, (ApiError, BackendError, presets.InstallError, safefs.FsError))
+            if not known:
                 log(traceback.format_exc())
-            text = str(exc) if isinstance(exc, (ApiError, BackendError, safefs.FsError)) else \
+            text = str(exc) if known else \
                 f"something went wrong ({exc})"
             log(f"{rec['id']}: {kind}: {text}")
             if rec["id"] in SERVERS:
@@ -687,7 +705,10 @@ def begin_job(rec, kind, text, fn):
                     update(rec, backup={**(rec.get("backup") or {}), "at": int(time.time()), "ok": False,
                                         "result": None, "error": text[:500]})
                 else:
-                    update(rec, error=f"{'The export failed' if kind == 'export' else 'Not restored'}: {text}"[:800])
+                    what = {"export": "The export failed", "move": "Not moved"}.get(kind, "Not restored")
+                    update(rec, error=f"{what}: {text}"[:800])
+                    if kind == "move":
+                        update(rec, move={"at": int(time.time()), "error": text[:500]})
         finally:
             JOBS.pop(rec["id"], None)
     with LOCK:
@@ -770,6 +791,51 @@ def start_export(rec, body):
             if again and rec["status"] == "stopped" and rec["id"] in SERVERS:
                 holding(rec, do_start)
     begin_job(rec, "export", "Exporting the server", run)
+
+
+def start_move(rec, body):
+    """To Folia or back. The server is only down while the files are traded and, if one
+    is wanted, a backup is made."""
+    to, version = software.other(rec), str(body.get("version"))
+    if not to or body.get("to") != to:
+        raise ApiError("the server already runs that, or can't", 409)
+    can = software.options(rec)
+    if can["problem"]:
+        raise ApiError(can["problem"], 409)
+    if version not in can["versions"]:
+        raise ApiError(f"{software.NAMES[to]} {version} can't be used for this world", 409)
+    keep, wanted = int(body.get("keep", 2)), bool(body.get("backup"))
+    if wanted:
+        backup.require_place(rec, keep)
+
+    def run(job):
+        jar = cfg.data_root() / ".uploads" / f"{secrets.token_hex(12)}.jar"
+        jar.parent.mkdir(exist_ok=True)
+        try:
+            presets.papermc(to, version, jar, lambda text: log(f"{rec['id']}: {text}"))
+            again = rec["status"] in ("starting", "running")
+            if again:
+                holding(rec, do_stop)
+            try:
+                if wanted:
+                    job.text = "Making a backup before the move"
+                    ratio = (rec.get("backup") or {}).get("ratio", 1)
+                    snapshot(rec, job, backup.LEFT_OUT, lambda found, lengths: backup.make(
+                        rec, found, "manual", True, False, keep, ratio, lengths, job.progress, job.stop.is_set))
+                    backup.prune(rec, keep)
+
+                def trade(rec):
+                    if rec["status"] not in ("stopped", "crashed"):
+                        raise ApiError("the server was started in the middle of it", 409)
+                    software.trade(rec, to, version, jar)
+                    update(rec, error=None, crash=None, waiting={}, move={"at": int(time.time()), "error": None})
+                holding(rec, trade)
+            finally:
+                if again and rec["status"] == "stopped" and rec["id"] in SERVERS:
+                    holding(rec, do_start)
+        finally:
+            jar.unlink(missing_ok=True)
+    begin_job(rec, "move", f"Moving to {software.NAMES[to]}", run)
 
 
 def start_restore(rec, body):
@@ -1350,15 +1416,28 @@ class Handler(BaseHTTPRequestHandler):
                 changes = self.body()
                 if any(not re.fullmatch(r"[a-z0-9.\-]{1,64}", k) for k in changes):
                     raise ApiError("invalid property name")
+                many = changes.pop(software.THREADS, None) if rec["spec"]["preset"] == "folia" else None
+                if many is not None and not re.fullmatch(r"\d{1,4}", str(many)):
+                    raise ApiError("invalid number")
                 wait = changes.pop(paper.THROTTLE, None) if is_paper(rec) else None
                 if wait is not None and not re.fullmatch(r"-?\d{1,9}", str(wait)):
                     raise ApiError("invalid number")
                 with noting_settings(rec):
+                    if many is not None:
+                        software.set_threads(rec, str(int(many)))
                     if wait is not None:
                         paper.set_throttle(rec["datadir"], str(wait))
                         rec["throttle"] = str(wait)
                     presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
+        elif rest == ["software"]:
+            if method == "GET":
+                return self.reply(200, software.options(rec))
+            if method == "POST":
+                body = self.body()
+                refuse_while_updating()
+                start_move(rec, body)
+                return self.reply(202, {"ok": True})
         elif rest == ["map"]:
             if method == "POST":
                 on = bool(self.body().get("on"))

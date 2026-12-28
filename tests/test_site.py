@@ -176,6 +176,43 @@ class PublicPage(Base):
         self.assertEqual(self.sent, [("POST", "/servers/srv_x/map", {"on": True})])
 
 
+class Software(Base):
+    def setUp(self):
+        super().setUp()
+        self.hid = self.hoster()
+        self.sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, ram_gb, "
+                          "disk_gb, status, backups, created_at) VALUES (?,?,'srv_x','s','paper','26.3',4,4,9,'running',0,"
+                          "'2020-01-01 00:00:00')", self.user("a"), self.hid).lastrowid
+        fleet._snap[self.hid]["servers"]["srv_x"] = {"status": "running", "error": None, "phase": None, "started_at": None, "live": {}}
+        self.can = {"to": "folia", "from": "paper", "version": "26.3", "versions": ["26.3"], "problem": None, "plugins": [], "packs": []}
+        hosters.call = lambda h, m, p, q=None, body=None, **k: self.sent.append((m, body)) or dict(self.can)
+        self.c, self.url = self.client("a"), f"/api/servers/{self.sid}/software"
+        self.moved = lambda: [b for m, b in self.sent if m == "POST"]
+
+    def test_moving(self):
+        self.assertEqual(self.post(self.c, self.url, version="26.3", backup="1").status_code, 200)
+        self.assertEqual(self.moved(), [{"to": "folia", "version": "26.3", "keep": 0, "backup": False}], "its plan has no backups")
+
+    def test_not_without_knowing_what_breaks(self):
+        self.can["plugins"] = ["Essentials"]
+        self.assertEqual(self.post(self.c, self.url, version="26.3").status_code, 409)
+        self.assertEqual(self.moved(), [])
+        self.assertEqual(self.post(self.c, self.url, version="26.3", sure="1").status_code, 200)
+
+    def test_when_it_cannot(self):
+        self.can["problem"] = "Folia is behind"
+        self.assertEqual(self.c.get(self.url).json["problem"], "Folia is behind")
+        self.assertEqual(self.post(self.c, self.url, version="26.3", sure="1").status_code, 409)
+        self.can["problem"] = None
+        db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, ram_gb, disk_gb, "
+               "copy_of, copy_kind) SELECT user_id, hoster_id, 'srv_y', 'c', preset, version, 1, 1, 1, id, 'live' FROM servers")
+        self.assertIn("live copy", self.c.get(self.url).json["problem"])
+        self.assertEqual(self.post(self.c, self.url, version="26.3").status_code, 409)
+        self.user("b")
+        self.assertEqual(self.client("b").get(self.url).status_code, 404)
+        self.assertEqual(self.moved(), [])
+
+
 class Backups(Base):
     def test_plans_only_mention_what_they_include(self):
         say = lambda a, b: backups.advertise({"backups": a, "site_backups": b})
