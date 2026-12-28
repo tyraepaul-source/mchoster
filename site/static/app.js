@@ -702,6 +702,93 @@ if (modsCard) {
   });
 }
 
+/* ---- plugins ---- */
+const pluginsCard = $("#plugins");
+if (pluginsCard) {
+  const base = `/api/servers/${SID}/plugins`, results = $("#plugin-results"), q = $("#plugin-search"), all = $("#plugin-all");
+  const list = $("#plugins-list"), empty = $("#plugins-empty"), del = $("#plugin-remove");
+  let have = [], found = [], round = 0, timer, busy = null, doomed = null;
+  const form = (o) => { const b = new FormData(); for (const [k, v] of Object.entries(o)) b.append(k, v); return b; };
+
+  function drawFound() {
+    results.replaceChildren(...found.map((p) => {
+      const mine = have.some((h) => h.project === p.id);
+      return el("div", { class: "pack", style: "cursor:default" }, p.icon ? el("img", { src: p.icon, alt: "", loading: "lazy" }) : el("span", { class: "ph" }),
+        el("div", {}, el("a", { class: "name", href: p.page, target: "_blank", rel: "noreferrer" }, p.name), el("small", {}, p.fits ? p.summary : `Not marked for ${pluginsCard.dataset.version}. ${p.summary}`)),
+        el("button", { type: "button", class: "btn sm", disabled: mine || busy !== null, onclick: () => install(p.id, p.name) },
+          mine ? "Installed" : busy === p.id ? "Installing…" : "Install"));
+    }));
+    if (!found.length) results.replaceChildren(el("div", { class: "pack soft", style: "cursor:default" }, all.checked ? "No plugins found." : `Nothing found for ${pluginsCard.dataset.version}. Try showing the others too.`));
+  }
+  async function search() {
+    const mine = ++round;
+    try {
+      const data = await api(`${base}/search?` + new URLSearchParams({ q: q.value, all: all.checked ? "1" : "" }));
+      if (mine !== round) return;
+      found = data.found;
+      drawFound();
+    } catch (e) {
+      if (mine === round) results.replaceChildren(el("div", { class: "pack soft", style: "cursor:default" }, e.message));
+    }
+  }
+  const after = () => ($("#server").dataset.status === "running" ? " Restart the server to apply it." : "");
+  async function install(id, name) {
+    busy = id;
+    drawFound(); draw();
+    try {
+      const { installed } = await api(`${base}/install`, { method: "POST", body: form({ project: id }) });
+      const others = installed.map((i) => i.name).filter((n) => n !== name), early = installed.filter((i) => !i.fits).map((i) => i.name);
+      toast(`${name} is ${have.some((h) => h.project === id) ? "updated" : "installed"}${others.length ? `, with ${others.join(", ")}` : ""}.${after()}`);
+      if (early.length) toast(`${early.join(", ")}: not marked for ${pluginsCard.dataset.version} yet. If something doesn't work, look at the console.`);
+    } catch (e) { toast(e.message, true); }
+    busy = null;
+    await load();
+  }
+  async function change(p, what) {
+    try {
+      await api(base, { method: "POST", body: form({ file: p.file, do: what }) });
+      toast(`${p.name} is ${{ on: "on", off: "off", remove: "removed" }[what]}.${after()}`);
+    } catch (e) { toast(e.message, true); }
+    await load();
+  }
+  function draw() {
+    $("#plugins-title").textContent = have.length ? `${have.length} installed` : "Installed";
+    list.replaceChildren(...have.map((p) => el("tr", { class: p.enabled ? null : "off-mod" },
+      el("td", { class: "full" }, el("b", {}, p.name), el("small", {}, `${p.enabled ? "" : "Off: "}${p.broken ? "Not a plugin, or damaged. " : ""}${p.file}`)),
+      el("td", { class: "soft" }, p.version), el("td", { class: "num soft nowrap" }, bytes(p.size)),
+      el("td", { class: "end" }, el("div", { class: "row tight" },
+        p.update ? el("button", { type: "button", class: "btn sm primary", disabled: busy !== null, title: `Update to ${p.update}`, onclick: () => install(p.project, p.name) }, busy === p.project ? "Updating…" : "Update") : null,
+        el("button", { type: "button", class: "btn sm", onclick: () => change(p, p.enabled ? "off" : "on") }, p.enabled ? "Turn off" : "Turn on"),
+        el("button", { type: "button", class: "btn ghost sm icon-only", title: "Remove", "aria-label": `Remove ${p.name}`, onclick: () => { doomed = p; $("h2", del).textContent = `Remove ${p.name}?`; del.showModal(); } }, icon("trash-2")))))));
+    empty.hidden = have.length > 0;
+    empty.textContent = "No plugins yet. Install one above.";
+  }
+  async function load() {
+    try { have = (await api(base)).plugins; draw(); drawFound(); } catch (e) { if (!have.length) empty.textContent = e.message; }
+  }
+  $("[data-confirm]", del).addEventListener("click", () => { del.close(); change(doomed, "remove"); });
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 400); });
+  all.addEventListener("change", search);
+  const file = $("#plugin-file"), up = $("#plugin-upload");
+  up.addEventListener("click", () => file.click());
+  file.addEventListener("change", async () => {
+    up.disabled = true;
+    const done = [];
+    for (const f of file.files) {
+      if (!f.name.toLowerCase().endsWith(".jar")) { toast(`${f.name} isn't a .jar file.`, true); continue; }
+      try {
+        await api(`/api/servers/${SID}/file?` + new URLSearchParams({ path: `plugins/${f.name}` }), { method: "POST", body: form({ file: f }) });
+        done.push(f.name);
+      } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+    }
+    if (done.length) toast(`${done.join(", ")} uploaded.${after()}`);
+    file.value = ""; up.disabled = false;
+    load();
+  });
+  results.replaceChildren(el("div", { class: "pack soft", style: "cursor:default" }, "Searching…"));
+  load().then(search);
+}
+
 /* ---- choosing what a server runs ---- */
 const pick = $("#type-picker");
 if (pick) {

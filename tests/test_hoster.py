@@ -13,6 +13,7 @@ import agent
 import backends
 import backup
 import mirror
+import paper
 import presets
 import safefs
 
@@ -330,6 +331,65 @@ class Backups(Capacity):
         self.rec["spec"]["disk_gb"] = 0
         agent.check_disks()
         self.assertEqual(self.names(), [])
+
+
+class Paper(Files):
+    def jar(self, path, name="Thing", version="1"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("plugin.yml", f"name: '{name}'\nversion: {version}  # x\nmain: a.B\n")
+        file = Path(self.base, path)
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(buf.getvalue())
+        return buf.getvalue()
+
+    def files(self):
+        return sorted(str(p.relative_to(self.base)) for p in Path(self.base).glob("plugins*/*.jar"))
+
+    def test_join_limit_is_off_unless_chosen(self):
+        rec = {"datadir": self.base}
+        self.assertEqual((paper.before_start(rec), paper.throttle(self.base)), ("0", "0"))
+        new = Path(self.base, "config/paper-global.yml")
+        new.parent.mkdir()
+        Path(self.base, "bukkit.yml").unlink()
+        text = "messages:\n  kick:\n    connection-throttle: Connection throttled!\nmisc:\n  connection-throttle: {}\n"
+        for says, chosen, want in (("4000", None, "0"), ("9000", None, "9000"), ("4000", "4000", "4000"), ("-1", "0", "-1")):
+            new.write_text(text.format(says))
+            self.assertEqual(paper.before_start({**rec, "throttle": chosen}), want)
+            self.assertEqual(new.read_text(), text.format(want))
+
+    def test_plugins(self):
+        self.jar("plugins/a.jar", "Alpha", "1.2")
+        self.assertEqual([(p["name"], p["version"], p["enabled"]) for p in paper.listing(self.base)], [("Alpha", "1.2", True)])
+        paper.switch(self.base, "a.jar", False)
+        self.assertEqual(self.files(), ["plugins-disabled/a.jar"])
+        for bad in ("../server.jar", "x/y.jar", "config.yml", None, ".jar"):
+            with self.assertRaises(safefs.FsError):
+                paper.switch(self.base, bad, True)
+            with self.assertRaises(safefs.FsError):
+                paper.remove(self.base, bad)
+        paper.remove(self.base, "a.jar")
+        self.assertEqual(self.files(), [])
+
+    def test_installing_replaces_every_copy(self):
+        data = self.jar("new.jar")
+        self.addCleanup(setattr, presets, "_download", presets._download)
+        presets._download = lambda url, dest, digests=None: dest.write_bytes(data)
+        want = {"url": "https://cdn.modrinth.com/x/b.jar", "file": "b.jar", "hashes": {"sha1": "x"}}
+        self.jar("plugins/a.jar")
+        self.jar("plugins-disabled/b.jar")
+        self.jar("plugins/other.jar")
+        paper.install(self.base, {**want, "replaces": ["a.jar", "b.jar"]}, 10 ** 9)
+        self.assertEqual(self.files(), ["plugins/b.jar", "plugins/other.jar"])
+        paper.switch(self.base, "b.jar", False)
+        paper.install(self.base, {**want, "file": "c.jar", "replaces": ["b.jar"]}, 10 ** 9)
+        self.assertEqual(self.files(), ["plugins-disabled/c.jar", "plugins/other.jar"], "off stays off")
+        for bad in ({"url": "https://example.com/b.jar"}, {"url": "http://cdn.modrinth.com/b.jar"}, {"hashes": {}},
+                    {"file": "../b.jar"}, {"replaces": ["../server.jar"]}):
+            with self.assertRaises(safefs.FsError):
+                paper.install(self.base, {**want, **bad}, 10 ** 9)
+        with self.assertRaises(safefs.FsError):
+            paper.install(self.base, want, 10)
 
 
 class Life(Capacity):

@@ -13,10 +13,12 @@ LEVELS = ("peaceful", "easy", "normal", "hard")
 NEW_WORLD = "Only counts when a world is created"
 BIG = 2_147_483_647
 
-JAVA_MAIN = ("motd", "max-players", "gamemode", "difficulty", "view-distance", "simulation-distance")
+JAVA_MAIN = ("motd", "max-players", "gamemode", "difficulty", "view-distance", "simulation-distance", "connection-throttle")
 JAVA = {
     "motd": ("Message in the server list", "text", "", ""),
     "max-players": ("Player limit", "number", (1, 1000), ""),
+    "connection-throttle": ("Wait between joins (milliseconds)", "number", (-1, 600_000),
+                            "For each address. 0 is off, which suits servers behind the routing: there, all players share one address"),
     "gamemode": ("Game mode", "select", MODES, ""),
     "difficulty": ("Difficulty", "select", LEVELS, ""),
     "view-distance": ("View distance (chunks)", "number", (3, 32), ""),
@@ -133,7 +135,7 @@ def fields(known: dict, preset: str) -> tuple[list[dict], list[dict]]:
         return {"key": key, "label": label(key, preset), "kind": kind, "detail": detail, "help": text, "value": value,
                 "managed": key in MANAGED}
     first = [k for k in main if k in known or k in ("motd", "max-players", "gamemode", "difficulty")
-             or preset != "bedrock"]
+             or (preset != "bedrock" and k != "connection-throttle")]
     rest = [k for k in catalogue if k in known and k not in main] + sorted(
         k for k in known if k not in catalogue and k not in MANAGED) + sorted(k for k in known if k in MANAGED)
     return [field(k) for k in first], [field(k) for k in rest]

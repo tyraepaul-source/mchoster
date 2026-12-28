@@ -12,6 +12,7 @@ for friends, or for paying customers.
 - **Safe to share**: each server is sealed off from your network and from other servers.
 - **Admins with limits**: decide which machines, servers and resources each one may use.
 - **Own addresses** for every server, without nginx, if you want.
+- **Add plugins** to Paper servers from Modrinth with one click, and update them.
 - **Sell plans** with Stripe, or leave that off.
 
 ## Get started
@@ -304,7 +305,7 @@ Under **Plans**, one plan can be marked as recommended.
 
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
-           orders), backups.py (when, and the ones kept here), properties.py (game settings),
+           orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
            theme.py, modpacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), safefs.py (confined file access),

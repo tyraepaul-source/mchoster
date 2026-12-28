@@ -33,6 +33,7 @@ import hosters as hoster_api
 import limits
 import modpacks
 import properties
+import plugins
 import provisioning
 import routing
 import subscriptions
@@ -456,6 +457,61 @@ def api_mods(server_id):
     remote.set_mod(file, on)
     db.audit(actor(), "mod.on" if on else "mod.off", f"#{server_id} {srv['name']}: {file}")
     return jsonify(ok=True)
+
+
+def paper_server(server_id):
+    srv, remote = load_server(server_id)
+    if srv["preset"] != "paper":
+        abort(404)
+    return srv, remote
+
+
+@app.get("/servers/<int:server_id>/plugins")
+@login_required
+def server_plugins(server_id):
+    return render_template("server/plugins.html", srv=paper_server(server_id)[0], tab="plugins")
+
+
+@app.route("/api/servers/<int:server_id>/plugins", methods=["GET", "POST"])
+@login_required
+def api_plugins(server_id):
+    srv, remote = paper_server(server_id)
+    if request.method == "GET":
+        return jsonify(plugins=plugins.annotate(remote.plugins(), srv["version"]))
+    file, what = request.form.get("file", ""), request.form.get("do")
+    if what not in ("on", "off", "remove"):
+        abort(400)
+    remote.change_plugin(file=file, **({"remove": True} if what == "remove" else {"enabled": what == "on"}))
+    db.audit(actor(), f"plugin.{what}", f"#{server_id} {srv['name']}: {file}")
+    return jsonify(ok=True)
+
+
+@app.get("/api/servers/<int:server_id>/plugins/search")
+@login_required
+def api_plugin_search(server_id):
+    srv, _ = paper_server(server_id)
+    return jsonify(found=plugins.search(request.args.get("q", "").strip()[:200], srv["version"],
+                                        bool(request.args.get("all"))))
+
+
+@app.post("/api/servers/<int:server_id>/plugins/install")
+@login_required
+def api_plugin_install(server_id):
+    """Also updates: a file of the same plugin is replaced."""
+    srv, remote = paper_server(server_id)
+    project = request.form.get("project", "")
+    if not re.fullmatch(r"[A-Za-z0-9]{4,20}", project):
+        abort(400)
+    have = {}
+    for p in plugins.annotate(remote.plugins(), srv["version"]):
+        if p["project"]:
+            have.setdefault(p["project"], []).append(p["file"])
+    wanted = plugins.resolve(project, srv["version"], set(have))
+    for w in wanted:
+        remote.install_plugin({"url": w["url"], "file": w["file"], "hashes": w["hashes"],
+                               "replaces": have.get(w["project"], [])})
+        db.audit(actor(), "plugin.install", f"#{server_id} {srv['name']}: {w['name']} {w['version']}")
+    return jsonify(installed=[{k: w[k] for k in ("name", "version", "fits")} for w in wanted])
 
 
 @app.get("/servers/<int:server_id>/settings")

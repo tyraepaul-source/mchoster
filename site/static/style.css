@@ -262,6 +262,8 @@ button.pack:hover { background: var(--hover); }
 .orders td.end > .row { gap: 4px; justify-content: flex-end; }
 @media (max-width: 860px) { .orders td.end > .row { justify-content: flex-start; } }
 
+@media (max-width: 480px) { .tabs { gap: 14px; } }
+
 /* ---- routing ---- */
 .more summary { width: fit-content; cursor: pointer; font-weight: 500; }
 .more summary::marker { color: var(--faint); }

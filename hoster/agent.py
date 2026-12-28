@@ -55,6 +55,7 @@ import backup
 import config as cfg
 import mirror
 import packfix
+import paper
 import presets
 import safefs
 import updater
@@ -352,6 +353,8 @@ def do_start(rec):
                  "server-udp-ports": f"{rec['host_port']}:{port}"}
         update(rec, phase=None)
     presets.set_properties(Path(rec["datadir"]), must, plain=is_bedrock(rec["spec"]))
+    if is_paper(rec):
+        update(rec, throttle=paper.before_start(rec))
     BACKEND.launch(rec)
 
 
@@ -607,13 +610,30 @@ def freeze_bedrock(rec) -> dict | None:
     return None
 
 
+def is_paper(rec) -> bool:
+    return rec["spec"]["preset"] == "paper"
+
+
+def settings_of(rec) -> dict:
+    """server.properties, and for Paper the one setting from elsewhere that matters here."""
+    found = presets.parse_properties(safefs.read_text(rec["datadir"], "server.properties"),
+                                     plain=is_bedrock(rec["spec"]))
+    if is_paper(rec) and found:
+        found[paper.THROTTLE] = paper.throttle(rec["datadir"]) or rec.get("throttle") or "0"
+    return found
+
+
+def note_plugins(rec):
+    if rec["status"] in ("starting", "running"):
+        update(rec, waiting={**(rec.get("waiting") or {}), "plugins": [None, "changed"]})
+
+
 @contextlib.contextmanager
 def noting_settings(rec, path="server.properties"):
     """Minecraft reads its settings when it starts. Remember what is changed while it
     runs, {key: [what it runs with, what it says now]}, until the next start."""
     def read():
-        return presets.parse_properties(safefs.read_text(rec["datadir"], "server.properties"),
-                                        plain=is_bedrock(rec["spec"]))
+        return settings_of(rec)
     if safefs.split(path) != ["server.properties"] or rec["status"] not in ("starting", "running"):
         yield
         return
@@ -1300,16 +1320,41 @@ class Handler(BaseHTTPRequestHandler):
                 reasons.pop(file, None) if on else reasons.update({file: "switched off by hand"})
                 save_state()
                 return self.reply(200, {"ok": True})
+        elif rest[:1] == ["plugins"] and is_paper(rec):
+            if method == "GET":
+                return self.reply(200, {"plugins": paper.listing(rec["datadir"])})
+            data = self.body()
+            self.writable(rec, "plugins")
+            if rest == ["plugins"]:
+                if data.get("remove"):
+                    paper.remove(rec["datadir"], data.get("file"))
+                else:
+                    paper.switch(rec["datadir"], data.get("file"), bool(data.get("enabled")))
+            elif rest == ["plugins", "install"]:
+                try:
+                    paper.install(rec["datadir"], data,
+                                  rec["spec"]["disk_gb"] * 1024 ** 3 - safefs.usage_bytes(rec["datadir"]))
+                except presets.InstallError as exc:
+                    raise ApiError(str(exc), 502) from exc
+            else:
+                raise ApiError("unknown endpoint", 404)
+            note_plugins(rec)
+            return self.reply(200, {"ok": True})
         elif rest == ["properties"]:
             if method == "GET":
-                return self.reply(200, {"properties": presets.parse_properties(
-                    safefs.read_text(rec["datadir"], "server.properties"), plain=is_bedrock(rec["spec"]))})
+                return self.reply(200, {"properties": settings_of(rec)})
             if method == "POST":
                 self.writable(rec, "server.properties")
                 changes = self.body()
                 if any(not re.fullmatch(r"[a-z0-9.\-]{1,64}", k) for k in changes):
                     raise ApiError("invalid property name")
+                wait = changes.pop(paper.THROTTLE, None) if is_paper(rec) else None
+                if wait is not None and not re.fullmatch(r"-?\d{1,9}", str(wait)):
+                    raise ApiError("invalid number")
                 with noting_settings(rec):
+                    if wait is not None:
+                        paper.set_throttle(rec["datadir"], str(wait))
+                        rec["throttle"] = str(wait)
                     presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
         elif rest == ["export"] and method == "GET":
@@ -1426,6 +1471,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("not enough disk left on this server", 413)
             with noting_settings(rec, path):
                 safefs.write(base, path, self.rfile, n)
+            if is_paper(rec) and safefs.split(path)[0] == paper.ON and paper.JAR.fullmatch(safefs.split(path)[-1]):
+                note_plugins(rec)
             return self.reply(200, {"ok": True})
         if method == "DELETE":
             safefs.delete(base, path)

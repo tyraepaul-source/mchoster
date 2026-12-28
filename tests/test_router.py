@@ -28,7 +28,8 @@ def route(host, **kw):
 
 class Handshake(unittest.TestCase):
     def test_reads_the_name(self):
-        for sent in ("Play.Example.com", "play.example.com.", "play.example.com\0FML3\0"):
+        for sent in ("Play.Example.com", "play.example.com.", "play.example.com\0FML3\0",
+                     "play.example.com?forge=0", "play.example.com.?a=1\0FML3\0"):
             self.assertEqual(mc.parse_handshake(hello(sent)[1:])[1], "play.example.com")
 
     def test_refuses_nonsense(self):

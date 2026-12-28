@@ -47,7 +47,7 @@
     <div><dt>Uptime</dt><dd data-f="uptime">–</dd></div>
   </dl>
   <nav class="tabs" aria-label="Server">
-    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if key != 'mods' or srv.preset not in WITHOUT_MODS %}
+    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset == 'paper') %}
     <a href="{{ url_for('server_' ~ key, server_id=srv.id) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
     {% endfor %}
   </nav>

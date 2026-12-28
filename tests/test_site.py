@@ -27,6 +27,7 @@ import fleet
 import hosters
 import modpacks
 import billing
+import plugins
 import properties
 import subscriptions
 import theme
@@ -235,6 +236,36 @@ class Settings(unittest.TestCase):
         for bad in ({"light_text": "#ffffff"}, {"dark_bg": "red;}"}, {"accent_on": "1", "accent": "x"}):
             with self.assertRaises(theme.ThemeError):
                 theme.read(bad)
+
+
+class Plugins(unittest.TestCase):
+    @staticmethod
+    def version(vid, games, date, needs=(), kind="release"):
+        return {"id": vid, "version_number": vid, "game_versions": games, "date_published": date, "version_type": kind,
+                "files": [{"primary": True, "filename": f"{vid}.jar", "url": "https://cdn.modrinth.com/x", "hashes": {}}],
+                "dependencies": [{"dependency_type": k, "project_id": p, "version_id": None} for k, p in needs]}
+
+    def test_the_right_version(self):
+        v = self.version
+        rows = [v("old", ["1.20", "1.21"], "1"), v("new", ["1.21"], "2"), v("beta", ["1.21"], "3", kind="beta"),
+                v("future", ["26.1"], "4"), v("snap", ["24w10a"], "5")]
+        pick = lambda mc: (plugins.pick(rows, mc) or {"id": None})["id"]
+        self.assertEqual([pick(mc) for mc in ("1.21", "1.20", "1.21.4", "26.4.1", "1.8")],
+                         ["new", "old", "new", "future", None])
+
+    def test_brings_what_it_needs_once(self):
+        v = self.version
+        world = {"A": v("a", ["1.21"], "1", [("required", "B"), ("required", "C"), ("optional", "X")]),
+                 "B": v("b", ["1.21"], "1", [("required", "C"), ("required", "A")]), "C": v("c", ["1.20"], "1")}
+
+        def get(url, body=None):
+            pid = url.split("/project/")[1].split("/")[0]
+            return [world[pid]] if "/version" in url else {"id": pid, "title": pid}
+        self.addCleanup(setattr, plugins, "_get", plugins._get)
+        plugins._get = get
+        got = plugins.resolve("A", "1.21", set())
+        self.assertEqual([(p["project"], p["fits"]) for p in got], [("C", False), ("B", True), ("A", True)])
+        self.assertEqual([p["project"] for p in plugins.resolve("A", "1.21", {"A", "C"})], ["B", "A"])
 
 
 class CurseForge(unittest.TestCase):

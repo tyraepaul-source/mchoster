@@ -79,7 +79,7 @@ def _string_packet(pid: int, text: str) -> bytes:
 
 def parse_handshake(body: bytes) -> tuple[int, str, int]:
     """(protocol, hostname, next state). The name may carry extra data after a
-    NUL (Forge does this) and a trailing dot (from SRV records)."""
+    NUL (Forge does this) or a question mark and a trailing dot (from SRV records)."""
     pid, at = _take_varint(body, 0)
     protocol, at = _take_varint(body, at)
     size, at = _take_varint(body, at)
@@ -89,7 +89,8 @@ def parse_handshake(body: bytes) -> tuple[int, str, int]:
     state, _ = _take_varint(body, at + size + 2)
     if state not in (1, 2, 3):
         raise BadPacket
-    host = name.split(b"\0")[0].decode("utf-8", "replace").rstrip(".").lower()
+    # CurseForge's own "vanilla" client sends play.example.com?forge=0.
+    host = re.split(r"[\0?]", name.decode("utf-8", "replace").strip())[0].strip().rstrip(".").lower()
     return protocol, host, state
 
 
