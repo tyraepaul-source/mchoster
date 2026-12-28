@@ -15,25 +15,25 @@ for friends, or for paying customers.
 
 ## Get started
 
-You need a Linux machine and a user who can use `sudo`. Everything else is installed for you.
+You need a Linux machine and a user who can use `sudo`. One command
+installs everything and starts it. (If it says `curl` is missing: `sudo apt install curl`.)
 
-**1. Get mchoster and start the site**
+**1. Start the site**
 
 ```sh
-git clone https://github.com/tyraepaul-source/mchoster.git
-cd mchoster
-./start-site
+curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/start-site && bash start-site
 ```
 
-It asks for an admin name and password, then prints the address to open in your browser.
+It puts mchoster in a `mchoster` folder, asks for an admin name and password,
+and prints the address to open in your browser.
 
 **2. Start a hoster**
 
 A *hoster* is a machine that runs Minecraft servers. It can be the same machine as the
-site. On any other machine, run the `git clone` and `cd` lines there first.
+site, if you run this in the same folder as before.
 
 ```sh
-./start-hoster
+curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/start-hoster && bash start-hoster
 ```
 
 It prints an address, a port and a token.
@@ -50,6 +50,7 @@ forward that port on your router, or see [Routing](#routing-domains-without-ngin
 
 ### Good to know
 
+- Prefer git? Clone this repository and run `./start-site` and `./start-hoster` in it.
 - A hoster always keeps 2 threads and 8 GB of RAM for the machine itself, so it needs
   more than 8 GB to run anything.
 - Tried on bare Ubuntu 22.04 and 24.04, Debian 12 and Arch. The site also on Fedora.
@@ -60,6 +61,8 @@ forward that port on your router, or see [Routing](#routing-domains-without-ngin
 
 ## Everyday commands
 
+Run these in the `mchoster` folder.
+
 | | |
 |---|---|
 | `./start-site restart` | also `stop`, `status`, `logs` |
@@ -67,8 +70,8 @@ forward that port on your router, or see [Routing](#routing-domains-without-ngin
 | `./start-hoster token` | a new token, if you lost the old one |
 | `./start-hoster configure` | port, isolation, and what stays free for the machine |
 
-**Updating**: run `git pull` in the folder, then the `restart` commands for what runs on
-that machine. Your settings and servers are kept.
+**Updating**: `./start-site update`, and `./start-hoster update` on every hoster. Your
+settings and servers are kept, and Minecraft keeps running. Update the hosters first.
 
 **After a reboot**: tick **Settings > After a restart** to start the site with its machine,
 and choose under **Hosters > Edit** what each hoster starts: nothing, the servers that were

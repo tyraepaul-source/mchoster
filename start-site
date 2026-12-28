@@ -9,6 +9,7 @@
 #   ./start-site restart            restart, e.g. after an update
 #   ./start-site stop               stop
 #   ./start-site status             is it up?
+#   ./start-site update             get the newest version and restart
 #   ./start-site logs               follow the log
 #   ./start-site autostart on|off   start with the machine (also under Settings)
 set -euo pipefail
@@ -20,6 +21,25 @@ CONFIG="$SITE_DIR/config.json"
 SCREEN_NAME="mchoster-site"
 LOG="$ROOT/logs/site.log"
 VENV="$ROOT/.venv"
+# Downloaded on its own? Then fetch the rest into a folder next to it, and go on there.
+if [[ ! -f "$ROOT/common.sh" ]]; then
+  SELF=start-site HOME_DIR="$ROOT/mchoster"
+  if [[ ! -f "$HOME_DIR/common.sh" ]]; then
+    URL="${MCHOSTER_URL:-https://github.com/tyraepaul-source/mchoster/releases/latest/download/mchoster.tar.gz}"
+    echo "Downloading mchoster to $HOME_DIR ..."
+    if ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
+      AS=(); (( EUID == 0 )) || AS=(sudo)
+      if command -v apt-get >/dev/null; then "${AS[@]}" apt-get update -qq; "${AS[@]}" apt-get install -y -qq curl ca-certificates >/dev/null
+      else echo "Please install curl first." >&2; exit 1; fi
+    fi
+    TMP="$(mktemp)"; trap 'rm -f "$TMP"' EXIT
+    if command -v curl >/dev/null; then curl -fsSL -o "$TMP" "$URL"; else wget -qO "$TMP" "$URL"; fi \
+      || { echo "The download failed. Check the internet connection and try again." >&2; exit 1; }
+    tar -xzf "$TMP" -C "$ROOT"
+    rm -f "$TMP"
+  fi
+  exec "$HOME_DIR/$SELF" "$@"
+fi
 source "$ROOT/common.sh"
 mkdir -p "$ROOT/logs"
 
@@ -113,7 +133,8 @@ case "${1:-start}" in
     # The site starts the router too, but websites shouldn't depend on that.
     find_python
     if [[ "$(setting routing "" | grep -oE "'mode': '(all|minecraft)'")" && ! -e "$ROOT/site-data/router-stopped" ]]; then "$ROOT/start-router" start; fi ;;
+  update)    update start-site ;;
   autostart) autostart "${2:-status}" start-site ;;
   logs)      [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" ;;
-  *)         die "usage: $0 [start|restart|stop|status|logs|autostart on|off]" ;;
+  *)         die "usage: $0 [start|restart|stop|status|logs|update|autostart on|off]" ;;
 esac

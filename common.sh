@@ -122,6 +122,21 @@ except OSError:
     print("127.0.0.1")'
 }
 
+update() {  # SCRIPT
+  if [[ -d "$ROOT/.git" ]]; then
+    need git git
+    git -C "$ROOT" pull --ff-only || die "git could not update this folder"
+  else
+    need curl curl
+    local tmp; tmp="$(mktemp)"
+    say "downloading the newest version ..."
+    curl -fsSL -o "$tmp" "${MCHOSTER_URL:-https://github.com/tyraepaul-source/mchoster/releases/latest/download/mchoster.tar.gz}" \
+      && tar -xzf "$tmp" -C "$ROOT" --strip-components=1 || { rm -f "$tmp"; die "the update could not be downloaded"; }
+    rm -f "$tmp"
+  fi
+  exec "$ROOT/$1" restart
+}
+
 end_screen() {
   is_running || { say "not running"; return 0; }
   screen -S "$SCREEN_NAME" -X quit
