@@ -3,7 +3,7 @@
 {% block title %}{{ plan.name }}{% endblock %}
 {% block width %}narrow{% endblock %}
 {% block content %}
-<div class="head"><div><h1>{{ plan.name }}</h1><p>{{ plan.vcpus|threads|replace("thread", "CPU thread") }}, {{ plan.ram_gb }} GB RAM, {{ plan.disk_gb }} GB disk{% if plan.preset != 'any' %}, running {{ type_label(plan) }}{% endif %}</p></div></div>
+<div class="head"><div><h1>{{ plan.name }}</h1><p>{{ plan.vcpus|threads|replace("thread", "CPU thread") }}, {{ plan.ram_gb }} GB RAM, {{ plan.disk_gb }} GB disk{% if plan.preset != 'any' %}, running {{ type_label(plan) }}{% endif %}{% for line in advertise(plan) %}. {{ line }}{% endfor %}</p></div></div>
 {% if not plan.available %}<div class="note"><span>Every server that can run this plan is full right now. Please try again later.</span></div>
 {% elif plan.limit_reached %}<div class="note"><span>You already have as many of this plan as it allows.</span></div>
 {% else %}

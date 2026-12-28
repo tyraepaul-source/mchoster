@@ -3,9 +3,9 @@
 * ``docker``    - the real thing. Two containers per server:
 
     - ``<id>-net``  a tiny *guard* that owns the network namespace, publishes
-                    the one Minecraft port, and installs firewall rules that
+                    the Minecraft port, and installs firewall rules that
                     refuse every private/LAN address before anything else runs.
-    - ``<id>``      Java, joined to the guard's network. No root, no
+    - ``<id>``      Minecraft (Java or Bedrock), joined to the guard's network. No root, no
                     capabilities, read-only image, hard CPU/RAM/pid caps, and
                     only its own data directory mounted. Lacking NET_ADMIN, it
                     cannot see or change the guard's rules.
@@ -35,7 +35,7 @@ from pathlib import Path
 
 import config as cfg
 
-MC_PORT = 25565
+MC_PORT, BEDROCK_PORT = 25565, 19132
 STOP_TIMEOUT = 75      # seconds a server gets to save its world
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -74,8 +74,13 @@ def heap_mb(spec) -> int:
 
 def java_args(spec, extra=()) -> list[str]:
     heap = heap_mb(spec)
-    return [f"-Xms{heap}M", f"-Xmx{heap}M", *spec.get("flags", []),
+    # Without this, a server that is out of memory may hang instead of stopping.
+    return [f"-Xms{heap}M", f"-Xmx{heap}M", "-XX:+ExitOnOutOfMemoryError", *spec.get("flags", []),
             *spec["launch"], "nogui", *extra]
+
+
+def is_bedrock(spec) -> bool:
+    return spec["preset"] == "bedrock"
 
 
 class Backend:
@@ -112,7 +117,7 @@ class Backend:
 
 # ------------------------------------------------------------------- docker
 
-GUARD_IMAGE = "mchoster-guard:1"
+GUARD_IMAGE = "mchoster-guard:2"
 GUARD_DOCKERFILE = """\
 FROM alpine:3.20
 RUN apk add --no-cache iptables ip6tables
@@ -126,7 +131,7 @@ iptables -P FORWARD DROP
 iptables -P OUTPUT DROP
 iptables -A INPUT -i lo -j ACCEPT
 iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT -p tcp --dport 25565 -j ACCEPT
+for open in ${OPEN:?}; do iptables -A INPUT -p "${open%/*}" --dport "${open#*/}" -j ACCEPT; done
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 \\
@@ -142,6 +147,16 @@ ip6tables -P INPUT DROP 2>/dev/null || true
 iptables -S OUTPUT | grep -q -- '-d 192.168.0.0/16 .*REJECT'
 touch /tmp/ready
 exec sleep infinity
+"""
+
+
+# Mojang's Bedrock server is a plain Linux program. It needs little, but without
+# certificates it can't sign players in and stops itself.
+BEDROCK_IMAGE = "mchoster-bedrock:1"
+BEDROCK_DOCKERFILE = """\
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libcurl4t64 \\
+    && rm -rf /var/lib/apt/lists/*
 """
 
 
@@ -197,7 +212,7 @@ class DockerBackend(Backend):
         return None
 
     def server_port(self, rec):
-        return MC_PORT
+        return BEDROCK_PORT if is_bedrock(rec["spec"]) else MC_PORT
 
     @staticmethod
     def _names(sid):
@@ -223,6 +238,11 @@ class DockerBackend(Backend):
             _docker("pull", "-q", image, timeout=900)
         return image
 
+    def _ensure_bedrock_image(self):
+        if not _docker("images", "-q", BEDROCK_IMAGE).strip():
+            _docker("build", "-q", "-t", BEDROCK_IMAGE, "-", timeout=600, input=BEDROCK_DOCKERFILE)
+        return BEDROCK_IMAGE
+
     _LOCKDOWN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"]
 
     def run_java(self, java, args, cwd, log):
@@ -236,7 +256,11 @@ class DockerBackend(Backend):
         sid, spec = rec["id"], rec["spec"]
         name, net = self._names(sid)
         self.prepare()
-        image = self._ensure_image(spec["java"])
+        bedrock = is_bedrock(spec)
+        image = self._ensure_bedrock_image() if bedrock else self._ensure_image(spec["java"])
+        port = self.server_port(rec)
+        # Bedrock players say hello over TCP and then play over UDP.
+        kinds = ("tcp", "udp") if bedrock else ("tcp",)
         self._remove(sid)
         labels = ["--label", f"mchoster={self.instance}", "--label", f"mchoster.id={sid}"]
         own_ips = own_addresses()
@@ -248,7 +272,8 @@ class DockerBackend(Backend):
                     "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
                     "--dns", "1.1.1.1", "--dns", "9.9.9.9", "--hostname", "minecraft",
                     "-e", f"BLOCK_EXTRA={' '.join(own_ips)}",
-                    "-p", f"{rec['host_port']}:{MC_PORT}/tcp", GUARD_IMAGE)
+                    "-e", "OPEN=" + " ".join(f"{k}/{port}" for k in kinds),
+                    *(a for k in kinds for a in ("-p", f"{rec['host_port']}:{port}/{k}")), GUARD_IMAGE)
             for _ in range(40):
                 if subprocess.run(["docker", "exec", net, "test", "-f", "/tmp/ready"],
                                   capture_output=True).returncode == 0:
@@ -269,7 +294,8 @@ class DockerBackend(Backend):
                     "--log-opt", "max-size=5m", "--log-opt", "max-file=3",
                     "-e", "TZ=UTC", "-e", "HOME=/tmp",
                     "-v", f"{rec['datadir']}:/data", "-w", "/data",
-                    "--entrypoint", "java", image, "-Duser.home=/tmp", *java_args(spec, extra))
+                    *(["-e", "LD_LIBRARY_PATH=/data", "--entrypoint", "/data/bedrock_server", image] if bedrock else
+                      ["--entrypoint", "java", image, "-Duser.home=/tmp", *java_args(spec, extra)]))
         except BackendError:
             self._remove(sid)
             raise
@@ -408,7 +434,8 @@ class ProcessBackend(Backend):
 
     def launch(self, rec, extra=()):
         spec, sid = rec["spec"], rec["id"]
-        cmd = ["java", *java_args(spec, extra)]
+        cmd = ["./bedrock_server"] if is_bedrock(spec) else ["java", *java_args(spec, extra)]
+        env = {**os.environ, "LD_LIBRARY_PATH": "."} if is_bedrock(spec) else None
         if shutil.which("systemd-run"):
             cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                    f"--unit={self._unit(sid)}",
@@ -417,7 +444,7 @@ class ProcessBackend(Backend):
                    "-p", "TasksMax=2048", "--", *cmd]
         with open(log_path(sid), "wb") as logf:
             self._procs[sid] = subprocess.Popen(
-                cmd, cwd=rec["datadir"], stdin=subprocess.PIPE, stdout=logf,
+                cmd, cwd=rec["datadir"], env=env, stdin=subprocess.PIPE, stdout=logf,
                 stderr=subprocess.STDOUT, start_new_session=True)
 
     def command(self, rec, cmd):

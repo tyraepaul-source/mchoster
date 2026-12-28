@@ -14,11 +14,16 @@ The agent is the authority on two things:
 Slow work (installing, starting, stopping) runs in the background: requests
 return at once and the caller watches ``status``:
 
-  provisioning -> starting -> running -> stopping -> stopped
-        |             \\__________|________________-> crashed
+  provisioning -> eula -> starting -> running -> stopping -> stopped
+        |                   \\__________|________________-> crashed
         +-> error (install failed; ``retry`` runs it again)
+  eula: waits for a person to accept Minecraft's EULA. Nothing else accepts it.
+  crashed: a server that had been running is started again, see crash().
   fixing: test starts of a modpack, removing what breaks it (packfix.py)
   copying: files are arriving from another server (mirror.py)
+
+Backups, exports and restoring are *jobs* (backup.py): the game keeps running and
+the status stays what it is.
 
 A *standby* is a live copy of a server that runs elsewhere. It keeps its share of
 the machine free but refuses to start until the site says it is no longer one.
@@ -35,6 +40,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,13 +50,14 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 import backends
+import backup
 import config as cfg
 import mirror
 import packfix
 import presets
 import safefs
 import updater
-from backends import BackendError
+from backends import BackendError, is_bedrock
 
 VERSION = updater.installed()    # read once: what runs, not what is on disk by now
 ACTIVE = ("provisioning", "fixing", "starting", "running", "stopping")
@@ -64,7 +71,9 @@ SERVER_ID = re.compile(r"srv_[0-9a-f]{12}")
 SPEC_KEYS = ("preset", "version", "loader", "loader_version", "vcpus", "ram_gb",
              "disk_gb", "online_mode", "motd", "modpack", "autofix")
 BIG_BODY = 64 << 20              # lists of every file on a server
-FREEZE_LIMIT = 900               # saving never stays off longer than this
+FREEZE_LIMIT = 900               # saving never stays off longer than this, except for a backup
+BACKUP_LIMIT = 3600
+CRASHES, CRASH_SPAN = 3, 600     # this many crashes in this many seconds: stop trying
 
 
 class ApiError(Exception):
@@ -91,6 +100,7 @@ LIVE: dict[str, dict] = {}       # volatile numbers: cpu, memory, players, disk
 OP_LOCKS: dict[str, threading.Lock] = {}
 OP_COUNT: dict[str, int] = {}     # bumped after each operation, see monitor()
 CANCEL: set[str] = set()         # servers whose repair should stop
+JOBS: dict[str, backup.Job] = {}
 BACKEND: backends.Backend | None = None
 
 
@@ -124,6 +134,10 @@ def public(rec) -> dict:
     out["standby"] = bool(rec.get("standby"))
     out["spec"] = {k: rec["spec"].get(k) for k in SPEC_KEYS}
     out["live"] = LIVE.get(rec["id"], {})
+    job, last = JOBS.get(rec["id"]), rec.get("backup") or {}
+    out["job"] = job.public() if job else None
+    out["backup"] = {k: last.get(k) for k in ("at", "ok", "error", "result")} if last else None
+    out["crash"] = rec.get("crash")
     return out
 
 
@@ -186,10 +200,11 @@ def alloc_port() -> int:
     for port in range(*cfg.MC_PORT_RANGE):
         if port in used:
             continue
-        with socket.socket() as s:
+        with socket.socket() as s, socket.socket(type=socket.SOCK_DGRAM) as u:    # Bedrock needs both
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("0.0.0.0", port))
+                u.bind(("0.0.0.0", port))
                 return port
             except OSError:
                 continue
@@ -239,6 +254,28 @@ def do_install(rec, curseforge_key=None):
         say(f"Installation failed: {exc}")
         raise
     update(rec, installed=True, phase=None)
+    if rec.get("eula"):
+        first_start(rec)
+    else:
+        update(rec, status="eula")
+
+
+def accept_eula(rec):
+    """Someone pressed the button. A Bedrock server is only downloaded after that,
+    because Mojang asks for it before the download."""
+    with LOCK:
+        require_room(rec["spec"], excluding=rec["id"])
+        if rec.get("installed"):
+            in_background(rec, first_start)
+            update(rec, status="starting", eula=True, error=None)
+        else:
+            in_background(rec, do_install)
+            update(rec, status="provisioning", eula=True, error=None, phase="Preparing")
+
+
+def first_start(rec):
+    if not is_bedrock(rec["spec"]):
+        presets.set_eula(Path(rec["datadir"]), True)
     if rec["spec"]["preset"] == "modpack" and rec["spec"].get("autofix"):
         # An author's own server pack is only touched if it fails to start.
         official = bool((rec["spec"].get("modpack") or {}).get("manifest_url"))
@@ -280,12 +317,39 @@ def do_fix(rec, client_only=True):
         update(rec, status="crashed", phase=None, error=rec["packfix"]["summary"])
 
 
+def public_address(rec) -> str:
+    """Bedrock tells players which address to play on, as a number. Whatever name the
+    site gives out, or else this machine's address on the network."""
+    try:
+        if rec.get("public_host"):
+            return socket.getaddrinfo(rec["public_host"], None, socket.AF_INET)[0][4][0]
+    except OSError:
+        log(f"{rec['id']}: {rec['public_host']} can't be looked up")
+    with socket.socket(type=socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("1.1.1.1", 9))         # sends nothing, only picks the way out
+            return s.getsockname()[0]
+        except OSError:
+            return ""
+
+
 def do_start(rec):
+    port = BACKEND.server_port(rec)
     # The owner may have edited these; the port mapping depends on them.
-    presets.set_properties(Path(rec["datadir"]), {
-        "server-port": BACKEND.server_port(rec), "server-ip": ""})
+    must = {"server-port": port, "server-ip": ""}
     # Set before launching: the monitor skips servers whose op lock is held.
     update(rec, status="starting", error=None, phase=None, started_at=now_iso())
+    if is_bedrock(rec["spec"]):
+        try:
+            presets.update_bedrock(rec["spec"], Path(rec["datadir"]), lambda text: rec.update(phase=text))
+        except (presets.InstallError, safefs.FsError, OSError, KeyError, ValueError) as exc:
+            log(f"{rec['id']}: not updated: {exc}")     # the version it has still works
+        safefs.make_runnable(rec["datadir"], "bedrock_server")    # copies don't carry that along
+        # LAN visibility is what makes it answer when asked for its status.
+        must |= {"server-public-ip": public_address(rec), "enable-lan-visibility": "true",
+                 "server-udp-ports": f"{rec['host_port']}:{port}"}
+        update(rec, phase=None)
+    presets.set_properties(Path(rec["datadir"]), must, plain=is_bedrock(rec["spec"]))
     BACKEND.launch(rec)
 
 
@@ -307,6 +371,15 @@ def action(rec, name, body):
         raise ApiError("this is a live copy of another server - unlink it first", 409)
     if status == "copying":
         raise ApiError("the server is still being copied", 409)
+    if body.get("public_host"):
+        rec["public_host"] = str(body["public_host"])[:253]
+    if name == "eula" or status == "eula":
+        if name != status:
+            raise ApiError("Minecraft's EULA has to be accepted first" if status == "eula" else
+                           "Minecraft's EULA is already accepted", 409)
+        return accept_eula(rec)
+    if name in ("start", "stop", "restart", "retry"):
+        rec.pop("crashes", None)              # a person takes over
     if name == "retry":
         if rec.get("installed"):
             raise ApiError("the server is already installed", 409)
@@ -324,7 +397,7 @@ def action(rec, name, body):
         rec["phase"] = "Stopping"
         return
     if name == "fix":
-        if rec["spec"]["preset"] in ("vanilla", "paper"):
+        if rec["spec"]["preset"] in presets.WITHOUT_MODS:
             raise ApiError("this server has no mods", 409)
         if status in ACTIVE:
             raise ApiError("stop the server first", 409)
@@ -370,19 +443,23 @@ def create(body) -> dict:
     for k in ("version", "loader_version"):
         if spec[k] and not re.fullmatch(r"[\w.+\-]{1,64}", str(spec[k])):
             raise ApiError(f"invalid {k}")
-    if spec["preset"] != "modpack" and not spec["version"]:
+    if spec["preset"] not in ("modpack", "bedrock") and not spec["version"]:
         raise ApiError("a Minecraft version is required")
     with LOCK:
         if sid in SERVERS:
             return SERVERS[sid]     # the site retried a request we already took
         require_room(spec)
         rec = {"id": sid, "owner": body.get("owner"), "listing_id": body.get("listing_id"),
-               "spec": spec, "status": "provisioning", "phase": "Preparing",
+               "spec": spec, "status": "provisioning", "phase": "Preparing", "eula": False,
+               "public_host": str(body.get("public_host") or "")[:253],
                "host_port": alloc_port(), "datadir": str(cfg.data_root() / sid),
                "created_at": now_iso(), "started_at": None, "error": None, "installed": False}
+        if spec["preset"] == "bedrock":
+            rec.update(status="eula", phase=None)
         SERVERS[sid] = rec
         save_state()
-    in_background(rec, do_install, body.get("curseforge_key"))
+    if rec["status"] == "provisioning":
+        in_background(rec, do_install, body.get("curseforge_key"))
     return rec
 
 
@@ -412,7 +489,8 @@ def create_copy(body) -> dict:
         # A plain copy is not started, so for now it only needs disk.
         require_room(spec if standby else {**spec, "vcpus": 0, "ram_gb": 0})
         rec = {"id": sid, "owner": body.get("owner"), "listing_id": body.get("listing_id"),
-               "spec": spec, "status": "copying", "phase": None, "standby": standby,
+               "spec": spec, "status": "copying", "phase": None, "standby": standby, "eula": True,
+               "public_host": str(body.get("public_host") or "")[:253],
                "host_port": alloc_port(), "datadir": str(cfg.data_root() / sid),
                "created_at": now_iso(), "started_at": None, "error": None, "installed": False}
         SERVERS[sid] = rec
@@ -437,7 +515,7 @@ def receiving(rec, fn, *args):
 def finish_copy(rec, fix_report, loose):
     mirror.apply(rec, loose)
     # Whatever ended its last run, these are new files.
-    changes = {"installed": True, "phase": None, "status": "stopped", "error": None}
+    changes = {"installed": True, "phase": None, "status": "stopped", "error": None, "touched": time.time_ns()}
     if isinstance(fix_report, dict):
         changes["packfix"] = fix_report
     update(rec, **changes)
@@ -458,22 +536,32 @@ SAVE_OFF = re.compile(r"\]: (Automatic saving is now disabled|Saving is already 
 SAVED = re.compile(r"\]: Saved the (game|world)\b")
 
 
-def freeze(rec, on) -> dict:
+BEDROCK_READY = "Files are now ready to be copied"
+
+
+def freeze(rec, on, limit=FREEZE_LIMIT) -> dict:
     """Have a running server write everything out and then leave its files alone
-    while they are copied. Undone by the monitor if nobody does."""
+    while they are copied. Undone by the monitor if nobody does. Bedrock also says
+    how much of each file counts: {"lengths": {path: bytes}}."""
     if rec["status"] in ("starting", "stopping", "provisioning", "fixing"):
         raise ApiError(f"the server is busy ({rec['status']})", 409)
     if rec["status"] != "running":
         rec.pop("frozen", None)
         return {"running": False}
     if not on:
-        BACKEND.command(rec, "save-on")
+        BACKEND.command(rec, "save resume" if is_bedrock(rec["spec"]) else "save-on")
         rec.pop("frozen", None)
         save_state()
         return {"running": True}
-    update(rec, frozen=time.time() + FREEZE_LIMIT)
+    update(rec, frozen=time.time() + limit)
     if BACKEND.name == "simulated":
         return {"running": True}
+    if is_bedrock(rec["spec"]):
+        lengths = freeze_bedrock(rec)
+        if lengths:
+            return {"running": True, "lengths": lengths}
+        freeze(rec, False)
+        raise ApiError("the server didn't confirm that it saved its world", 409)
 
     def last_off():
         lines = BACKEND.tail(rec, 2000)
@@ -496,9 +584,189 @@ def freeze(rec, on) -> dict:
     raise ApiError("the server didn't confirm that it saved its world", 409)
 
 
+def freeze_bedrock(rec) -> dict | None:
+    def answers():
+        lines = BACKEND.tail(rec, 2000)
+        return [lines[i + 1] for i in range(len(lines) - 1) if BEDROCK_READY in lines[i]], len(lines)
+    before = len(answers()[0])
+    BACKEND.command(rec, "save hold")
+    deadline = time.time() + 90
+    while time.time() < deadline and rec["status"] == "running":
+        time.sleep(1)
+        BACKEND.command(rec, "save query")
+        time.sleep(1)
+        found = answers()[0]
+        # The log is cut at 2000 lines, so the count may also have gone down.
+        if found and len(found) != before:
+            return {f"worlds/{path}": int(size) for path, _, size in
+                    (part.strip().rpartition(":") for part in found[-1].split(", ")) if size.isdigit()}
+    return None
+
+
+def touch(rec):
+    """Somebody did something: played, sent a command, changed a file. A server's files
+    change all the time by themselves, so this is what decides if a backup is due."""
+    update(rec, touched=time.time_ns())
+
+
+def activity(rec) -> str:
+    """The same as at the last backup if nobody did anything since."""
+    players = LIVE.get(rec["id"], {}).get("players")
+    if rec["status"] == "running" and (players is None or players["online"]):
+        return f"playing {time.time_ns()}"      # or it doesn't say how many are playing
+    return str(rec.get("touched", 0))
+
+
+# --------------------------------------------------------------------- jobs
+
+def begin_job(rec, kind, text, fn):
+    """Run fn(job) in the background, one job per server."""
+    if not rec.get("installed") or rec.get("standby") or rec["status"] not in ("running", "stopped", "crashed"):
+        raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+
+    def run(job):
+        try:
+            fn(job)
+        except backup.Cancelled:
+            pass
+        except Exception as exc:
+            if not isinstance(exc, (ApiError, BackendError, safefs.FsError)):
+                log(traceback.format_exc())
+            text = str(exc) if isinstance(exc, (ApiError, BackendError, safefs.FsError)) else \
+                f"something went wrong ({exc})"
+            log(f"{rec['id']}: {kind}: {text}")
+            if rec["id"] in SERVERS:
+                if kind == "backup":
+                    update(rec, backup={**(rec.get("backup") or {}), "at": int(time.time()), "ok": False,
+                                        "result": None, "error": text[:500]})
+                else:
+                    update(rec, error=f"{'The export failed' if kind == 'export' else 'Not restored'}: {text}"[:800])
+        finally:
+            JOBS.pop(rec["id"], None)
+    with LOCK:
+        if rec["id"] in JOBS:
+            raise ApiError(f"the server is busy ({JOBS[rec['id']].text.lower()}) - try again in a moment", 409)
+        if kind != "restore" and rec.get("frozen"):
+            raise ApiError("the server is busy (it is being copied) - try again in a moment", 409)
+        job = JOBS[rec["id"]] = backup.Job(rec, kind, text, run)
+    job.start()
+
+
+def snapshot(rec, job, leave, use):
+    """use(contents, lengths) while the server's files hold still."""
+    moment = lambda: (rec["status"], rec.get("started_at"))
+    before = moment()
+    held = freeze(rec, True, BACKUP_LIMIT)
+    try:
+        found = backup.contents(rec["datadir"], leave)
+        lengths = held.get("lengths") or {}
+        if lengths:                            # of its worlds, only what Bedrock named
+            found["files"] = {p: m for p, m in found["files"].items()
+                              if p in lengths or not p.startswith("worlds/")
+                              or "/".join(p.split("/")[:2]) not in {"/".join(q.split("/")[:2]) for q in lengths}}
+        result = use(found, lengths)
+        if moment() != before:
+            raise ApiError("the server was started or stopped in the middle of it", 409)
+        return result
+    finally:
+        if held["running"]:
+            if moment() == before:
+                freeze(rec, False)
+            else:                              # a new run saves by itself again
+                update(rec, frozen=None)
+
+
+def start_backup(rec, body):
+    kind = "manual" if body.get("kind") == "manual" else "auto"
+    server, out = bool(body.get("server")), bool(body.get("outside"))
+    keep, unless = int(body.get("keep", 2)), body.get("unless")
+    if not server and not out:
+        raise ApiError("choose where the backup should go")
+
+    def run(job):
+        last = rec.get("backup") or {}
+
+        def use(found, lengths):
+            now, files = activity(rec), backup.mark(found)
+            quiet = now == unless and (not server or backup.on_server(rec))
+            # Once a day, go by the files: something may have been changed on the machine itself.
+            if quiet and (files == last.get("files") or time.time() - last.get("made", 0) < 24 * 3600):
+                return {"result": "same"}
+            made = backup.make(rec, found, kind, server, out, keep, last.get("ratio", 1), lengths,
+                               job.progress, job.stop.is_set)
+            return {"result": "made", "mark": now, "files": files, "made": int(time.time()), "name": made["name"], "size": made["size"],
+                    "ratio": round(made["size"] / max(1, made["raw"]), 3)}
+        try:
+            done = snapshot(rec, job, backup.LEFT_OUT, use)
+        except ApiError:
+            newest = next(iter(backup.on_server(rec)), None)
+            if newest and server and newest["at"] >= job.began:
+                backup.remove(rec, newest["name"])           # half of one moment, half of another
+                backup.remove(rec, newest["name"], True)
+            raise
+        if server:
+            backup.prune(rec, keep)
+        LIVE.setdefault(rec["id"], {})["disk_bytes"] = safefs.usage_bytes(rec["datadir"])
+        update(rec, backup={**last, **done, "at": int(time.time()), "ok": True, "error": None})
+    begin_job(rec, "backup", "Making a backup", run)
+
+
+def start_export(rec, body):
+    def run(job):
+        again = rec["status"] == "running" and body.get("stop")
+        if again:
+            holding(rec, do_stop)
+        try:
+            snapshot(rec, job, backup.NOT_EXPORTED, lambda found, lengths: backup.export(
+                rec, found, lengths, job.progress, job.stop.is_set))
+        finally:
+            if again and rec["status"] == "stopped" and rec["id"] in SERVERS:
+                holding(rec, do_start)
+    begin_job(rec, "export", "Exporting the server", run)
+
+
+def start_restore(rec, body):
+    name, out = str(body.get("name")), bool(body.get("outside"))
+    backup.open_backup(rec, name, out)[0].close()
+
+    def run(job):
+        backup.unpack(rec, name, out, job.progress, job.stop.is_set)
+
+        def trade(rec):
+            again = rec["status"] in ("starting", "running")
+            if again:
+                do_stop(rec)
+            backup.swap(rec)
+            touch(rec)
+            update(rec, error=None, crash=None)
+            if again:
+                do_start(rec)
+        holding(rec, trade)
+        if out:
+            backup.remove(rec, name, True)
+    begin_job(rec, "restore", "Restoring a backup", run)
+
+
+def holding(rec, fn):
+    """Run fn as the one operation on this server, from a job."""
+    lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
+    if not lock.acquire(timeout=120):
+        raise ApiError(f"the server is busy ({rec['status']})", 409)
+    try:
+        if rec["id"] not in SERVERS:
+            raise backup.Cancelled
+        fn(rec)
+    except BackendError:
+        update(rec, status="stopped")
+        raise
+    finally:
+        OP_COUNT[rec["id"]] = OP_COUNT.get(rec["id"], 0) + 1
+        lock.release()
+
+
 def thaw_forgotten():
     for rec in list(SERVERS.values()):
-        if rec.get("frozen") and time.time() > rec["frozen"] and idle(rec):
+        if rec.get("frozen") and time.time() > rec["frozen"] and idle(rec) and rec["id"] not in JOBS:
             log(f"{rec['id']}: saving was left off, turning it back on")
             try:
                 freeze(rec, False)
@@ -508,6 +776,11 @@ def thaw_forgotten():
 
 def delete(rec):
     CANCEL.add(rec["id"])
+    if job := JOBS.get(rec["id"]):
+        job.stop.set()
+        job.join(20)
+        if job.is_alive():
+            raise ApiError(f"the server is busy ({job.text.lower()}) - try again in a moment", 409)
     lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
     if not lock.acquire(timeout=20):
         raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
@@ -515,6 +788,7 @@ def delete(rec):
         BACKEND.destroy(rec)
         shutil.rmtree(rec["datadir"], ignore_errors=True)
         mirror.discard(rec["id"])
+        backup.discard(rec["id"])
         with LOCK:
             SERVERS.pop(rec["id"], None)
             LIVE.pop(rec["id"], None)
@@ -561,6 +835,18 @@ def ping(port: int, timeout=2.0) -> dict | None:
         return None
 
 
+def probe(rec) -> dict | None:
+    """What the server says about itself, or None if it doesn't answer."""
+    if not is_bedrock(rec["spec"]):
+        return ping(rec["host_port"])
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{rec['host_port']}/v1/join", timeout=2) as resp:
+            data = json.loads(resp.read(1 << 16) or b"{}")
+        return {"players": {"online": int(data["players"]), "max": int(data["maxPlayers"])}}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def shutting_down() -> bool:
     """Servers that stop because the machine goes down still count as running,
     so that they start again with it."""
@@ -580,9 +866,13 @@ def check(rec, state):
         if BACKEND.name == "simulated":
             info = {"players": {"online": 0, "max": 20}}
         else:
-            info = ping(rec["host_port"])
+            info = probe(rec)
         if info:
             p = info.get("players") or {}
+            was = (live.get("players") or {}).get("online")
+            if p.get("online") or was:
+                if not p.get("online") or time.time_ns() - rec.get("touched", 0) > 60 * 10 ** 9:
+                    touch(rec)
             live["players"] = {"online": p.get("online", 0), "max": p.get("max", 0),
                                "names": [x.get("name", "") for x in (p.get("sample") or [])][:20]}
         if status == "running":
@@ -590,7 +880,7 @@ def check(rec, state):
         # Owners can disable status replies, so accept the log line as well.
         # A ping alone may be answered before the world has loaded.
         ready = (info and (info.get("players") or {}).get("max")) \
-            or any(packfix.DONE.search(ln) for ln in BACKEND.tail(rec, 400))
+            or any(packfix.DONE.search(ln) or "] Server started." in ln for ln in BACKEND.tail(rec, 400))
         if ready:
             update(rec, status="running", error=None)
         elif status != "starting":
@@ -610,17 +900,44 @@ def check(rec, state):
             return
         if status != "stopping" and shutting_down():
             return
-        if state and state["oom"]:
-            update(rec, status="crashed", error="The server ran out of memory. Try fewer "
-                   "plugins or mods, or a plan with more RAM.")
+        if state and (state["oom"] or state["exit"] == 3
+                      and any("OutOfMemoryError" in ln for ln in BACKEND.tail(rec, 400))):
+            crash(rec, "The server ran out of memory. Try fewer plugins or mods, or more RAM.")
         elif state and state["exit"] not in (0, 143):
-            update(rec, status="crashed", error=f"The server stopped unexpectedly "
-                   f"(exit code {state['exit']}). The console shows its last output.")
+            crash(rec, f"The server stopped unexpectedly (exit code {state['exit']}). "
+                       "The console shows its last output.")
         elif status == "starting":
             update(rec, status="crashed", error="The server exited while starting up. "
                    "The console shows its last output.")
         else:
             update(rec, status="stopped", error=None)
+
+
+def crash(rec, why):
+    """Start a server again that was running, unless it keeps crashing. One that never
+    came up has a problem that another try won't solve."""
+    now = time.time()
+    recent = [t for t in rec.get("crashes") or [] if now - t < CRASH_SPAN] + [now]
+    was_up = rec["status"] == "running" or len(recent) > 1
+    again = was_up and len(recent) < CRASHES
+    log(f"{rec['id']}: crashed ({len(recent)} in a row): {why}")
+    if was_up and not again:
+        why += f" It crashed {len(recent)} times within {CRASH_SPAN // 60} minutes, so it was not started again."
+    update(rec, status="crashed", error=why, crashes=recent, again=again,
+           crash={"at": int(now), "why": why} if again else None)
+
+
+def start_crashed():
+    for rec in list(SERVERS.values()):
+        if rec.get("again") and rec["status"] == "crashed" and idle(rec) and not rec.get("standby"):
+            rec["again"] = False
+            try:
+                with LOCK:
+                    require_room(rec["spec"], excluding=rec["id"], disk=False)
+                    in_background(rec, do_start)
+                    update(rec, status="starting", error=None)
+            except ApiError as exc:
+                update(rec, crash=None, error=f"{rec['error']} It could not be started again: {exc}")
 
 
 def idle(rec) -> bool:
@@ -650,6 +967,7 @@ def monitor():
                     lock.release()
             list(pool.map(visit, before))
             thaw_forgotten()
+            start_crashed()
             up = [sid for sid, s in states.items() if s["running"] and sid in SERVERS]
             for sid, numbers in BACKEND.stats(up).items():
                 LIVE.setdefault(sid, {}).update(numbers)
@@ -663,11 +981,15 @@ def monitor():
 
 def check_disks():
     for rec in list(SERVERS.values()):
-        used = safefs.usage_bytes(rec["datadir"])
+        used, allowed = safefs.usage_bytes(rec["datadir"]), rec["spec"]["disk_gb"] * 1024 ** 3
+        # Backups may be in the way of the server, but must never stop it.
+        while used > allowed and rec["id"] not in JOBS and backup.drop_oldest_automatic(rec):
+            log(f"{rec['id']}: out of disk, removed its oldest automatic backup")
+            used = safefs.usage_bytes(rec["datadir"])
         if rec["id"] not in SERVERS:
             continue
         LIVE.setdefault(rec["id"], {})["disk_bytes"] = used
-        if used > rec["spec"]["disk_gb"] * 1024 ** 3 and rec["status"] == "running":
+        if used > allowed and rec["status"] == "running":
             log(f"{rec['id']}: over its disk allowance, stopping")
             try:
                 in_background(rec, do_stop, "Stopped: the server used more than its "
@@ -676,6 +998,7 @@ def check_disks():
             except ApiError:
                 pass
     mirror.leftovers(SERVERS)
+    backup.tidy(SERVERS)
     uploads = cfg.data_root() / ".uploads"
     for f in uploads.glob("*") if uploads.exists() else ():
         if time.time() - f.stat().st_mtime > UPLOAD_TTL:
@@ -687,6 +1010,11 @@ def resume():
     picked up; servers that were up but whose container is gone start again."""
     states = BACKEND.states()
     for rec in list(SERVERS.values()):
+        if rec.get("frozen"):                      # by something this restart has ended
+            rec["frozen"] = min(rec["frozen"], time.time() + 30)
+        if (backup._restoring(rec["id"]) / "swapping").exists():
+            log(f"{rec['id']}: a restore was cut short, putting the files back")
+            backup.swap_back(rec)
         if rec["status"] == "provisioning":
             update(rec, status="error", phase=None,
                    error="The hoster restarted during installation. Use Retry to run it again.")
@@ -741,9 +1069,11 @@ def update_self(version):
         raise ApiError(f"this hoster already runs {VERSION}", 409)
     with LOCK:
         busy = [r for r in SERVERS.values() if r["status"] in ("provisioning", "fixing", "stopping")
-                or not idle(r)]
+                or not idle(r) or r["id"] in JOBS]
         if busy:
-            raise ApiError(f"a server is busy ({busy[0]['status']}) - try again when that is done", 409)
+            job = JOBS.get(busy[0]["id"])
+            raise ApiError(f"a server is busy ({job.text.lower() if job else busy[0]['status']}) - "
+                           "try again when that is done", 409)
         try:
             updater.begin("hoster", version)
         except updater.UpdateError as exc:
@@ -771,7 +1101,7 @@ def set_startup(mode):
 def is_protected(rel: str) -> bool:
     parts = safefs.split(rel)
     return bool(parts) and (parts[0] in ("libraries", "versions") or (len(parts) == 1 and parts[0] in (
-        "server.jar", "fabric-server-launch.jar", "eula.txt")))
+        "server.jar", "fabric-server-launch.jar", "eula.txt", "bedrock_server")))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -902,6 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
                 if rec["status"] not in ("starting", "running"):
                     raise ApiError("the server is not running", 409)
                 BACKEND.command(rec, cmd)
+                touch(rec)
                 return self.reply(200, {"ok": True})
         elif rest == ["files"] and method == "GET":
             return self.reply(200, {"entries": [
@@ -912,6 +1243,17 @@ class Handler(BaseHTTPRequestHandler):
         elif rest == ["folder"] and method == "POST":
             self.writable(rec, q.get("path", ""))
             safefs.mkdir(rec["datadir"], q.get("path", ""))
+            return self.reply(200, {"ok": True})
+        elif rest in (["rename"], ["copy"]) and method == "POST":
+            data = self.body()
+            src, dst = str(data.get("from", "")), str(data.get("to", ""))
+            self.writable(rec, src if rest == ["rename"] else "")
+            self.writable(rec, dst)
+            if rest == ["rename"]:
+                safefs.rename(rec["datadir"], src, dst)
+            else:
+                safefs.copy(rec["datadir"], src, dst,
+                            rec["spec"]["disk_gb"] * 1024 ** 3 - safefs.usage_bytes(rec["datadir"]))
             return self.reply(200, {"ok": True})
         elif rest == ["mods"]:
             if method == "GET":
@@ -935,13 +1277,13 @@ class Handler(BaseHTTPRequestHandler):
         elif rest == ["properties"]:
             if method == "GET":
                 return self.reply(200, {"properties": presets.parse_properties(
-                    safefs.read_text(rec["datadir"], "server.properties"))})
+                    safefs.read_text(rec["datadir"], "server.properties"), plain=is_bedrock(rec["spec"]))})
             if method == "POST":
                 self.writable(rec, "server.properties")
                 changes = self.body()
                 if any(not re.fullmatch(r"[a-z0-9.\-]{1,64}", k) for k in changes):
                     raise ApiError("invalid property name")
-                presets.set_properties(Path(rec["datadir"]), changes)
+                presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
         elif rest == ["export"] and method == "GET":
             if not rec.get("installed"):
@@ -970,12 +1312,52 @@ class Handler(BaseHTTPRequestHandler):
             receiving(rec, finish_copy, data.get("packfix"), bool(data.get("loose")))
             return self.reply(200, public(rec))
         elif rest == ["freeze"] and method == "POST":
+            if job := JOBS.get(rec["id"]):
+                raise ApiError(f"the server is busy ({job.text.lower()}) - try again in a moment", 409)
             return self.reply(200, freeze(rec, bool(self.body().get("on"))))
+        elif rest == ["backups"]:
+            if method == "GET":
+                return self.reply(200, {"backups": backup.on_server(rec), "export": backup.exported(rec),
+                                        "last": rec.get("backup")})
+            if method == "POST":
+                body = self.body()
+                refuse_while_updating()
+                start_backup(rec, body)
+                return self.reply(202, {"ok": True})
+        elif rest == ["backup"]:
+            name, out = q.get("name", ""), bool(q.get("outside"))
+            if method == "GET":
+                return self.send_file(*backup.open_backup(rec, name, out))
+            if method == "DELETE":
+                backup.remove(rec, name, out)
+                return self.reply(200, {"ok": True})
+            if method == "PUT":                    # one the site kept, on its way back
+                if not backup.NAME.fullmatch(name):
+                    raise ApiError("invalid name")
+                n = self.length(1 << 50)
+                if n > backup.machine_room():
+                    raise ApiError("the hoster's disk is too full for this backup", 413)
+                backup.outside(rec["id"]).mkdir(parents=True, exist_ok=True)
+                safefs.write(backup.outside(rec["id"]), name, self.rfile, n)
+                return self.reply(200, {"ok": True})
+        elif rest == ["restore"] and method == "POST":
+            body = self.body()
+            refuse_while_updating()
+            start_restore(rec, body)
+            return self.reply(202, {"ok": True})
+        elif rest == ["exported"]:
+            if method == "GET":
+                return self.send_file(*safefs.open_read(backup.outside(rec["id"]), "export.zip"))
+            if method == "POST":
+                body = self.body()
+                refuse_while_updating()
+                start_export(rec, body)
+                return self.reply(202, {"ok": True})
         elif rest == ["standby"] and method == "POST":
             data = self.body()
             set_standby(rec, bool(data.get("on")), data.get("listing_id"))
             return self.reply(200, public(rec))
-        elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "restart", "retry", "fix"):
+        elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "restart", "retry", "fix", "eula"):
             body = self.body()
             refuse_while_updating()
             action(rec, rest[0], body)
@@ -990,23 +1372,25 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("this is a live copy, so changes belong on the original", 409)
         if is_protected(path):
             raise ApiError("this file is managed by mchoster and can't be changed", 403)
+        touch(rec)
+
+    def send_file(self, fh, size):
+        with fh:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            # The file may grow or shrink meanwhile: send exactly `size`.
+            left = size
+            while left and (chunk := fh.read(min(safefs.CHUNK, left))):
+                self.wfile.write(chunk)
+                left -= len(chunk)
 
     def file_route(self, method, rec, path):
         base = rec["datadir"]
         if method == "GET":
-            fh, size = safefs.open_read(base, path)
-            with fh:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(size))
-                self.send_header("Connection", "close")
-                self.end_headers()
-                # The file may grow or shrink meanwhile: send exactly `size`.
-                left = size
-                while left and (chunk := fh.read(min(safefs.CHUNK, left))):
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
-            return
+            return self.send_file(*safefs.open_read(base, path))
         self.writable(rec, path)
         if method == "PUT":
             n = self.length(MAX_FILE)

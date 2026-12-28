@@ -20,10 +20,13 @@ config.update(mode="public", registration_open=True, stripe_secret="sk", stripe_
 
 import app as site
 import auth
+import backups
 import db
 import fleet
 import hosters
 import modpacks
+import properties
+import theme
 
 auth.ITERATIONS = 1000
 CAP = {"available_threads": 8, "available_ram_gb": 32, "available_disk_gb": 100, "isolated": True,
@@ -90,6 +93,87 @@ class Status(Base):
         self.assertEqual(fleet.describe(row)["status"], "missing")
         fleet._snap[hid]["ok"] = False
         self.assertEqual(fleet.describe(row)["status"], "unreachable")
+
+
+class Backups(Base):
+    def test_plans_only_mention_what_they_include(self):
+        say = lambda a, b: backups.advertise({"backups": a, "site_backups": b})
+        self.assertEqual(say(0, 0), [])
+        self.assertEqual(say(2, 0), ["2 automatic backups"])
+        self.assertEqual(len(say(1, -1)), 2)
+        self.assertIn("Unlimited", say(-1, 0)[0])
+
+    def server(self, owner, **more):
+        row = dict(user_id=owner, hoster_id=self.hid, hoster_server_id="srv_x", name="My Server", preset="vanilla",
+                   version="1", vcpus=1, ram_gb=1, disk_gb=1, status="stopped", created_at="2020-01-01 00:00:00", **more)
+        return db.run(f"INSERT INTO servers ({','.join(row)}) VALUES ({','.join('?' * len(row))})", *row.values()).lastrowid
+
+    def test_who_decides_what(self):
+        self.hid = self.hoster(version="0.6.0")
+        a, _ = self.user("alice"), self.user("root", "superadmin")
+        sid = self.server(a, backups=2, site_backups=0)
+        get = lambda: db.one("SELECT * FROM servers WHERE id=?", sid)
+        self.post(self.client("alice"), f"/servers/{sid}/backup-settings", every=60, backups=-1, site_backups=9,
+                  backup_dir="/tmp")
+        self.assertEqual((get()["backups"], get()["site_backups"], get()["backup_dir"]), (2, 0, ""))
+        self.assertEqual((backups.settings(get())["auto"], backups.settings(get())["every"]), (False, 60))
+        self.assertFalse(backups._due(get()))
+        self.assertEqual(self.post(self.client("alice"), "/admin/settings/backups", backup_dir="/tmp").status_code, 403)
+        self.post(self.client("root"), f"/servers/{sid}/backup-settings", auto=1, every=30, backups=0, site_backups=-1,
+                  backup_dir="")
+        self.assertEqual((backups.places(get()), backups._due(get())), ((False, True), True))
+
+    def test_kept_here(self):
+        self.hid = self.hoster(version="0.6.0")
+        sid = self.server(self.user("alice"), site_backups=2)
+        drive = Path(TMP.name, "drive")
+        drive.mkdir(exist_ok=True)
+        row = {**db.one("SELECT * FROM servers WHERE id=?", sid), "backup_dir": str(drive)}
+        with self.assertRaises(backups.BackupError):          # not prepared: maybe nothing is mounted there
+            backups.folder(row)
+        self.assertEqual(backups.clean_folder(str(drive)), str(drive.resolve()))
+        for bad in ("x", "/", str(config.PROJECT_DIR / "site"), "/nope/nope/nope"):
+            with self.assertRaises(backups.BackupError, msg=bad):
+                backups.clean_folder(bad)
+        self.assertEqual(backups.folder(row).name, f"{sid}-my-server")
+        for i, kind in enumerate(("manual", "auto", "auto", "auto")):
+            path = backups.folder(row) / f"{i}.zip"
+            path.write_text("x")
+            db.run("INSERT INTO backups (server_id,name,path,size,at,kind) VALUES (?,?,?,1,?,?)", sid, path.name,
+                   str(path), i, kind)
+        backups._prune(row)
+        self.assertEqual([r["name"] for r in backups.on_site(sid)], ["3.zip", "0.zip"])
+        folder = backups.folder({**row, "name": "Other"})     # renamed: same folder
+        backups.remove_all(sid)
+        self.assertFalse(folder.exists())
+        self.assertTrue(drive.exists())
+
+
+class Settings(unittest.TestCase):
+    KNOWN = {"motd": "Hi", "pvp": "true", "hardcore": "false", "max-players": "20", "server-port": "25565",
+             "brand-new": "true", "level-type": "custom:x", "view-distance": "10"}
+
+    def test_every_setting_is_there(self):
+        main, more = properties.fields(self.KNOWN, "paper")
+        self.assertLessEqual(set(self.KNOWN), {f["key"] for f in main + more})
+        self.assertEqual({f["key"]: f["kind"] for f in more}["brand-new"], "bool")
+
+    def test_changes(self):
+        shown = ",".join(k for k in self.KNOWN if k != "hardcore")
+        form = {"shown": shown, "motd": "Hi\nserver-port=1", "max-players": "20", "server-port": "1",
+                "brand-new": "1", "level-type": "custom:x", "view-distance": "12", "unknown": "x"}
+        self.assertEqual(properties.changes(self.KNOWN, "paper", form),
+                         {"motd": "Hi server-port=1", "pvp": "false", "view-distance": "12"})
+        with self.assertRaises(ValueError):
+            properties.changes(self.KNOWN, "paper", {**form, "view-distance": "999"})
+
+    def test_colours(self):
+        self.assertEqual(theme.css({"accent": "", "light": {}, "dark": {}}), "")
+        css = theme.css(theme.read({"accent_on": "1", "accent": "#2563eb"}))
+        self.assertIn("--on-solid: #ffffff", css)
+        for bad in ({"light_text": "#ffffff"}, {"dark_bg": "red;}"}, {"accent_on": "1", "accent": "x"}):
+            with self.assertRaises(theme.ThemeError):
+                theme.read(bad)
 
 
 class CurseForge(unittest.TestCase):

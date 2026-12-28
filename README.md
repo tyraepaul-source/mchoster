@@ -4,7 +4,8 @@ Run Minecraft servers on your own machines, from one simple website. For a homel
 for friends, or for paying customers.
 
 - **Any server**: Vanilla, Paper, Fabric, Forge, NeoForge, or a modpack from Modrinth or
-  CurseForge, installed for you with the right Java version.
+  CurseForge, installed for you with the right Java version. Or Bedrock, for phones and consoles.
+- **Backups** by themselves while the game runs, and one button to go back.
 - **Modpacks that won't start** get repaired automatically where possible.
 - **Several machines**: see what runs where, copy servers between them, or keep a live
   copy that takes over when a machine fails.
@@ -45,6 +46,7 @@ In the site, open **Hosters > Add hoster** and enter what the hoster printed.
 **4. Create a server**
 
 Open **Servers > New server**, choose what it should run, and press **Create server**.
+Once it is installed, accept Minecraft's EULA on its page and it starts.
 Players on your network can join with the address shown on its page. For friends outside,
 forward that port on your router, or see [Routing](#routing-domains-without-nginx).
 
@@ -97,6 +99,10 @@ only calls it *running* once Minecraft answers. The site asks every hoster for
 this and shows it as is: if a hoster is silent its servers are *unreachable*, and
 if it doesn't know a server, that server is *missing*.
 
+A server that crashes is started again, and its page says why it crashed. After three crashes
+within ten minutes it stays off, so a broken one doesn't restart forever. Java servers
+stop as soon as they run out of memory instead of hanging.
+
 ## Isolation
 
 People can upload plugins and mods, so assume they can run any code. With the
@@ -134,6 +140,31 @@ see the servers they made and the existing ones you tick, nothing else. **Everyt
 lifts all limits, also for hosters and servers added later. An admin with limits can
 create other admins, but can't give them hosters or servers.
 
+## Backups
+
+By default every server is backed up every 30 minutes while it runs, and the newest two
+backups are kept. A backup is skipped if nobody played, used the console or changed a file
+since the last one. It holds the worlds, settings, plugins and mods, as a .zip.
+
+**On the server**: the default. They count as the server's own disk space, in its `backups`
+folder. If space runs short, the oldest automatic one makes way, and they never cause a server
+to be stopped for using too much disk.
+
+**On the site's machine**: extra ones that survive the hoster's disk. Off unless an admin
+allows them, in a plan or in a server's settings. The folder is set under **Settings > Backups on
+this machine**, and a single server can have its own.
+
+Admins choose how many are kept in each place, per plan and per server: 0 is none, -1 is no
+limit. Plans show what they include. The owner chooses whether, how often and where, and
+can press **Back up now**. Backups made by hand are never replaced automatically.
+
+**Go back to this** unpacks and checks the backup first, then restarts the server with it. If
+anything goes wrong, the current files stay. **Export**, in a server's settings, packs the whole
+server to run elsewhere.
+
+The site starts the backups, so none are made while it is off. To send them to an SFTP server
+or cloud storage, see [Sending backups somewhere else](docs/offsite-backups.md).
+
 ## Copying and moving servers
 
 **Settings > Duplicate** on a server copies it to the same hoster or another one while
@@ -159,6 +190,13 @@ Vanilla, Paper ("optimized vanilla", best with 4 threads and 12 GB or more),
 Fabric, Forge, NeoForge, or a modpack: searched on Modrinth, searched on
 CurseForge (needs an API key from console.curseforge.com, not a `cfc_pat_` token), or uploaded as `.mrpack` or a
 server pack `.zip`. The right Java version (8 to 25) is picked automatically.
+
+**Bedrock** is Mojang's server for phones, consoles and Minecraft for Windows. It updates itself
+when it starts, because players' games do too and refuse an older server. Its port has to be
+forwarded for TCP *and* UDP. Bedrock tells players which address to play on, so for players
+outside your network set **Address players join on** for the hoster to your public address.
+
+mchoster never accepts Minecraft's EULA for you: a new server waits until someone presses the button.
 
 ## Fixing modpacks
 
@@ -198,7 +236,9 @@ one wildcard DNS record, which the page shows and checks.
 
 What Minecraft allows decides how it is routed. Java sends the domain the player
 typed, so all servers share port 25565, but never a path. Bedrock sends no domain,
-so every Bedrock route needs its own UDP port.
+so every Bedrock route needs its own UDP port. These routes are for servers that still use the
+older UDP-only protocol, such as Geyser. Players reach Bedrock servers made by mchoster on
+the hoster's address and port.
 
 Ports 80 and 443 need permission from Linux. Either run `./start-router takeover`
 once (uses sudo, stops nginx, puts it back if anything fails, starts mchoster after
@@ -248,10 +288,11 @@ placed because everything filled up, it stays marked as paid until you retry it.
 
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
-           orders), modpacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           orders), backups.py (when, and the ones kept here), properties.py (game settings),
+           theme.py, modpacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), safefs.py (confined file access),
-           mirror.py (receiving copies). Standard library only
+           mirror.py (receiving copies), backup.py (making, exporting, restoring). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by the start scripts
 updater.py installs a new version, or puts the old one back
@@ -269,7 +310,7 @@ secrets and are not in git.
 - Without Routing, players join on the hoster's address and port. Set "Address players
   join on" for a hoster to show another name.
 - Site and hoster talk plain HTTP, so keep that traffic on a network you trust.
-- No backups of worlds, no subscriptions.
+- No subscriptions.
 
 ## License
 

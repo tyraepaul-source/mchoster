@@ -166,6 +166,16 @@ function show(live) {
       } else if (f === "error") {
         n.hidden = !live.error;
         $("span", n).textContent = live.error || "";
+      } else if (f === "job") {
+        n.hidden = !live.job;
+        $("span", n).textContent = live.job ? live.job.text + (live.job.pct == null ? "…" : `, ${live.job.pct}%`) : "";
+      } else if (f === "crash") {
+        const ago = live.crash && Date.now() / 1000 - live.crash.at;
+        n.hidden = !live.crash || ago > 86400;
+        $("span", n).textContent = live.crash ? `This server crashed ${duration(ago)} ago and was started again. ${live.crash.why}` : "";
+      } else if (f === "backup_error") {
+        n.hidden = !live.backup_error;
+        $("span", n).textContent = live.backup_error || "";
       } else if (f === "synced") n.textContent = linkText(live);
       else if (f === "can") n.hidden = !n.dataset.can.split(" ").some((c) => live.can[c]);
       else if (f === "command") n.disabled = !live.can.command;
@@ -227,7 +237,7 @@ filters?.addEventListener("submit", (ev) => ev.preventDefault());
 /* ---- one server ---- */
 const detail = $("#server");
 const SID = detail?.dataset.server;
-if (detail && !$("#console")) refresh = every(4000, async () => show(await api(`/api/servers/${SID}`)));
+if (detail && !$("#console") && !$("#backups tbody")) refresh = every(4000, async () => show(await api(`/api/servers/${SID}`)));
 
 const con = $("#console");
 if (con) {
@@ -312,7 +322,7 @@ if (files) {
         el("td", { class: "end" }, el("div", { class: "row tight" },
           f.protected ? el("span", { class: "badge", title: "Managed by mchoster" }, "Managed") : null,
           f.dir ? null : el("a", { class: "btn ghost sm icon-only", href: url(path), "aria-label": `Download ${f.name}`, title: "Download" }, icon("download")),
-          f.protected ? null : el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `Delete ${f.name}`, title: "Delete", onclick: () => askDelete(path, f) }, icon("trash-2")))));
+          f.protected && f.dir ? null : el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `More for ${f.name}`, "aria-haspopup": "menu", title: "More", onclick: (ev) => openMenu(ev.currentTarget, path, f) }, icon("ellipsis")))));
     }));
     $("#no-files").hidden = entries.length > 0;
   }
@@ -345,6 +355,104 @@ if (files) {
       toast(`${editing} saved. Most changes need a restart.`);
       open(cwd, false);
     } catch (e) { toast(e.message, true); }
+  });
+
+  // rename, copy, move, delete
+  const menu = $("#file-menu");
+  let menuFor = null, menuAt = 0;
+  function closeMenu(back) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    if (back) menuFor?.focus();
+  }
+  function openMenu(btn, path, f) {
+    if (!menu.hidden && menuFor === btn) return closeMenu();
+    const entry = (name, label, fn, cls) => el("button", { type: "button", role: "menuitem", class: cls, onclick: () => { closeMenu(); fn(path, f); } }, icon(name), label);
+    menu.replaceChildren(...[f.protected ? null : entry("pencil", "Rename", askRename), entry("copy", "Copy", askCopy),
+      f.protected ? null : entry("folder-input", "Move", askMove), f.protected ? null : entry("trash-2", "Delete", askDelete, "bad")].filter(Boolean));
+    menuFor = btn;
+    menuAt = scrollY;
+    menu.hidden = false;
+    const at = btn.getBoundingClientRect(), up = at.bottom + menu.offsetHeight + 8 > innerHeight;
+    menu.style.left = `${Math.max(8, at.right - menu.offsetWidth)}px`;
+    menu.style.top = `${up ? at.top - menu.offsetHeight - 4 : at.bottom + 4}px`;
+    menu.firstChild.focus({ preventScroll: true });
+  }
+  document.addEventListener("pointerdown", (ev) => { if (!menu.contains(ev.target) && !menuFor?.contains(ev.target)) closeMenu(); });
+  window.addEventListener("scroll", () => { if (Math.abs(scrollY - menuAt) > 24) closeMenu(); }, { passive: true });
+  menu.addEventListener("keydown", (ev) => {
+    const all = $$("button", menu), at = all.indexOf(document.activeElement);
+    if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); closeMenu(true); }
+    else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); all[(at + (ev.key === "ArrowDown" ? 1 : all.length - 1)) % all.length].focus(); }
+  });
+
+  const NAME = (text) => { if (/[/\\]/.test(text)) throw new Error("A name can't contain / or \\."); return text.trim(); };
+  function relocate(action, path, to) {
+    const body = new FormData();
+    body.append("to", to);
+    return api(url(path, `file/${action}`), { method: "POST", body });
+  }
+  /** Run a dialog's action; it stays open with a message if that fails. */
+  function onSubmit(form, fn) {
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = $("button.primary", form);
+      btn.disabled = true;
+      try { await fn(); form.closest("dialog").close(); open(cwd, false); } catch (e) { toast(e.message, true); }
+      btn.disabled = false;
+    });
+  }
+  const selectName = (input, f) => {
+    const dot = f.dir ? -1 : input.value.lastIndexOf(".");
+    input.focus();
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+  };
+
+  const ren = $("#rename-file"), renForm = $("form", ren);
+  let renaming = null;
+  function askRename(path, f) {
+    renaming = path;
+    nameField.value = f.name;
+    ren.showModal();
+    selectName(nameField, f);
+  }
+  const nameField = $("[name=name]", renForm);
+  onSubmit(renForm, async () => {
+    const name = NAME(nameField.value);
+    if (name !== renaming.split("/").pop()) await relocate("rename", renaming, join(name));
+  });
+
+  const place = $("#place-file"), placeForm = $("form", place), placeName = $("[name=name]", placeForm);
+  let placing = null, target = "";
+  async function browse(path) {
+    let entries;
+    try { ({ entries } = await api(url(path, "files"))); } catch (e) { return toast(e.message, true); }
+    target = path;
+    const parts = path ? path.split("/") : [];
+    const crumb = (label, to) => el("button", { type: "button", onclick: () => browse(to) }, label);
+    $(".crumbs", place).replaceChildren(crumb("Server files", ""), ...parts.flatMap((p, i) => [icon("chevron-right"), crumb(p, parts.slice(0, i + 1).join("/"))]));
+    const inside = entries.filter((e) => e.dir && !e.protected && (path ? `${path}/${e.name}` : e.name) !== placing.path);
+    $(".folders", place).replaceChildren(...(inside.length ? inside.map((e) => el("button", { type: "button", onclick: () => browse(path ? `${path}/${e.name}` : e.name) }, icon("folder"), e.name))
+      : [el("p", { class: "soft" }, "No folders in here.")]));
+  }
+  function askPlace(action, path, f, name) {
+    placing = { action, path };
+    $("h2", place).textContent = `${action === "copy" ? "Copy" : "Move"} ${f.name}`;
+    $("button.primary", place).textContent = action === "copy" ? "Copy here" : "Move here";
+    placeName.value = name;
+    browse(cwd);
+    place.showModal();
+    selectName(placeName, f);
+  }
+  function askCopy(path, f) {
+    const dot = f.dir ? -1 : f.name.lastIndexOf(".");
+    askPlace("copy", path, f, dot > 0 ? `${f.name.slice(0, dot)} copy${f.name.slice(dot)}` : `${f.name} copy`);
+  }
+  const askMove = (path, f) => askPlace("rename", path, f, f.name);
+  onSubmit(placeForm, async () => {
+    const name = NAME(placeName.value);
+    await relocate(placing.action, placing.path, target ? `${target}/${name}` : name);
+    toast(placing.action === "copy" ? "Copied." : "Moved.");
   });
 
   const del = $("#delete-file");
@@ -395,6 +503,136 @@ if (files) {
   });
   window.addEventListener("popstate", () => open(decodeURIComponent(location.hash.slice(1)), false));
   open(cwd, false);
+}
+
+/* ---- backups ---- */
+const backupTable = $("#backups tbody");
+if (backupTable) {
+  const url = (b) => `/api/servers/${SID}/backup?${new URLSearchParams({ place: b.place, name: b.name })}`;
+  const empty = $("#no-backups"), back = $("#restore"), del = $("#delete-backup");
+  const when = (at) => new Date(at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  let chosen = null, seen = "";
+  const ask = (dialog, b, text) => { chosen = b; $("p", dialog).textContent = text; dialog.showModal(); };
+  refresh = every(3000, async () => {
+    const data = await api(`/api/servers/${SID}/backups`);
+    show(data.live);
+    const text = JSON.stringify([data.backups, data.error, data.live.can.backup]);
+    if (text === seen) return;
+    seen = text;
+    empty.hidden = data.backups.length > 0;
+    if (!empty.textContent.includes("older version")) empty.textContent = data.error || "No backups yet.";
+    backupTable.replaceChildren(...data.backups.map((b) => el("tr", {},
+      el("td", { class: "full" }, el("b", {}, when(b.at)), el("small", {}, b.kind === "manual" ? "Made by hand" : "Automatic")),
+      el("td", { "data-label": "Where" }, b.place === "site" ? "Site's machine" : "Server"),
+      el("td", { "data-label": "Size", class: "num nowrap" }, bytes(b.size)),
+      el("td", { class: "end" }, el("div", { class: "row tight" },
+        data.live.can.backup ? el("button", { type: "button", class: "btn sm", onclick: () => ask(back, b, `The server's files are replaced by the ones from ${when(b.at)}.`) }, "Go back to this") : null,
+        el("a", { class: "btn ghost sm icon-only", href: url(b), "aria-label": "Download", title: "Download" }, icon("download")),
+        el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": "Delete", title: "Delete", onclick: () => ask(del, b, `The one from ${when(b.at)} will be gone for good.`) }, icon("trash-2")))))));
+  });
+  const run = async (dialog, fn) => {
+    dialog?.close();
+    try { await fn(); } catch (e) { toast(e.message, true); }
+    refresh();
+  };
+  $("#backup-now").addEventListener("click", () => run(null, () => api(`/api/servers/${SID}/backups`, { method: "POST" })));
+  $("[data-confirm]", back).addEventListener("click", () => run(back, () => {
+    const body = new FormData();
+    body.append("place", chosen.place);
+    body.append("name", chosen.name);
+    return api(`/api/servers/${SID}/restore`, { method: "POST", body });
+  }));
+  $("[data-confirm]", del).addEventListener("click", () => run(del, () => api(url(chosen), { method: "DELETE" })));
+}
+
+/* ---- export ---- */
+const exporting = $("#export-server");
+if (exporting) {
+  const form = $("form", exporting), link = $("#exported");
+  every(4000, async () => {
+    const { export: ready, live } = await api(`/api/servers/${SID}/backups`);
+    link.hidden = !ready || live.job?.kind === "export";
+    if (ready) $("span", link).textContent = `Download the one from ${new Date(ready.at * 1000).toLocaleTimeString([], { timeStyle: "short" })} (${bytes(ready.size)})`;
+    if (!exporting.open) $("[data-running]", exporting).hidden = live.status !== "running";
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = $("button.primary", form);
+    btn.disabled = true;
+    try {
+      await api(`/api/servers/${SID}/export`, { method: "POST", body: new FormData(form) });
+      toast("Exporting. The download shows up under Export when it is ready.");
+      exporting.close();
+      refresh();
+    } catch (e) { toast(e.message, true); }
+    btn.disabled = false;
+  });
+}
+
+/* ---- finding one of many settings ---- */
+$$("[data-filter]").forEach((box) => {
+  const q = $("input[type=search]", box);
+  q?.addEventListener("input", () => {
+    const words = q.value.trim().toLowerCase();
+    $$("[data-find]", box).forEach((n) => { n.hidden = words !== "" && !n.dataset.find.includes(words); });
+  });
+  q?.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
+  // A value that isn't allowed would stop the form from saving without a word if it is out of sight.
+  box.closest("form").addEventListener("invalid", (ev) => {
+    if (!box.contains(ev.target)) return;
+    box.open = true;
+    if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); }
+  }, true);
+});
+
+/* ---- colours: try them out before saving ---- */
+const themeForm = $("#theme");
+if (themeForm) {
+  const root = document.documentElement, on = themeForm.accent_on, own = themeForm.accent, warning = $("#theme-warning");
+  const rgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255).map((c) => (c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4));
+  const light = (c) => { const [r, g, b] = rgb(c); return .2126 * r + .7152 * g + .0722 * b; };
+  const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => p - q); return (y + .05) / (x + .05); };
+  const field = (look, name) => themeForm[`${look}_${name}`];
+  const touched = { now: false };
+  function preview() {
+    const look = root.dataset.theme === "dark" ? "dark" : "light";
+    const names = $$(`[name^="${look}_"]`, themeForm).map((i) => i.name.slice(look.length + 1));
+    if (touched.now) {
+      for (const n of names) root.style.setProperty(`--${n}`, field(look, n).value);
+      const solid = field(look, "solid").value;
+      root.style.setProperty("--on-solid", contrast("#ffffff", solid) >= contrast("#09090b", solid) ? "#ffffff" : "#09090b");
+      root.style.setProperty("--solid-hover", `color-mix(in srgb, ${solid} 84%, ${look === "light" ? "#000" : "#fff"})`);
+      root.style.setProperty("--accent", on.checked ? own.value : "var(--text)");
+    }
+    $$("[data-accent]", themeForm).forEach((b) => b.setAttribute("aria-pressed", on.checked ? b.dataset.accent === own.value : b.dataset.accent === ""));
+    $(".swatch.own", themeForm).classList.toggle("on", on.checked && !$(`[data-accent="${own.value}"]`, themeForm));
+    const hard = ["light", "dark"].find((l) => ["bg", "side", "raised", "hover"].some((n) => contrast(field(l, "text").value, field(l, n).value) < 4.5));
+    warning.hidden = !hard;
+    if (hard) $("span", warning).textContent = `Text in the ${hard} look is hard to read with these colors.`;
+  }
+  function accent(value) {
+    const before = on.checked ? own.value : null;
+    for (const look of ["light", "dark"]) {
+      const solid = field(look, "solid");
+      if (solid.value === (before ?? solid.dataset.default) || solid.value === solid.dataset.default) solid.value = value || solid.dataset.default;
+    }
+    on.checked = value !== "";
+    if (value) own.value = value;
+  }
+  let last = own.value;
+  $$("[data-accent]", themeForm).forEach((b) => b.addEventListener("click", () => { touched.now = true; accent(b.dataset.accent); last = own.value; preview(); }));
+  themeForm.addEventListener("input", (ev) => {
+    touched.now = true;
+    if (ev.target === own) {
+      const value = own.value;
+      own.value = last;
+      accent(value);
+      last = value;
+    }
+    preview();
+  });
+  new MutationObserver(preview).observe(root, { attributeFilter: ["data-theme"] });
+  preview();
 }
 
 /* ---- mods ---- */

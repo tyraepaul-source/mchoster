@@ -5,30 +5,70 @@
   <header><h2>Name</h2><p>Only shown on this site. Players see the message in the server list instead.</p></header>
   <div class="body"><div class="row"><input name="name" value="{{ srv.name }}" maxlength="60" required aria-label="Name" style="flex:1 1 200px;width:auto"><button class="btn">Save</button></div></div>
 </form>
-{% if props is not none %}
+{% macro setting(f) %}
+{% if f.kind == 'bool' and not f.managed %}<label class="check" data-find="{{ f.label|lower }} {{ f.key }}"><input type="checkbox" name="{{ f.key }}" value="1" {{ 'checked' if f.value == 'true' }}><span>{{ f.label }}{% if f.help %}<small>{{ f.help }}</small>{% endif %}</span></label>
+{% else %}<label class="field" data-find="{{ f.label|lower }} {{ f.key }}"><span>{{ f.label }}</span>
+{% if f.managed %}<input value="{{ f.value }}" disabled><small>Set by mchoster</small>
+{% elif f.kind == 'select' %}<select name="{{ f.key }}">{% if f.value not in f.detail %}<option value="{{ f.value }}" selected>{{ f.value or 'Default' }}</option>{% endif %}{% for o in f.detail %}<option value="{{ o }}" {{ 'selected' if o == f.value }}>{{ o.split(':')[-1]|replace('_', ' ')|capitalize }}</option>{% endfor %}</select>
+{% elif f.kind == 'number' %}<input name="{{ f.key }}" type="number" min="{{ f.detail[0] }}" max="{{ f.detail[1] }}" value="{{ f.value }}" {{ 'required' if f.value }}>
+{% else %}<input name="{{ f.key }}" value="{{ f.value }}" maxlength="5000">{% endif %}
+{% if f.help and not f.managed %}<small>{{ f.help }}</small>{% endif %}</label>{% endif %}
+{% endmacro %}
+{% if main is not none %}
 <form class="card" method="post" action="{{ url_for('server_properties', server_id=srv.id) }}">{{ csrf_field() }}
-  <header><h2>Game settings</h2><p>Everything else is in <code>server.properties</code> under Files. Changes apply after a restart.</p></header>
+  <input type="hidden" name="shown" value="{{ (main + more)|map(attribute='key')|join(',') }}">
+  <header><h2>Game settings</h2><p>Changes apply after a restart.</p></header>
   <div class="body">
-    <div class="cols wide">
-    {% for key, label, kind, detail in fields if kind != 'bool' %}
-      {% set val = props.get(key, '') %}
-      <label class="field"><span>{{ label }}</span>
-      {% if kind == 'select' %}<select name="{{ key }}">{% if val not in detail %}<option value="{{ val }}" selected>{{ val or 'Default' }}</option>{% endif %}{% for o in detail %}<option value="{{ o }}" {{ 'selected' if o == val }}>{{ o|capitalize }}</option>{% endfor %}</select>
-      {% elif kind == 'number' %}<input name="{{ key }}" type="number" min="{{ detail[0] }}" max="{{ detail[1] }}" value="{{ val }}" {{ 'required' if val }}>
-      {% else %}<input name="{{ key }}" value="{{ val }}" maxlength="300">{% endif %}
-      </label>
-    {% endfor %}
-    </div>
-    <div class="stack sm">
-    {% for key, label, kind, detail in fields if kind == 'bool' and key in props %}
-      <label class="check"><input type="checkbox" name="{{ key }}" value="1" {{ 'checked' if props.get(key) == 'true' }}><span>{{ label }}</span></label>
-    {% endfor %}
-    </div>
+    <div class="cols wide">{% for f in main %}{{ setting(f) }}{% endfor %}</div>
+    <details class="more" data-filter><summary>Advanced</summary><div class="stack" style="padding-top:16px;gap:20px">
+      {% if more|length > 12 %}<div class="with-icon">{{ icon('search') }}<input type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off"></div>
+      {% else %}<p class="hint">Minecraft adds the rest of its settings here when the server starts for the first time.</p>{% endif %}
+      <div class="ticks open">{% for f in more if f.kind == 'bool' and not f.managed %}{{ setting(f) }}{% endfor %}</div>
+      <div class="cols wide">{% for f in more if f.kind != 'bool' or f.managed %}{{ setting(f) }}{% endfor %}</div>
+    </div></details>
   </div>
   <footer><button class="btn primary">Save game settings</button></footer>
 </form>
 {% elif srv.live.status not in ('missing',) %}
 <p class="soft">Game settings are available once the server is installed and its hoster is reachable.</p>
+{% endif %}
+{% if able and not srv.copy_kind %}
+<form class="card" id="backups" method="post" action="{{ url_for('server_backup_settings', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Backups</h2><p>{{ backup_text }}</p></header>
+  <div class="body">
+  {% if srv.backups or srv.site_backups %}
+    <label class="check"><input type="checkbox" name="auto" value="1" {{ 'checked' if plan.auto }}><span>Make backups automatically<small>The game keeps running. Skipped if nobody did anything since the last one.</small></span></label>
+    <label class="field" style="max-width:260px"><span>How often</span><select name="every">{% for n, label in every %}<option value="{{ n }}" {{ 'selected' if n == plan.every }}>Every {{ label }}</option>{% endfor %}</select></label>
+    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Where they are kept</legend>
+      {% if srv.backups %}<label class="check"><input type="checkbox" name="use_server" value="1" {{ 'checked' if plan.server }}><span>On the server<small>Uses its own disk space. Also under Files, in the folder “backups”</small></span></label>{% endif %}
+      {% if srv.site_backups %}<label class="check"><input type="checkbox" name="use_site" value="1" {{ 'checked' if plan.site }}><span>On the site's machine<small>Doesn't use the server's disk space, and is still there if the hoster's disk fails</small></span></label>{% endif %}
+    </fieldset>
+  {% else %}<p class="soft">{{ 'This server has no backups. Allow some below.' if may_allow else 'Backups are not part of this server\'s plan.' }}</p>{% if plan.auto %}<input type="hidden" name="auto" value="1">{% endif %}{% endif %}
+  {% if may_allow %}
+    <div class="stack sm"><div><span class="label">For admins</span><p class="hint">How many are kept. 0 is none, -1 is no limit.</p></div>
+    <div class="cols wide">
+      <label class="field"><span>On the server</span><input name="backups" type="number" min="-1" max="10000" value="{{ srv.backups }}" required></label>
+      {% if may_allow_site %}<label class="field"><span>On the site's machine</span><input name="site_backups" type="number" min="-1" max="10000" value="{{ srv.site_backups }}" required></label>{% endif %}
+      {% if may_choose_folders %}<label class="field"><span>Folder on the site's machine</span><input name="backup_dir" value="{{ srv.backup_dir }}" placeholder="{{ usual_folder }}" spellcheck="false"><small>Only for this server. Leave empty for the usual one</small></label>{% endif %}
+    </div></div>
+  {% endif %}
+  </div>
+  {% if srv.backups or srv.site_backups or may_allow %}<footer><button class="btn primary">Save backup settings</button></footer>{% endif %}
+</form>
+<section class="card" id="export">
+  <header><h2>Export</h2><p>The whole server as one .zip, to keep or to run somewhere else.</p>
+    <button type="button" class="btn" data-open="export-server" data-f="can" data-can="backup" {{ 'hidden' if not srv.live.can.backup }}>{{ icon('download') }}Export server</button>
+    <a class="btn" id="exported" href="{{ url_for('api_export', server_id=srv.id) }}" hidden>{{ icon('download') }}<span></span></a></header>
+</section>
+<dialog id="export-server" class="mid"><form>
+  <header><h2>Export {{ srv.name }}</h2><p>You can download it here for a day once it is ready.</p></header>
+  <div class="stack" data-running {{ 'hidden' if srv.live.status != 'running' }}><span class="label">Stop the server first?</span>
+  <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+    <label class="choice"><input type="radio" name="stop" value="1" checked><b>Stop it first</b><small>The safest export. Players are disconnected, and it starts again by itself afterwards.</small></label>
+    <label class="choice"><input type="radio" name="stop" value="0"><b>Keep it running</b><small>The world is saved first. Fine almost always, but a plugin may be writing at that moment.</small></label>
+  </div></div>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Export</button></div>
+</form></dialog>
 {% endif %}
 {% if hosters %}
 <section class="card">
@@ -54,11 +94,11 @@
 {% set gone = srv.live.status == 'missing' %}
 <section class="card danger">
   <header><h2>{{ 'Remove entry' if gone else 'Delete server' }}</h2>
-    <p>{{ 'The hoster no longer has this server. Removing the entry only cleans up this list.' if gone else 'Deletes the world, plugins and every other file. This cannot be undone.' }}</p>
+    <p>{{ 'The hoster no longer has this server. Removing the entry only cleans up this list.' if gone else 'Deletes the world, plugins, backups and every other file. This cannot be undone.' }}</p>
     <button type="button" class="btn danger" data-open="delete">{{ icon('trash-2') }}{{ 'Remove entry' if gone else 'Delete server' }}</button></header>
 </section>
 {% if gone %}{{ confirm('delete', url_for('server_delete', server_id=srv.id), 'Remove ' ~ srv.name ~ '?', 'Nothing on ' ~ srv.hoster ~ ' is changed.', 'Remove entry') }}
-{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world and all files are deleted for good. Download anything you want to keep first.', 'Delete server', match=srv.name) %}
+{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world, all files and ' ~ ('all backups, also the ' ~ kept_here ~ ' on the site\'s machine,' if kept_here else 'all backups') ~ ' are deleted for good. Export the server first if you may want it back.', 'Delete server', match=srv.name) %}
 {% if srv.live.status == 'unreachable' and 'manage_servers' in perms %}<label class="check"><input type="checkbox" name="force" value="1"><span>Remove it from this site even though the hoster can't be reached<small>Its files and container stay on {{ srv.hoster }} until you clean them up there.</small></span></label>{% endif %}
 {% endcall %}{% endif %}
 {% endblock %}

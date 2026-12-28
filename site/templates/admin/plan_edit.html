@@ -15,6 +15,9 @@
     <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ val('vcpus', 4) }}" required></label>
     <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ val('ram_gb', 12) }}" required></label>
     <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" value="{{ val('disk_gb', 20) }}" required></label></div></section>
+  <section class="stack"><div><h2>Backups</h2><p class="soft">How many are kept per server. The newest replaces the oldest. 0 is none, and then the plan doesn't mention them. -1 is no limit.</p></div><div class="cols">
+    <label class="field"><span>On the server</span><input name="backups" type="number" min="-1" max="10000" value="{{ val('backups', 2) }}" required><small>Use the server's own disk space</small></label>
+    <label class="field"><span>On this site's machine</span><input name="site_backups" type="number" min="-1" max="10000" value="{{ val('site_backups', 0) }}" required><small>Extra. Still there if the hoster's disk fails</small></label></div></section>
   <section class="stack"><h2>Which hosters can run it?</h2>
     <div class="stack sm">{% set picked = form.getlist('hoster_ids')|map('int')|list if form else selected %}
     {% for h, state in hosters %}{% set c = state.capacity %}

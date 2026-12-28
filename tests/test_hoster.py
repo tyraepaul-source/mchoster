@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hoster"))
 import agent
 import backends
+import backup
 import mirror
 import presets
 import safefs
@@ -222,6 +223,152 @@ class Copies(Capacity):
         self.assertEqual(agent.capacity()["available_ram_gb"], 24)
         with self.assertRaises(agent.ApiError):
             agent.receiving(rec, mirror.plan, {})        # an independent server is never overwritten
+
+
+class Moving(Files):
+    def test_nothing_is_replaced_and_nothing_gets_out(self):
+        for path in ("a/b/c.txt", "d.txt"):
+            safefs.write_text(self.base, path, path)
+        os.symlink(self.secret, self.base / "a/link")
+        os.symlink(self.tmp.name, self.base / "out")
+        safefs.copy(self.base, "a", "a2", 100)
+        self.assertEqual(sorted(os.listdir(self.base / "a2")), ["b"])             # links are left behind
+        safefs.rename(self.base, "a2/b/c.txt", "a/c.txt")
+        self.assertEqual((self.base / "a/c.txt").read_text(), "a/b/c.txt")
+        for fn, src, dst in ((safefs.rename, "d.txt", "a/c.txt"), (safefs.rename, "a", "a/b/a"),
+                             (safefs.rename, "d.txt", "out/d.txt"), (safefs.rename, "d.txt", "../d.txt"),
+                             (safefs.rename, "d.txt", ""), (safefs.rename, "gone", "x")):
+            with self.assertRaises(safefs.FsError, msg=(src, dst)):
+                fn(self.base, src, dst)
+        with self.assertRaises(safefs.FsError):
+            safefs.copy(self.base, "a", "a3", 5)                                    # no room: no half copy
+        self.assertFalse((self.base / "a3").exists())
+        self.assertEqual((self.base / "d.txt").read_text(), "d.txt")
+
+
+class Backups(Capacity):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(agent.JOBS.clear)
+        self.add("stopped")
+        self.rec = next(iter(agent.SERVERS.values()))
+        self.base = Path(self.tmp.name, self.rec["id"])
+        self.rec.update(datadir=str(self.base), installed=True, spec={**self.rec["spec"], "preset": "paper"})
+        self.base.mkdir()
+        for path in ("world/r.mca", "server.properties", "logs/x", "server.jar"):
+            safefs.write_text(self.base, path, path)
+        saved = backup.time.strftime
+        self.addCleanup(setattr, backup.time, "strftime", saved)
+        self.clock = 0
+
+    def make(self, kind="auto", keep=2, **more):
+        self.clock += 1
+        stamp = f"2026-01-01_00-00-{self.clock:02}"
+        backup.time.strftime = lambda *a: stamp
+        agent.start_backup(self.rec, {"kind": kind, "server": True, "keep": keep, **more})
+        job = agent.JOBS.get(self.rec["id"])
+        if job:
+            job.join(10)
+        return self.rec["backup"]
+
+    def names(self):
+        return [b["kind"][0] + b["name"][-6:-4] for b in backup.on_server(self.rec)]
+
+    def test_what_is_kept(self):
+        for _ in range(3):
+            self.assertTrue(self.make()["ok"])
+        self.assertEqual(self.names(), ["a03", "a02"])
+        self.assertTrue(self.make("manual")["ok"])
+        self.assertTrue(self.make()["ok"])
+        self.assertEqual(self.names(), ["a05", "m04"])                              # by hand stays
+        self.make("manual")
+        self.assertIn("by hand", self.make()["error"])
+        self.assertEqual(self.names(), ["m06", "m04"])
+        self.assertTrue(self.make(keep=-1)["ok"])
+        self.assertEqual(len(self.names()), 3)
+
+    def test_only_when_somebody_did_something(self):
+        mark = self.make()["mark"]
+        self.assertEqual(self.make(unless=mark)["result"], "same")
+        agent.touch(self.rec)
+        self.assertEqual(self.make(unless=mark)["result"], "made")
+        for b in backup.on_server(self.rec):
+            backup.remove(self.rec, b["name"])
+        self.assertEqual(self.make(unless=self.rec["backup"]["mark"])["result"], "made")   # none left
+
+    def test_there_and_back(self):
+        name = self.make()["name"]
+        safefs.write_text(self.base, "world/r.mca", "griefed")
+        safefs.write_text(self.base, "new.txt", "x")
+        agent.start_restore(self.rec, {"name": name})
+        agent.JOBS[self.rec["id"]].join(10)
+        self.assertIsNone(self.rec["error"])
+        self.assertEqual((self.base / "world/r.mca").read_text(), "world/r.mca")
+        self.assertFalse((self.base / "new.txt").exists())
+        self.assertTrue((self.base / "server.jar").exists() and (self.base / "logs/x").exists())
+        self.assertEqual(len(self.names()), 1)
+
+    def test_a_backup_someone_tampered_with(self):
+        before = mirror.listing(self.base)["files"]
+        os.mkdir(self.base / "backups")
+        name = "manual_2026-01-01_00-00-00.zip"
+        self.rec["spec"]["disk_gb"] = 0
+        for entries in ({"../../x": b"1"}, {"world/big": bytes(1 << 20)}, {}):
+            with zipfile.ZipFile(self.base / "backups" / name, "w", zipfile.ZIP_DEFLATED) as zf:
+                for path, data in entries.items():
+                    zf.writestr(path, data)
+            with self.assertRaises(safefs.FsError):
+                backup.unpack(self.rec, name, False, lambda p: None, lambda: False)
+        now = mirror.listing(self.base)["files"]
+        now.pop(f"backups/{name}")
+        self.assertEqual(now, before)
+        with self.assertRaises(safefs.FsError):
+            backup.open_backup(self.rec, "../server.properties")
+
+    def test_never_in_the_way_of_the_server(self):
+        self.make(), self.make()
+        self.rec["spec"]["disk_gb"] = 0
+        agent.check_disks()
+        self.assertEqual(self.names(), [])
+
+
+class Life(Capacity):
+    def test_nobody_but_a_person_accepts_the_eula(self):
+        started = []
+        self.addCleanup(setattr, agent, "do_start", agent.do_start)
+        agent.do_start = started.append
+        self.addCleanup(setattr, presets, "_INSTALL", presets._INSTALL)
+        presets._INSTALL = {**presets._INSTALL, "vanilla": lambda *a: None}
+        rec = agent.create({"spec": {"preset": "vanilla", "version": "1.21.1", "vcpus": 1, "ram_gb": 1, "disk_gb": 1}})
+        with agent.OP_LOCKS[rec["id"]]:
+            self.assertEqual((rec["status"], started), ("eula", []))
+        self.assertIn("eula=false", Path(rec["datadir"], "eula.txt").read_text())
+        for name in ("start", "restart", "retry", "fix"):
+            with self.assertRaises(agent.ApiError):
+                agent.action(rec, name, {})
+        with self.assertRaises(agent.ApiError):
+            agent.Handler.writable(rec, "eula.txt")
+        agent.action(rec, "eula", {})
+        with agent.OP_LOCKS[rec["id"]]:
+            self.assertEqual(started, [rec])
+        self.assertIn("eula=true", Path(rec["datadir"], "eula.txt").read_text())
+        # Bedrock isn't even downloaded before that.
+        rec = agent.create({"spec": {"preset": "bedrock", "vcpus": 1, "ram_gb": 1, "disk_gb": 1}})
+        self.assertEqual((rec["status"], Path(rec["datadir"]).exists()), ("eula", False))
+
+    def test_crashes(self):
+        self.add("running")
+        rec = next(iter(agent.SERVERS.values()))
+        agent.crash(rec, "x")
+        self.assertEqual((rec["again"], rec["status"]), (True, "crashed"))
+        rec["status"] = "starting"
+        agent.crash(rec, "x")                       # the second try failed on the way up
+        self.assertTrue(rec["again"])
+        agent.crash(rec, "x")
+        self.assertFalse(rec["again"])
+        rec["crashes"], rec["status"] = None, "starting"
+        agent.crash(rec, "x")                       # never came up: another try won't help
+        self.assertFalse(rec["again"])
 
 
 class Isolation(unittest.TestCase):

@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 
+import backups
 import config as site_cfg
 import copies
 import db
@@ -19,7 +20,7 @@ import modpacks
 from hosters import HosterError
 
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
-PRESETS = {"vanilla": "Vanilla", "paper": "Paper", **LOADERS, "modpack": "Modpack"}
+PRESETS = {"vanilla": "Vanilla", "paper": "Paper", **LOADERS, "modpack": "Modpack", "bedrock": "Bedrock"}
 FULL = "Every server that can run this plan is full right now. Please try again later."
 
 
@@ -59,6 +60,9 @@ def read_type(form) -> dict:
         except modpacks.PackError as exc:
             raise ProvisionError(f"Modpack problem: {exc}") from exc
         return out
+    elif kind == "bedrock":              # always the newest, because players' games are too
+        out["version"] = out["loader_version"] = ""
+        return out
     elif kind in ("vanilla", "paper"):
         out["loader_version"] = ""
     else:
@@ -68,15 +72,25 @@ def read_type(form) -> dict:
     return out
 
 
+def public_host(hoster) -> str:
+    """The name or address players reach this machine at, if it isn't this one."""
+    host = hoster["public_host"] or hoster["host"]
+    return "" if host in ("localhost", "::1") or host.startswith("127.") else host
+
+
 def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
-          online_mode=True) -> int:
+          online_mode=True, **more) -> int:
     pack = chosen.get("modpack")
+    if chosen["preset"] == "bedrock" and not backups.able(hoster["id"]):
+        raise ProvisionError(f"{hoster['name']} runs an older version of mchoster that can't run Bedrock "
+                             "servers. Update it first.")
     return _add(user, hoster, dict(
+        **more,
         listing_id=listing_id, name=name, preset=chosen["preset"], version=chosen["version"],
         loader=chosen["loader"], loader_version=chosen["loader_version"],
         modpack=json.dumps(pack) if pack else "", vcpus=vcpus, ram_gb=ram_gb, disk_gb=disk_gb,
         online_mode=int(online_mode), status="provisioning"), {
-            "listing_id": listing_id, "curseforge_key": site_cfg.get("curseforge_key") or None,
+            "public_host": public_host(hoster), "listing_id": listing_id, "curseforge_key": site_cfg.get("curseforge_key") or None,
             "spec": {"autofix": True, **chosen, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb,
                      "online_mode": online_mode, "motd": name}})
 
@@ -145,13 +159,13 @@ def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:
     try:
         spec = hoster_api.Remote(source, server["hoster_server_id"]).export()["spec"]
         row = {k: server[k] for k in ("preset", "version", "loader", "loader_version", "modpack",
-                                      "online_mode")}
+                                      "online_mode", "backups", "site_backups", "backup_cfg", "backup_dir")}
         kind = "live" if live else "shallow"
         return _add(user, hoster, {
             **row, "name": server["name"][:53] + " (copy)", "vcpus": vcpus, "ram_gb": ram_gb,
             "disk_gb": disk_gb, "status": "copying", "copy_of": server["id"], "copy_kind": kind,
             "copy_step": "sync"}, {
-                "copy": True, "standby": live, "listing_id": server["listing_id"] if live else None,
+                "copy": True, "public_host": public_host(hoster), "standby": live, "listing_id": server["listing_id"] if live else None,
                 "spec": {**spec, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb}})
     except HosterError as exc:
         raise ProvisionError(str(exc)) from exc
@@ -161,7 +175,8 @@ def create_from_listing(user, listing, name, chosen) -> int:
     for hoster in candidates(user, listing):
         try:
             return _send(user, hoster, name, chosen, listing["vcpus"], listing["ram_gb"],
-                         listing["disk_gb"], listing_id=listing["id"])
+                         listing["disk_gb"], listing_id=listing["id"], backups=listing["backups"],
+                         site_backups=listing["site_backups"])
         except HosterError as exc:
             if exc.status != 409:    # 409: someone else took the room; try the next
                 raise ProvisionError(f"The server could not be created: {exc}") from exc

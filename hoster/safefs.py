@@ -32,7 +32,10 @@ def split(rel: str) -> list[str]:
 
 @contextlib.contextmanager
 def _open_dir(base, parts, create=False):
-    fd = os.open(base, _DIR_FLAGS)
+    try:
+        fd = os.open(base, _DIR_FLAGS)
+    except FileNotFoundError as exc:
+        raise FsError("this server has no files yet", 404) from exc
     try:
         for part in parts:
             if create:
@@ -89,6 +92,11 @@ def open_read(base, rel):
     return os.fdopen(f, "rb"), st.st_size
 
 
+def make_runnable(base, rel):
+    with open_read(base, rel)[0] as fh:
+        os.fchmod(fh.fileno(), 0o755)
+
+
 def read_text(base, rel, limit=1 << 20) -> str:
     try:
         fh, _ = open_read(base, rel)
@@ -98,8 +106,9 @@ def read_text(base, rel, limit=1 << 20) -> str:
         return fh.read(limit).decode("utf-8", "replace")
 
 
-def write(base, rel, reader, length: int):
-    """Stream ``length`` bytes from ``reader`` into rel, atomically."""
+@contextlib.contextmanager
+def create(base, rel):
+    """A new file to write to. It takes rel's place once it is complete."""
     parts = split(rel)
     if not parts:
         raise FsError("a file name is required")
@@ -108,22 +117,28 @@ def write(base, rel, reader, length: int):
             if stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
                 raise FsError("a folder with that name already exists")
         tmp = f".mchoster-{secrets.token_hex(6)}"
-        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        out = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                       0o644, dir_fd=fd)
         try:
-            with os.fdopen(out, "wb") as fh:
-                left = length
-                while left > 0:
-                    chunk = reader.read(min(CHUNK, left))
-                    if not chunk:
-                        raise FsError("upload was cut short")
-                    fh.write(chunk)
-                    left -= len(chunk)
+            with os.fdopen(out, "w+b") as fh:
+                yield fh
             os.replace(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=fd)
             raise
+
+
+def write(base, rel, reader, length: int):
+    """Stream ``length`` bytes from ``reader`` into rel, atomically."""
+    with create(base, rel) as fh:
+        left = length
+        while left > 0:
+            chunk = reader.read(min(CHUNK, left))
+            if not chunk:
+                raise FsError("upload was cut short")
+            fh.write(chunk)
+            left -= len(chunk)
 
 
 def write_text(base, rel, text: str):
@@ -160,6 +175,83 @@ def move(base, src, dst, to=None):
         raise FsError("a file name is required")
     with _open_dir(base, a[:-1]) as fa, _open_dir(to or base, b[:-1], create=True) as fb:
         os.replace(a[-1], b[-1], src_dir_fd=fa, dst_dir_fd=fb)
+
+
+def exists(base, rel) -> bool:
+    parts = split(rel)
+    try:
+        with _open_dir(base, parts[:-1]) as fd:
+            os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        return True
+    except FileNotFoundError:
+        return False
+    except FsError as exc:
+        if exc.status == 404:
+            return False
+        raise
+
+
+def _new_place(base, src, dst):
+    """For people moving and copying things: nothing is ever replaced."""
+    a, b = split(src), split(dst)
+    if not a or not b:
+        raise FsError("a file name is required")
+    if any(len(p.encode()) > 255 or p.startswith(".mchoster-") for p in b):
+        raise FsError("that name can't be used")
+    if not exists(base, src):
+        raise FsError("no such file or folder", 404)
+    if b[:len(a)] == a:
+        raise FsError("that is where it already is" if a == b else "a folder can't go inside itself", 409)
+    if exists(base, dst):
+        raise FsError(f"there is already something called {b[-1]} there", 409)
+    return a, b
+
+
+def rename(base, src, dst):
+    a, b = _new_place(base, src, dst)
+    with _open_dir(base, a[:-1]) as fa, _open_dir(base, b[:-1]) as fb:
+        os.rename(a[-1], b[-1], src_dir_fd=fa, dst_dir_fd=fb)
+
+
+def copy(base, src, dst, limit: int):
+    """Copy a file, or a folder with everything in it except links."""
+    a, b = _new_place(base, src, dst)
+    left = [limit]
+
+    def one(fa, name, fb, target):
+        kind = os.stat(name, dir_fd=fa, follow_symlinks=False).st_mode
+        if stat.S_ISDIR(kind):
+            os.mkdir(target, 0o755, dir_fd=fb)
+            na = os.open(name, _DIR_FLAGS, dir_fd=fa)
+            try:
+                nb = os.open(target, _DIR_FLAGS, dir_fd=fb)
+                try:
+                    for child in os.listdir(na):
+                        if not child.startswith(".mchoster-"):
+                            with contextlib.suppress(FileNotFoundError):     # deleted meanwhile
+                                one(na, child, nb, child)
+                finally:
+                    os.close(nb)
+            finally:
+                os.close(na)
+        elif stat.S_ISREG(kind):
+            i = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fa)
+            with os.fdopen(i, "rb") as fin:
+                o = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            0o644, dir_fd=fb)
+                with os.fdopen(o, "wb") as fout:
+                    while chunk := fin.read(CHUNK):
+                        left[0] -= len(chunk)
+                        if left[0] < 0:
+                            raise FsError("not enough disk left on this server", 413)
+                        fout.write(chunk)
+    with _open_dir(base, a[:-1]) as fa, _open_dir(base, b[:-1]) as fb:
+        try:
+            one(fa, a[-1], fb, b[-1])
+        except BaseException:
+            with contextlib.suppress(FsError):
+                delete(base, dst)
+            raise
 
 
 def usage_bytes(base) -> int:

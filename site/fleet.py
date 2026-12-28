@@ -19,11 +19,14 @@ INTERVAL = 4
 STALE = 30          # seconds without an answer before a snapshot is ignored
 NEW_GRACE = 30      # a server this young may not be on the hoster's list yet
 
+WITHOUT_MODS = ("vanilla", "paper", "bedrock")
+
 # status: (label, tone, is it changing right now)
 STATUS = {
     "running": ("Running", "ok", False),
     "starting": ("Starting", "busy", True),
     "provisioning": ("Installing", "busy", True),
+    "eula": ("Waiting for you", "busy", False),
     "fixing": ("Testing pack", "busy", True),
     "copying": ("Copying", "busy", True),
     "stopping": ("Stopping", "busy", True),
@@ -125,7 +128,8 @@ def describe(srv) -> dict:
     return {
         "id": srv["id"], "status": status, "label": label, "tone": tone, "busy": busy,
         "error": error, "phase": phase, "started_at": started,
-        "players": players,
+        "players": players, "job": live.get("job") if live else None,
+        "crash": live.get("crash") if live and status in ("starting", "running") else None,
         # Percent of what the server was given, not of one thread.
         "cpu": round(numbers["cpu_pct"] / srv["vcpus"]) if "cpu_pct" in numbers else None,
         "mem": round(100 * numbers["mem_bytes"] / ram) if "mem_bytes" in numbers else None,
@@ -136,8 +140,8 @@ def describe(srv) -> dict:
             "start": status in ("stopped", "crashed"),
             "stop": status in ("starting", "running", "fixing"),
             "restart": status == "running",
-            "retry": status == "error",
-            "fix": status == "crashed" and srv["preset"] not in ("vanilla", "paper"),
+            "retry": status == "error", "eula": status == "eula",
+            "fix": status == "crashed" and srv["preset"] not in WITHOUT_MODS,
             "command": status in ("starting", "running"),
             "duplicate": status in ("starting", "running", "stopped", "crashed"),
         },

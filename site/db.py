@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS listings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     description TEXT DEFAULT '',
-    preset TEXT NOT NULL,                        -- vanilla|paper|forge|neoforge|fabric|modpack
+    preset TEXT NOT NULL,                        -- vanilla|paper|forge|neoforge|fabric|modpack|bedrock
     version TEXT NOT NULL DEFAULT '1.21.1',
     loader TEXT DEFAULT '',                     -- for modpack
     loader_version TEXT DEFAULT '',
@@ -91,6 +91,15 @@ CREATE TABLE IF NOT EXISTS certificates (
     names TEXT NOT NULL,                         -- JSON list; files are in site-data/certs
     expires TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS backups (             -- the ones on this machine, see backups.py
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL                           -- auto | manual
+);
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL DEFAULT (datetime('now')),
@@ -122,6 +131,16 @@ MIGRATIONS = [
     ("servers", "copy_run", "INTEGER NOT NULL DEFAULT 0"),    # was running when the switch began
     ("servers", "copy_error", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "synced_at", "REAL NOT NULL DEFAULT 0"),
+    # How many backups are kept: 0 = none, -1 = no limit. See backups.py.
+    ("listings", "backups", "INTEGER NOT NULL DEFAULT 2"),    # on the server
+    ("listings", "site_backups", "INTEGER NOT NULL DEFAULT 0"),   # on this machine
+    ("servers", "backups", "INTEGER NOT NULL DEFAULT 2"),
+    ("servers", "site_backups", "INTEGER NOT NULL DEFAULT 0"),
+    ("servers", "backup_cfg", "TEXT NOT NULL DEFAULT ''"),    # JSON, the owner's choices
+    ("servers", "backup_dir", "TEXT NOT NULL DEFAULT ''"),    # '' = the folder from the settings
+    ("servers", "backup_at", "REAL NOT NULL DEFAULT 0"),
+    ("servers", "backup_mark", "TEXT NOT NULL DEFAULT ''"),   # the hoster's sign for "nothing happened since"
+    ("servers", "backup_error", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 

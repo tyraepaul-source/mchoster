@@ -308,7 +308,8 @@ def assign(again=False):
                 db.run(f"UPDATE servers SET {column}='' WHERE {column}!=''")
                 continue
             rows = db.all("SELECT s.*, u.username owner FROM servers s JOIN users u ON u.id=s.user_id "
-                          "ORDER BY s.id")
+                          + ("WHERE s.preset!='bedrock' " if column == "join_host" else "")
+                          + "ORDER BY s.id")      # Bedrock never says which name a player typed
             used = {r[column] for r in rows if r[column] and not again}
             if column == "join_host":
                 used |= {r["host"] for r in db.all("SELECT host FROM routes WHERE kind='java'")}

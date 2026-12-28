@@ -15,12 +15,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request,
-                   session, url_for)
+                   send_file, session, url_for)
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import auth
+import backups
 import billing
 import config as site_cfg
 import copies
@@ -29,11 +30,14 @@ import fleet
 import hosters as hoster_api
 import limits
 import modpacks
+import properties
 import provisioning
 import routing
 import routing_views
+import theme
 import updates
 from auth import has_perm, login_required, needs
+from backups import BackupError
 from copies import CopyError
 from hosters import HosterError, Remote
 from limits import LimitError
@@ -115,22 +119,6 @@ STARTUP = {      # when a hoster's machine is turned on
     "running": ("Servers that were running", "Servers that were running start again after a reboot"),
     "all": ("Every server", "Every server starts after a reboot")}
 
-# server.properties settings offered as a form: key, label, kind, detail
-PROPERTIES = [
-    ("motd", "Message in the server list", "text", ""),
-    ("max-players", "Player limit", "number", (1, 1000)),
-    ("gamemode", "Game mode", "select", ("survival", "creative", "adventure", "spectator")),
-    ("difficulty", "Difficulty", "select", ("peaceful", "easy", "normal", "hard")),
-    ("view-distance", "View distance (chunks)", "number", (3, 32)),
-    ("simulation-distance", "Simulation distance (chunks)", "number", (3, 32)),
-    ("pvp", "Players can fight each other", "bool", ""),
-    ("white-list", "Whitelist: only listed players can join", "bool", ""),
-    ("hardcore", "Hardcore", "bool", ""),
-    ("enable-command-block", "Command blocks", "bool", ""),
-    ("online-mode", "Check accounts with Mojang (turn off only if you know why)", "bool", ""),
-]
-
-
 # ----------------------------------------------------------------- plumbing
 
 @app.before_request
@@ -167,7 +155,8 @@ def _globals():
                 limited=bool(user) and limits.of(user) is not None, limits_of=limits.of,
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
-                ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS,
+                ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS,
+                advertise=backups.advertise, theme_version=theme.version(),
                 STARTUP=STARTUP)
 
 
@@ -218,6 +207,19 @@ def _hoster_error(exc):
 @app.errorhandler(PackError)
 def _pack_error(exc):
     return jsonify(error=str(exc)), 502
+
+
+@app.errorhandler(BackupError)
+def _backup_error(exc):
+    return jsonify(error=str(exc)), 409
+
+
+@app.get("/theme.css")
+def theme_css():
+    resp = Response(theme.css(), mimetype="text/css")
+    if request.args.get("v") == theme.version():      # the address changes with the colours
+        resp.headers["Cache-Control"] = "public, max-age=31536000"
+    return resp
 
 
 def actor() -> str:
@@ -344,7 +346,7 @@ SERVER_SQL = ("SELECT s.*, u.username owner, h.name hoster, h.host hoster_host, 
 
 def decorate(row) -> dict:
     srv = dict(row)
-    srv["live"] = copies.overlay(row, fleet.describe(row))
+    srv["live"] = backups.overlay(row, copies.overlay(row, fleet.describe(row)))
     srv["direct"] = f"{srv['public_host'] or srv['hoster_host']}:{srv['host_port']}" \
         if srv["host_port"] else None
     srv["address"] = routing.join_address(row) if srv["direct"] else None
@@ -410,7 +412,7 @@ def server_files(server_id):
 @login_required
 def server_mods(server_id):
     srv = load_server(server_id)[0]
-    if srv["preset"] in ("vanilla", "paper"):
+    if srv["preset"] in fleet.WITHOUT_MODS:
         abort(404)
     return render_template("server/mods.html", srv=srv, tab="mods")
 
@@ -431,17 +433,23 @@ def api_mods(server_id):
 @login_required
 def server_settings(server_id):
     srv, remote = load_server(server_id)
-    props = None
-    if srv["live"]["status"] not in ("missing", "unreachable", "provisioning", "error"):
+    main, more = None, []
+    if srv["live"]["status"] not in ("missing", "unreachable", "provisioning", "error") \
+            and not (srv["preset"] == "bedrock" and srv["live"]["status"] == "eula"):
         try:
-            props = remote.properties()
+            main, more = properties.fields(remote.properties(), srv["preset"])
         except HosterError as exc:
             flash(str(exc), "error")
     hosters = []
     if has_perm("manage_servers") and srv["live"]["can"].get("duplicate") and not srv["copy_kind"]:
         hosters = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
-    return render_template("server/settings.html", srv=srv, tab="settings", props=props,
-                           fields=PROPERTIES, hosters=hosters,
+    return render_template("server/settings.html", srv=srv, tab="settings", main=main, more=more,
+                           hosters=hosters, plan=backups.settings(srv), every=backups.EVERY,
+                           may_allow=has_perm("manage_servers"), may_allow_site=limits.sees_all(auth.current_user()),
+                           may_choose_folders=may_choose_folders(),
+                           usual_folder=site_cfg.get("backup_dir") or str(backups.standard_folder()),
+                           backup_text=backups.describe(srv), able=backups.able(srv["hoster_id"]),
+                           kept_here=len(backups.on_site(server_id)),
                            follower=copies.live_copy(server_id))
 
 
@@ -480,13 +488,14 @@ def server_unlink(server_id):
     return redirect(url_for("server_console", server_id=server_id))
 
 
-@app.post("/api/servers/<int:server_id>/<any(start, stop, restart, retry, fix):action>")
+@app.post("/api/servers/<int:server_id>/<any(start, stop, restart, retry, fix, eula):action>")
 @login_required
 def api_server_action(server_id, action):
     srv, remote = load_server(server_id)
     if srv["live"]["held"] and not srv["live"]["can"].get(action):
         abort(409, srv["live"]["phase"] or "This server stands by for another one. Unlink it first.")
     extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action == "retry" else {}
+    extra["public_host"] = provisioning.public_host(remote.hoster)
     remote.action(action, **extra)
     db.audit(actor(), f"server.{action}", f"#{server_id} {srv['name']}")
     fleet.poll(remote.hoster)
@@ -511,22 +520,11 @@ def server_rename(server_id):
 @login_required
 def server_properties(server_id):
     srv, remote = load_server(server_id)
-    known = remote.properties()
-    changes = {}
-    for key, label, kind, detail in PROPERTIES:
-        if key not in known and not request.form.get(key):
-            continue
-        value = request.form.get(key, "")
-        if kind == "bool":
-            value = "true" if value else "false"
-        elif kind == "number":
-            if not value.isdigit() or not detail[0] <= int(value) <= detail[1]:
-                flash(f"{label} must be between {detail[0]} and {detail[1]}.", "error")
-                return redirect(url_for("server_settings", server_id=server_id))
-        elif kind == "select" and value not in (*detail, known.get(key)):
-            continue
-        if known.get(key) != value:
-            changes[key] = value[:300]
+    try:
+        changes = properties.changes(remote.properties(), srv["preset"], request.form)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("server_settings", server_id=server_id))
     if changes:
         remote.set_properties(changes)
         db.audit(actor(), "server.settings", f"#{server_id} {', '.join(changes)}")
@@ -534,6 +532,132 @@ def server_properties(server_id):
     flash("Settings saved." + (" Restart the server to apply them." if changes and running else ""),
           "ok")
     return redirect(url_for("server_settings", server_id=server_id))
+
+
+# ------------------------------------------------------------------ backups
+
+@app.get("/servers/<int:server_id>/backups")
+@login_required
+def server_backups(server_id):
+    srv, _ = load_server(server_id)
+    return render_template("server/backups.html", srv=srv, tab="backups", text=backups.describe(srv),
+                           able=backups.able(srv["hoster_id"]))
+
+
+@app.route("/api/servers/<int:server_id>/backups", methods=["GET", "POST"])
+@login_required
+def api_backups(server_id):
+    srv, remote = load_server(server_id)
+    if request.method == "POST":
+        backups.now(srv)
+        db.audit(actor(), "backup.create", f"#{server_id} {srv['name']}")
+        return jsonify(ok=True)
+    rows = [{"place": "site", **{k: r[k] for k in ("name", "size", "at", "kind")}}
+            for r in backups.on_site(server_id)]
+    export, error = None, None
+    try:
+        found = remote.backups()
+        export = found["export"]
+        rows += [{"place": "server", **b} for b in found["backups"]]
+    except HosterError as exc:                # the ones here can still be downloaded
+        error = str(exc)
+    return jsonify(backups=sorted(rows, key=lambda b: -b["at"]), export=export, error=error, live=srv["live"])
+
+
+@app.route("/api/servers/<int:server_id>/backup", methods=["GET", "DELETE"])
+@login_required
+def api_backup(server_id):
+    srv, remote = load_server(server_id)
+    place, name = request.args.get("place", ""), request.args.get("name", "")
+    if request.method == "DELETE":
+        backups.remove(srv, place, name)
+        db.audit(actor(), "backup.delete", f"#{server_id} {srv['name']}: {name} ({place})")
+        return jsonify(ok=True)
+    title = f"{file_name(srv)}-{name.partition('_')[2]}"
+    if place != "site":
+        return relay(remote.open_backup(name), title)
+    row = backups.find(server_id, name)
+    if not Path(row["path"]).is_file():
+        raise BackupError("The backup's file is gone, or its drive isn't connected.")
+    return send_file(row["path"], as_attachment=True, download_name=title)
+
+
+@app.post("/api/servers/<int:server_id>/restore")
+@login_required
+def api_restore(server_id):
+    srv, _ = load_server(server_id)
+    if srv["live"]["held"]:
+        abort(409, "This server stands by for another one, so it follows that one's files.")
+    place, name = request.form.get("place", ""), request.form.get("name", "")
+    backups.restore(srv, place, name)
+    db.audit(actor(), "backup.restore", f"#{server_id} {srv['name']}: {name} ({place})")
+    return jsonify(ok=True)
+
+
+@app.route("/api/servers/<int:server_id>/export", methods=["GET", "POST"])
+@login_required
+def api_export(server_id):
+    srv, remote = load_server(server_id)
+    if request.method == "GET":
+        return relay(remote.open_export(), f"{file_name(srv)}.zip")
+    remote.start_export(request.form.get("stop") == "1")
+    fleet.poll(remote.hoster)
+    db.audit(actor(), "server.export", f"#{server_id} {srv['name']}")
+    return jsonify(ok=True)
+
+
+@app.post("/servers/<int:server_id>/backup-settings")
+@login_required
+def server_backup_settings(server_id):
+    srv, _ = load_server(server_id)
+    here = redirect(url_for("server_settings", server_id=server_id) + "#backups")
+    old, changes = backups.settings(srv), {}
+    every = request.form.get("every", "")
+    choice = {"auto": bool(request.form.get("auto")),
+              "every": int(every) if every in {str(n) for n, _ in backups.EVERY} else old["every"]}
+    try:
+        if has_perm("manage_servers"):
+            changes["backups"] = form_int("backups", -1, 10_000, "Backups kept on the server")
+        if limits.sees_all(auth.current_user()):
+            changes["site_backups"] = form_int("site_backups", -1, 10_000, "Backups kept on the site's machine")
+        if may_choose_folders():
+            changes["backup_dir"] = backups.clean_folder(request.form.get("backup_dir", ""))
+    except (ProvisionError, BackupError) as exc:
+        flash(str(exc), "error")
+        return here
+    now = {**srv, **changes}
+    for place, column in (("server", "backups"), ("site", "site_backups")):
+        # A place that isn't part of the plan isn't on the form either.
+        choice[place] = bool(request.form.get(f"use_{place}")) if srv[column] else old[place]
+        if now[column] and not srv[column]:
+            choice[place] = True
+    changes["backup_cfg"] = json.dumps(choice)
+    db.run(f"UPDATE servers SET {', '.join(k + '=?' for k in changes)}, backup_error='' WHERE id=?",
+           *changes.values(), server_id)
+    backups.forget(server_id)
+    db.audit(actor(), "backup.settings", f"#{server_id} {srv['name']}: {json.dumps({**choice, **{k: v for k, v in changes.items() if k != 'backup_cfg'}})}")
+    flash("Backup settings saved.", "ok")
+    return here
+
+
+def may_choose_folders() -> bool:
+    """A path on the site's machine is only for admins without limits."""
+    return has_perm("manage_settings") and limits.of(auth.current_user()) is None
+
+
+def file_name(srv) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", srv["name"]).strip("-")[:60] or "server"
+
+
+def relay(resp, name) -> Response:
+    """Pass a download on from a hoster."""
+    def stream():
+        with resp:
+            while chunk := resp.read(1 << 16):
+                yield chunk
+    return Response(stream(), mimetype="application/octet-stream", headers={
+        "Content-Length": resp.headers["Content-Length"],
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
 @app.post("/servers/<int:server_id>/delete")
@@ -559,6 +683,7 @@ def server_delete(server_id):
             return redirect(url_for("server_settings", server_id=server_id))
     db.run("UPDATE orders SET server_id=NULL WHERE server_id=?", server_id)
     db.run("DELETE FROM servers WHERE id=?", server_id)
+    backups.remove_all(server_id)
     db.audit(actor(), "server.delete", f"#{server_id} {srv['name']} on {srv['hoster']} ({status})")
     fleet.poll(remote.hoster)
     routing.publish()
@@ -590,16 +715,7 @@ def api_file(server_id):
     srv, remote = load_server(server_id)
     path = request.args.get("path", "")
     if request.method == "GET":
-        resp = remote.download(path)
-
-        def stream():
-            with resp:
-                while chunk := resp.read(1 << 16):
-                    yield chunk
-        name = quote(path.rsplit("/", 1)[-1])
-        return Response(stream(), mimetype="application/octet-stream", headers={
-            "Content-Length": resp.headers["Content-Length"],
-            "Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
+        return relay(remote.download(path), path.rsplit("/", 1)[-1])
     if request.method == "DELETE":
         remote.delete_file(path)
         db.audit(actor(), "file.delete", f"#{server_id} {srv['name']}: {path}")
@@ -618,6 +734,17 @@ def api_file(server_id):
 @login_required
 def api_folder(server_id):
     load_server(server_id)[1].mkdir(request.args.get("path", ""))
+    return jsonify(ok=True)
+
+
+@app.post("/api/servers/<int:server_id>/file/<any(rename, copy):action>")
+@login_required
+def api_file_move(server_id, action):
+    """Renaming also moves: the new path may be in another folder."""
+    srv, remote = load_server(server_id)
+    path, to = request.args.get("path", ""), request.form.get("to", "")
+    (remote.rename_file if action == "rename" else remote.copy_file)(path, to)
+    db.audit(actor(), f"file.{action}", f"#{server_id} {srv['name']}: {path} -> {to}")
     return jsonify(ok=True)
 
 
@@ -986,6 +1113,8 @@ def admin_plan_edit(plan_id):
                 ram_gb=form_int("ram_gb", 1, 4096, "RAM"),
                 disk_gb=form_int("disk_gb", 1, 100_000, "Disk"),
                 per_user=form_int("per_user", 0, 1000, "Servers per customer"),
+                backups=form_int("backups", -1, 10_000, "Backups on the server"),
+                site_backups=form_int("site_backups", -1, 10_000, "Backups on this site's machine"),
                 price_cents=cents, enabled=int(bool(f.get("enabled"))), hoster_ids=json.dumps(ids))
             if plan:
                 db.run(f"UPDATE listings SET {', '.join(k + '=?' for k in values)} WHERE id=?",
@@ -1155,7 +1284,10 @@ def admin_settings():
         "admin/settings.html", mode=site_cfg.mode(), open=cfg.get("registration_open", True),
         saved={k: bool(cfg.get(k)) for k in
                ("curseforge_key", "stripe_secret", "stripe_webhook_secret")},
-        webhook_url=url_for("stripe_webhook", _external=True), autostart=site_cfg.autostart())
+        webhook_url=url_for("stripe_webhook", _external=True), autostart=site_cfg.autostart(),
+        may_choose_folders=may_choose_folders(), backup_dir=cfg.get("backup_dir", ""),
+        usual_folder=str(backups.standard_folder()), theme=theme.current(), colours=theme.COLOURS,
+        looks=theme.LOOKS, accents=theme.ACCENTS, colour=theme.default)
 
 
 def update_secrets(*keys):
@@ -1165,7 +1297,7 @@ def update_secrets(*keys):
     site_cfg.update(**changes)
 
 
-@app.post("/admin/settings/<any(general, startup, curseforge, stripe):section>")
+@app.post("/admin/settings/<any(general, startup, curseforge, stripe, backups, theme):section>")
 @needs("manage_settings", "manage_billing")
 def admin_settings_save(section):
     if not has_perm("manage_billing" if section == "stripe" else "manage_settings"):
@@ -1179,6 +1311,20 @@ def admin_settings_save(section):
         try:
             site_cfg.autostart("on" if request.form.get("autostart") else "off")
         except RuntimeError as exc:
+            flash(f"Not saved. {exc}", "error")
+            return redirect(url_for("admin_settings"))
+    elif section == "backups":
+        if not may_choose_folders():
+            abort(403)
+        try:
+            site_cfg.update(backup_dir=backups.clean_folder(request.form.get("backup_dir", "")))
+        except BackupError as exc:
+            flash(f"Not saved. {exc}", "error")
+            return redirect(url_for("admin_settings"))
+    elif section == "theme":
+        try:
+            site_cfg.update(theme=theme.read({} if request.form.get("reset") else request.form))
+        except theme.ThemeError as exc:
             flash(f"Not saved. {exc}", "error")
             return redirect(url_for("admin_settings"))
     elif section == "curseforge":
@@ -1262,6 +1408,7 @@ def main():
     fleet.start()
     routing.start()
     copies.start()
+    backups.start()
     updates.start()
     # Read every page now: during an update the files change before this program does.
     for name in app.jinja_env.list_templates():

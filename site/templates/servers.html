@@ -45,8 +45,8 @@
   {% if 'manage_hosters' in perms %}<a class="btn primary" href="{{ url_for('admin_hosters') }}">Go to hosters</a>{% endif %}</div>
 {% else %}
 <div class="empty">{{ icon('server') }}<h2>No servers yet</h2>
-  {% if creates %}<p>Create one and it will be installed and started for you.</p><a class="btn primary" href="{{ url_for('server_new') }}">New server</a>
-  {% elif not homelab %}<p>Pick a plan and your server will be installed and started for you.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a>
+  {% if creates %}<p>Create one and it will be installed for you.</p><a class="btn primary" href="{{ url_for('server_new') }}">New server</a>
+  {% elif not homelab %}<p>Pick a plan and your server will be installed for you.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a>
   {% else %}<p>Servers you own will show up here.</p>{% endif %}</div>
 {% endif %}
 {% endblock %}

@@ -101,6 +101,12 @@ class Remote:
     def mkdir(self, path):
         return self._call("POST", "/folder", {"path": path})
 
+    def rename_file(self, path, to):
+        return self._call("POST", "/rename", body={"from": path, "to": to})
+
+    def copy_file(self, path, to):
+        return self._call("POST", "/copy", body={"from": path, "to": to}, timeout=600)
+
     def mods(self):
         return self._call("GET", "/mods", timeout=60)
 
@@ -112,6 +118,34 @@ class Remote:
 
     def set_properties(self, changes):
         return self._call("POST", "/properties", body=changes)
+
+    # ---- backups, see backups.py
+
+    def backups(self):
+        return self._call("GET", "/backups")
+
+    def backup(self, **wishes):
+        return self._call("POST", "/backups", body=wishes)
+
+    def open_backup(self, name, outside=False):
+        """An open response to stream from; the caller closes it."""
+        return _open(self.hoster, "GET", self.base + "/backup",
+                     {"name": name, **({"outside": 1} if outside else {})}, timeout=120)
+
+    def remove_backup(self, name, outside=False):
+        return self._call("DELETE", "/backup", {"name": name, **({"outside": 1} if outside else {})})
+
+    def send_backup(self, name, stream, length):
+        return self._call("PUT", "/backup", {"name": name}, stream, length=length, timeout=600)
+
+    def restore(self, name, outside=False):
+        return self._call("POST", "/restore", body={"name": name, "outside": outside})
+
+    def start_export(self, stop):
+        return self._call("POST", "/exported", body={"stop": stop})
+
+    def open_export(self):
+        return _open(self.hoster, "GET", self.base + "/exported", timeout=120)
 
     # ---- copying, see copies.py
 

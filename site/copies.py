@@ -79,15 +79,24 @@ def followers(server_id) -> list:
     return db.all("SELECT * FROM servers WHERE copy_of=? AND copy_kind!=''", server_id)
 
 
+def moving(server_id) -> bool:
+    """Whether its files or its machine are being changed by a live copy right now."""
+    return any(c["copy_step"] != "sync" or c["id"] in _working for c in followers(server_id))
+
+
 def live_copy(server_id):
     return next((c for c in followers(server_id) if c["copy_kind"] == "live"), None)
 
 
 # ----------------------------------------------------------- moving the files
 
-def _transfer(source, target, progress) -> bool:
+def _transfer(source, target, progress, with_backups=True) -> bool:
     """One pass. Whether nothing had to be sent, logs aside: those never stand still."""
-    need = target.plan(source.listing())
+    listing = source.listing()
+    if not with_backups:              # a server of its own starts its own
+        listing = {"files": {p: m for p, m in listing["files"].items() if not p.startswith("backups/")},
+                   "dirs": [d for d in listing["dirs"] if d.split("/")[0] != "backups"]}
+    need = target.plan(listing)
     progress.update(done=0, total=sum(size for _, size in need))
     batch, size = [], 0
     for i, (path, n) in enumerate(need):
@@ -101,21 +110,34 @@ def _transfer(source, target, progress) -> bool:
     return all(path.startswith("logs/") for path, _ in need)
 
 
-def _sync(copy, original, progress, final=False):
+def _freeze(source, patient) -> bool:
+    """A move can't be put off halfway because a backup is being made: wait for it."""
+    deadline = time.time() + 3600
+    while True:
+        try:
+            return source.freeze(True)
+        except HosterError as exc:
+            if not patient or "server is busy" not in str(exc) or time.time() > deadline:
+                raise
+        time.sleep(3)
+
+
+def _sync(copy, original, progress, final=False, patient=False):
     source, target = _remote(original), _remote(copy)
+    whole = copy["copy_kind"] == "live"
     status = source.info()["status"]
     if status not in ("running", "stopped", "crashed"):
         raise Waiting(f"Waiting until {original['name']} is ready ({status}).")
     if status == "running":
         if final:
             raise CopyError(f"{original['name']} is still running.")
-        _transfer(source, target, progress)      # most of it, without holding anything up
+        _transfer(source, target, progress, whole)   # most of it, without holding anything up
     frozen = False
     try:
-        frozen = source.freeze(True)
+        frozen = _freeze(source, patient or final)
         clean = False
         for _ in range(8):
-            if clean := _transfer(source, target, progress):
+            if clean := _transfer(source, target, progress, whole):
                 break
             time.sleep(1 if frozen else 0)
     finally:
@@ -155,7 +177,7 @@ def _trade(copy, original, step):
         (f"UPDATE servers SET {columns} WHERE id=?", *place(copy), original["id"]),
         (f"UPDATE servers SET {columns}, copy_step=?, copy_error='' WHERE id=?",
          *place(original), step, copy["id"]),
-        (f"UPDATE routes SET target=? WHERE kind='java' AND target IN ({', '.join('?' * len(old))})",
+        (f"UPDATE routes SET target=? WHERE kind IN ('java', 'bedrock') AND target IN ({', '.join('?' * len(old))})",
          f"{there['host']}:{ports[copy['id']]}", *old))
     fleet.poll(here)
     fleet.poll(there)
@@ -192,7 +214,7 @@ def _switch(copy, original, progress):
     source = _remote(original)
     try:
         if source.info()["status"] == "running":
-            _sync(copy, original, progress)
+            _sync(copy, original, progress, patient=True)
             _warn(source, progress)
         deadline, asked = time.time() + 150, False
         while (status := source.info()["status"]) in (*UP, "stopping"):

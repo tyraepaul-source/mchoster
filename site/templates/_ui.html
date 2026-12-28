@@ -68,7 +68,8 @@
       <li>{{ icon('cpu') }}{{ p.vcpus|threads|replace("thread", "CPU thread") }}</li>
       <li>{{ icon('memory-stick') }}{{ p.ram_gb }} GB RAM</li>
       <li>{{ icon('hard-drive') }}{{ p.disk_gb }} GB disk</li>
-      <li>{{ icon('box') }}{{ 'Vanilla, Paper, mods or a modpack' if p.preset == 'any' else type_label(p) }}</li>
+      <li>{{ icon('box') }}{{ 'Vanilla, Paper, mods, a modpack or Bedrock' if p.preset == 'any' else type_label(p) }}</li>
+      {% for line in advertise(p) %}<li>{{ icon('archive') }}{{ line }}</li>{% endfor %}
     </ul>
   </div>
   {% if not p.available %}<button class="btn" disabled>Fully used right now</button>

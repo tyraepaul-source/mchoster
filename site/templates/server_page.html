@@ -6,7 +6,7 @@
 <main class="auth"><div>
   <div class="stack sm"><h1>{{ srv.name }}</h1>
     <div class="row soft" style="gap:6px 16px"><span class="status" data-tone="{{ 'ok' if up else 'off' }}"><i class="dot"></i><span>{{ 'Online' if up else 'Offline' }}</span></span>{% if up and srv.live.players %}<span>{{ srv.live.players.online }} of {{ srv.live.players.max }} playing</span>{% endif %}</div></div>
-  <div class="card"><div class="body" style="padding-top:16px"><div class="field"><span>Server address</span><div>{% if srv.address %}{{ copy(srv.address, 48) }}{% else %}Not ready yet{% endif %}</div><small>In Minecraft, choose Multiplayer, then Add Server</small></div>
+  <div class="card"><div class="body" style="padding-top:16px"><div class="field"><span>Server address</span><div>{% if srv.address %}{{ copy(srv.address, 48) }}{% else %}Not ready yet{% endif %}</div><small>{{ 'In Minecraft, choose Play, then Servers, then Add Server. Enter the number after the colon as the port' if srv.preset == 'bedrock' else 'In Minecraft, choose Multiplayer, then Add Server' }}</small></div>
     <div class="field"><span>Plays on</span><div>{{ type_label(srv) }}</div></div></div></div>
 </div></main>
 {% endblock %}

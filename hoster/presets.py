@@ -7,8 +7,11 @@ records how to start it:
 * ``spec["launch"]``  - arguments after the JVM flags (``-jar server.jar`` or
                         ``@libraries/.../unix_args.txt``)
 
-Presets: vanilla, paper, forge, neoforge, fabric, and modpack (a Modrinth
-``.mrpack``, a CurseForge pack, or an uploaded zip of either).
+Presets: vanilla, paper, forge, neoforge, fabric, modpack (a Modrinth ``.mrpack``, a
+CurseForge pack, or an uploaded zip of either), and bedrock (Mojang's own server for
+phones, consoles and Windows, which is not Java: ``spec["java"]`` is 0).
+
+Nothing here accepts Minecraft's EULA. That takes a person, see agent.accept_eula.
 
 Modpacks are untrusted input: download URLs come from inside the archive, so
 every fetch goes through ``_open`` (https only, public addresses only, checked
@@ -17,6 +20,7 @@ again on each redirect) and every path is confined to the data directory.
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import shutil
 import socket
@@ -35,7 +39,8 @@ import safefs
 UA = {"User-Agent": "mchoster/0.2 (self-hosted Minecraft hosting)"}
 TIMEOUT = 60
 
-PRESETS = ("vanilla", "paper", "forge", "neoforge", "fabric", "modpack")
+PRESETS = ("vanilla", "paper", "forge", "neoforge", "fabric", "modpack", "bedrock")
+WITHOUT_MODS = ("vanilla", "paper", "bedrock")
 LOADERS = ("forge", "neoforge", "fabric")
 JAVA_VERSIONS = (8, 11, 17, 21, 25)
 
@@ -232,6 +237,8 @@ def list_versions(kind: str, mc: str | None = None) -> list[str]:
     if mc:
         return {"forge": _forge_versions, "neoforge": _neoforge_versions,
                 "fabric": _fabric_loaders}.get(kind, lambda _: [])(mc)[:40]
+    if kind == "bedrock":
+        return [_bedrock_latest()[0]]
     if kind == "paper":
         groups = _cached("paper", lambda: _json(
             "https://fill.papermc.io/v3/projects/paper"))["versions"]
@@ -333,8 +340,56 @@ def _neoforge(spec, mc, datadir, log, run_java):
                    f"{NEOFORGE_MAVEN}{q}/neoforge-{q}-installer.jar", "NeoForge")
 
 
+# ------------------------------------------------------------------ bedrock
+
+BEDROCK_LINKS = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links"
+# Settings and worlds an update must not touch.
+BEDROCK_OWN = ("server.properties", "allowlist.json", "permissions.json", "config", "worlds")
+
+
+def _bedrock_latest() -> tuple[str, str]:
+    """(version, download address)"""
+    links = _cached("bedrock", lambda: _json(BEDROCK_LINKS), 600)["result"]["links"]
+    url = next((l["downloadUrl"] for l in links if l["downloadType"] == "serverBedrockLinux"), "")
+    m = re.search(r"bedrock-server-(\d+(?:\.\d+)+)\.zip$", url)
+    if not m or urllib.parse.urlparse(url).hostname != "www.minecraft.net":
+        raise InstallError("Mojang's download page for the Bedrock server has changed")
+    return m[1], url
+
+
+def _bedrock(spec, mc, datadir, log, run_java):
+    version, url = _bedrock_latest()
+    log(f"Downloading the Bedrock server {version}")
+    archive = datadir / ".mchoster-bedrock.zip"
+    try:
+        _download(url, archive)
+        with zipfile.ZipFile(archive) as zf:
+            _check_size(zf, spec)
+            log("Unpacking server files")
+            for info in zf.infolist():
+                top = info.filename.split("/")[0]
+                if info.is_dir() or (top in BEDROCK_OWN and safefs.exists(datadir, info.filename)):
+                    continue
+                with zf.open(info) as src:         # never follows links someone put in the way
+                    safefs.write(datadir, info.filename, src, info.file_size)
+    except zipfile.BadZipFile as exc:
+        raise InstallError("the Bedrock server download is damaged") from exc
+    finally:
+        archive.unlink(missing_ok=True)
+    spec.update(version=version, java=0, launch=[], flags=[])
+
+
+def update_bedrock(spec, datadir, log) -> bool:
+    """Players' games update by themselves and then refuse an older server, so the
+    server follows whenever it starts."""
+    if _vkey(_bedrock_latest()[0]) <= _vkey(spec.get("version") or "0"):
+        return False
+    _bedrock(spec, None, datadir, log, None)
+    return True
+
+
 _INSTALL = {"vanilla": _vanilla, "paper": _paper, "forge": _forge,
-            "neoforge": _neoforge, "fabric": _fabric}
+            "neoforge": _neoforge, "fabric": _fabric, "bedrock": _bedrock}
 
 
 # ----------------------------------------------------------------- modpacks
@@ -514,13 +569,14 @@ def _modpack(spec, datadir, log, run_java, uploads: Path, key):
 
 # --------------------------------------------------------------- properties
 
-def parse_properties(text: str) -> dict:
+def parse_properties(text: str, plain=False) -> dict:
+    """`plain`: Bedrock reads and writes values as they are, without escapes."""
     out = {}
     for line in text.splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, _, v = line.partition("=")
-            out[k.strip()] = _unescape(v.strip())
+            out[k.strip()] = v.strip() if plain else _unescape(v.strip())
     return out
 
 
@@ -537,10 +593,11 @@ def _escape(value: str) -> str:
     return "".join(chr(c) if 32 <= c < 127 else f"\\u{c:04x}" for c in codes)
 
 
-def set_properties(datadir: Path, changes: dict):
+def set_properties(datadir: Path, changes: dict, plain=False):
     """Update keys in server.properties, keeping everything else as it is."""
-    changes = {k: _escape(str(v).replace("\r", " ").replace("\n", " "))
-               for k, v in changes.items()}
+    changes = {k: str(v).replace("\r", " ").replace("\n", " ") for k, v in changes.items()}
+    if not plain:
+        changes = {k: _escape(v) for k, v in changes.items()}
     lines, seen = [], set()
     for line in safefs.read_text(datadir, "server.properties").splitlines():
         key = line.partition("=")[0].strip()
@@ -554,6 +611,11 @@ def set_properties(datadir: Path, changes: dict):
     safefs.write_text(datadir, "server.properties", "\n".join(lines) + "\n")
 
 
+def set_eula(datadir: Path, accepted: bool):
+    safefs.write_text(datadir, "eula.txt", "# https://aka.ms/MinecraftEULA\n"
+                                           f"eula={'true' if accepted else 'false'}\n")
+
+
 # ------------------------------------------------------------------- public
 
 def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_key=None):
@@ -563,7 +625,13 @@ def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_
         _modpack(spec, datadir, log, run_java, uploads, curseforge_key)
     else:
         _INSTALL[preset](spec, spec["version"], datadir, log, run_java)
-    safefs.write_text(datadir, "eula.txt", "eula=true\n")
+    if preset == "bedrock":
+        set_properties(datadir, {
+            "server-name": (spec.get("motd") or "A Minecraft Server").replace(";", " "), "allow-list": "false",
+            "online-mode": "true" if spec.get("online_mode", True) else "false"}, plain=True)
+        log("Installation complete")
+        return
+    set_eula(datadir, False)
     # A modpack may ship its own server.properties: keep it, set only ours.
     set_properties(datadir, {
         "motd": spec.get("motd") or "A Minecraft Server",

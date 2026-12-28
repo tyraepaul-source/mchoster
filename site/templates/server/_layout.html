@@ -16,6 +16,12 @@
     </div>
     <div class="row">{{ power(live) }}</div>
   </div>
+  <section class="card" data-f="can" data-can="eula" {{ 'hidden' if not live.can.eula }}>
+    <header><h2>One thing before it can start</h2><p>Minecraft's makers ask everyone who runs a server to agree to the <a class="link" href="https://aka.ms/MinecraftEULA" rel="noreferrer" target="_blank">Minecraft End User License Agreement</a>{% if srv.preset == 'bedrock' %} and the <a class="link" href="https://go.microsoft.com/fwlink/?LinkId=521839" rel="noreferrer" target="_blank">privacy policy</a>, before the server is downloaded{% endif %}. mchoster can't do that for you.</p>
+      <button type="button" class="btn primary" data-action="eula" data-id="{{ srv.id }}">I agree, start the server</button></header>
+  </section>
+  <div class="note" data-f="job" {{ 'hidden' if not live.job }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.job.text if live.job }}</span></div>
+  <div class="note" data-f="crash" {{ 'hidden' if not live.crash }}>{{ icon('circle-alert') }}<span>{{ live.crash.why if live.crash }}</span></div>
   <div class="note" data-f="phase" {{ 'hidden' if not live.phase }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.phase or '' }}</span></div>
   <div class="note bad" role="alert" data-f="error" {{ 'hidden' if not live.error }}>{{ icon('circle-alert') }}<span>{{ live.error or '' }}</span></div>
   {% if live.link %}{% set link = live.link %}
@@ -39,7 +45,7 @@
     <div><dt>Uptime</dt><dd data-f="uptime">–</dd></div>
   </dl>
   <nav class="tabs" aria-label="Server">
-    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('files', 'Files'), ('settings', 'Settings')] if key != 'mods' or srv.preset not in ('vanilla', 'paper') %}
+    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if key != 'mods' or srv.preset not in WITHOUT_MODS %}
     <a href="{{ url_for('server_' ~ key, server_id=srv.id) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
     {% endfor %}
   </nav>

@@ -25,6 +25,29 @@
   <header><h2>After a restart</h2><p>What each hoster starts by itself is set under Hosters, with Edit.</p></header>
   <div class="body"><label class="check"><input type="checkbox" name="autostart" value="1" {{ 'checked' if autostart == 'on' }} {{ 'disabled' if autostart == 'unavailable' }}><span>Start this site when its machine is turned on<small>{% if autostart == 'unavailable' %}Run <code>./start-site restart</code> on the machine once to set this up{% else %}Includes the routing, if mchoster handles it{% endif %}</small></span></label></div>
   <footer><button class="btn primary" {{ 'disabled' if autostart == 'unavailable' }}>Save</button></footer></form>
+{% if may_choose_folders %}
+<form class="card" method="post" action="{{ url_for('admin_settings_save', section='backups') }}">{{ csrf_field() }}
+  <header><h2>Backups on this machine</h2><p>Servers keep backups on their own disk. Plans, or a server's settings, can add some that are kept here instead.</p></header>
+  <div class="body"><label class="field"><span>Folder</span><input name="backup_dir" value="{{ backup_dir }}" placeholder="{{ usual_folder }}" spellcheck="false"><small>For example a second drive. Applies to new backups, older ones stay where they are. A server can have its own folder, under its Settings</small></label>
+    <p class="hint">To send backups to another place entirely, such as cloud storage or an SFTP server, see <a class="link" href="https://github.com/tyraepaul-source/mchoster/blob/main/docs/offsite-backups.md" rel="noreferrer" target="_blank">the guide</a>.</p></div>
+  <footer><button class="btn primary">Save</button></footer></form>
+{% endif %}
+<form class="card" id="theme" method="post" action="{{ url_for('admin_settings_save', section='theme') }}">{{ csrf_field() }}
+  <header><h2>Colors</h2><p>For everyone who uses this site. You see changes right away, others once you save.</p></header>
+  <div class="body">
+    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Accent color</legend>
+      <div class="swatches"><button type="button" class="swatch none" data-accent="" title="None" aria-label="None"></button>{% for name, value in accents %}<button type="button" class="swatch" data-accent="{{ value }}" style="background:{{ value }}" title="{{ name }}" aria-label="{{ name }}"></button>{% endfor %}
+        <label class="swatch own" title="Your own"><input type="color" name="accent" value="{{ theme.accent or '#2563eb' }}" aria-label="Your own accent color"></label></div>
+      <input type="checkbox" name="accent_on" value="1" {{ 'checked' if theme.accent }} hidden>
+    </fieldset>
+    <details class="more" {{ 'open' if theme.light or theme.dark }}><summary>Every color</summary><div class="stack" style="padding-top:16px;gap:20px">
+      <p class="hint">The page shows the light or dark look, whichever you use. “Switch theme” in the menu shows the other.</p>
+      <div class="colours"><span></span><b>Light</b><b>Dark</b>
+      {% for key, entry in colours.items() %}<span>{{ entry[0] }}</span>{% for look in looks %}<input type="color" name="{{ look }}_{{ key }}" data-default="{{ colour(key, look) }}" value="{{ theme[look].get(key) or (theme.accent if key == 'solid' and theme.accent else colour(key, look)) }}" aria-label="{{ entry[0] }}, {{ look }}">{% endfor %}{% endfor %}</div>
+    </div></details>
+    <div class="note bad" id="theme-warning" hidden><span></span></div>
+  </div>
+  <footer><button class="btn primary">Save</button><button class="btn ghost" name="reset" value="1">Back to the default</button></footer></form>
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='curseforge') }}">{{ csrf_field() }}
   <header><h2>CurseForge modpacks</h2><p>Modrinth works without setup. CurseForge needs an API key from <a class="link" href="https://console.curseforge.com" rel="noreferrer" target="_blank">console.curseforge.com</a>, which they may have to approve. Personal access tokens (<code>cfc_pat_</code>) don't work.</p></header>
   <div class="body">{{ secret('curseforge_key', 'API key', '') }}</div><footer><button class="btn primary">Save</button></footer></form>
