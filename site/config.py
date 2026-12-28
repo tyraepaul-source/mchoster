@@ -98,5 +98,10 @@ def captcha() -> bool:
     return bool(get("captcha", False))
 
 
+def monthly() -> bool:
+    """Whether new orders are paid every month, or once."""
+    return get("billing", "monthly") != "once"
+
+
 def stripe_enabled() -> bool:
     return bool(get("stripe_secret", "") and get("stripe_webhook_secret", ""))

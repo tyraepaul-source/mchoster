@@ -26,7 +26,9 @@ import db
 import fleet
 import hosters
 import modpacks
+import billing
 import properties
+import subscriptions
 import theme
 
 auth.ITERATIONS = 1000
@@ -297,6 +299,263 @@ class Payments(Base):
         order = self.order(self.plan([self.hoster(available_ram_gb=0)]))
         self.hook(order)
         self.assertEqual(db.one("SELECT status FROM orders WHERE id=?", order)["status"], "paid")
+
+
+class FakeStripe:
+    """What Stripe would say. `subs` is changed by the tests."""
+
+    def __init__(self):
+        self.subs, self.sessions, self.calls, self.down = {}, {}, [], False
+
+    def __call__(self, method, path, params=None, timeout=20):
+        if self.down:
+            raise billing.StripeError("no answer")
+        self.calls.append((method, path, params))
+        kind, _, rest = path[1:].partition("/")
+        if kind == "checkout" and method == "POST":
+            sid = f"cs_{len(self.sessions)}"
+            self.sessions[sid] = {"id": sid, "url": f"https://checkout.stripe.com/{sid}", "status": "open"}
+            return self.sessions[sid]
+        if kind == "checkout":
+            return self.sessions[rest.split("/")[1]]
+        if rest not in self.subs:
+            raise billing.StripeError("No such subscription", 404)
+        sub = self.subs[rest]
+        if method == "DELETE":
+            sub["status"] = "canceled"
+        elif method == "POST":
+            sub["cancel_at_period_end"] = params["cancel_at_period_end"] == "true"
+        return sub
+
+    def subscribe(self, sid, start, end):
+        self.subs[sid] = {"id": sid, "status": "active", "cancel_at_period_end": False, "customer": "cus_1",
+                          "items": {"data": [{"current_period_start": start, "current_period_end": end}]}}
+
+
+class Monthly(Base):
+    MONTH = 30 * 86400
+
+    def setUp(self):
+        super().setUp()
+        self.stripe = FakeStripe()
+        self.addCleanup(setattr, billing, "_call", billing._call)
+        billing._call = self.stripe
+        self.addCleanup(config.update, billing="monthly", stripe_secret="sk")
+        self.ahead = 0
+        now = time.time
+        self.addCleanup(setattr, time, "time", now)
+        time.time = lambda: now() + self.ahead
+        self.hid = self.hoster()
+        self.uid = self.user("a")
+        self.pid = self.plan([self.hid], per_user=0)
+        self.c = self.client("a")
+
+    def row(self, oid):
+        return db.one("SELECT * FROM orders WHERE id=?", oid)
+
+    def buy(self):
+        r = self.post(self.c, f"/plans/{self.pid}", name="n")
+        return db.one("SELECT id FROM orders ORDER BY id DESC")["id"], r
+
+    def paid(self, oid, sub="sub_1"):
+        now = time.time()
+        self.stripe.subscribe(sub, now, now + self.MONTH)
+        body = json.dumps({"type": "checkout.session.completed", "data": {"object": {
+            "payment_status": "paid", "subscription": sub, "metadata": {"order_id": str(oid)}}}}).encode()
+        t = int(now)
+        sig = hmac.new(b"wh", f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+        r = site.app.test_client().post("/webhook/stripe", data=body, headers={"Stripe-Signature": f"t={t},v1={sig}"})
+        return r.status_code
+
+    def is_now(self, status):
+        """What the hoster says about the order's server."""
+        self.sent.clear()
+        srv = db.one("SELECT * FROM servers ORDER BY id DESC")
+        fleet._snap[self.hid].update(at=time.time() + 10 ** 9, servers={srv["hoster_server_id"]: {
+            "id": srv["hoster_server_id"], "status": status, "error": None, "phase": None, "live": {}, "started_at": None}})
+        return srv
+
+    def renew(self, sub="sub_1", state="active"):
+        dates = self.stripe.subs[sub]["items"]["data"][0]
+        dates["current_period_start"], dates["current_period_end"] = \
+            dates["current_period_end"], dates["current_period_end"] + self.MONTH
+        self.stripe.subs[sub]["status"] = state
+
+    def did(self):
+        return [p.rsplit("/", 1)[1] for m, p in self.sent if p.endswith(("/stop", "/start"))]
+
+    def started(self):
+        oid, _ = self.buy()
+        self.paid(oid)
+        return oid, self.is_now("running")
+
+    def test_monthly_unless_set_otherwise(self):
+        self.assertIn("a month", self.c.get("/plans").text)
+        oid, r = self.buy()
+        self.assertIn("checkout.stripe.com", r.location)
+        sent = self.stripe.calls[-1][2]
+        self.assertEqual((sent["mode"], sent["line_items[0][price_data][recurring][interval]"]), ("subscription", "month"))
+        config.update(billing="once")
+        self.assertIn("one-time", self.c.get("/plans").text)
+        two, _ = self.buy()
+        self.assertEqual((self.stripe.calls[-1][2]["mode"], self.row(oid)["monthly"], self.row(two)["monthly"]),
+                         ("payment", 1, 0))
+
+    def test_paying_twice_is_not_possible(self):
+        oid, first = self.buy()
+        self.assertEqual(self.post(self.c, f"/orders/{oid}/pay").location, first.location, "the same page again")
+        for _ in range(3):
+            self.assertEqual(self.paid(oid), 200)
+        self.assertEqual([p for _, p in self.sent if p == "/servers"], ["/servers"])
+        self.assertEqual(self.paid(oid, "sub_2"), 200)
+        self.assertEqual((self.stripe.subs["sub_2"]["status"], self.stripe.subs["sub_1"]["status"]), ("canceled", "active"))
+        self.assertEqual(self.row(oid)["subscription"], "sub_1")
+
+    def test_payment_is_noticed_without_a_webhook(self):
+        oid, _ = self.buy()
+        self.stripe.subscribe("sub_1", time.time(), time.time() + self.MONTH)
+        self.stripe.sessions["cs_0"].update(status="complete", payment_status="paid", subscription="sub_1",
+                                            metadata={"order_id": str(oid)})
+        self.post(self.c, f"/orders/{oid}/pay")
+        self.assertEqual((self.row(oid)["status"], len(self.stripe.sessions)), ("active", 1))
+
+    def test_renewal_failure_and_payment(self):
+        oid, srv = self.started()
+        subscriptions.tick()
+        self.ahead = self.MONTH + 3600
+        self.renew()                                    # draft bill: active, dates already moved on
+        self.is_now("running")
+        subscriptions.tick()
+        self.assertGreater(self.row(oid)["paid_until"], time.time() + self.MONTH - 86400)
+        self.ahead += 7 * 3600
+        self.stripe.subs["sub_1"]["status"] = "past_due"
+        subscriptions.tick()
+        self.assertEqual((self.did(), self.row(oid)["paused"]), ([], 0), "three days first")
+        self.c = self.client("a")
+        self.assertIn("go through", self.c.get(f"/servers/{srv['id']}").text)
+        self.ahead += 3 * 86400
+        subscriptions.tick()
+        self.assertEqual((self.did(), self.row(oid)["paused"]), (["stop"], 2))
+        self.c = self.client("a")
+        self.is_now("stopped")
+        self.assertEqual(self.post(self.c, f"/api/servers/{srv['id']}/start").status_code, 409)
+        self.assertEqual(self.did(), [])
+        self.renew(state="unpaid")                      # another month begins: still not paid
+        self.ahead += self.MONTH
+        subscriptions.tick()
+        self.assertEqual(self.row(oid)["paused"], 2)
+        self.stripe.subs["sub_1"]["status"] = "active"
+        self.ahead += 3600
+        subscriptions.tick()
+        self.assertEqual((self.did(), self.row(oid)["paused"]), (["start"], 0))
+
+    def test_cancelling(self):
+        oid, srv = self.started()
+        self.post(self.c, f"/orders/{oid}/end")
+        self.assertTrue(self.stripe.subs["sub_1"]["cancel_at_period_end"])
+        self.assertIn("Ends on", self.c.get("/orders").text)
+        self.post(self.c, f"/orders/{oid}/keep")
+        self.assertFalse(self.stripe.subs["sub_1"]["cancel_at_period_end"])
+        self.post(self.c, f"/orders/{oid}/end")
+        subscriptions.tick()
+        self.assertEqual(self.did(), [])
+        self.ahead = self.MONTH + 60
+        self.stripe.subs["sub_1"]["status"] = "canceled"
+        self.is_now("running")
+        subscriptions.tick()
+        self.assertEqual((self.did(), self.row(oid)["paused"]), (["stop"], 2))
+        # They change their mind and subscribe again: the same server, not another one.
+        self.is_now("stopped")
+        self.c = self.client("a")
+        self.stripe.sessions["cs_0"].update(status="complete", payment_status="paid", subscription="sub_1")
+        self.assertIn("cs_1", self.post(self.c, f"/orders/{oid}/pay").location)
+        self.paid(oid, "sub_2")
+        subscriptions.tick()
+        self.assertEqual((self.did(), self.row(oid)["subscription"], db.one("SELECT COUNT(*) c FROM servers")["c"]),
+                         (["start"], "sub_2", 1))
+
+    def test_deleting_the_server_ends_the_payments(self):
+        oid, srv = self.started()
+        self.stripe.down = True
+        self.post(self.c, f"/servers/{srv['id']}/delete")
+        subscriptions.tick()
+        self.assertEqual((self.row(oid)["status"], self.stripe.subs["sub_1"]["status"]), ("ended", "active"))
+        self.stripe.down = False
+        self.ahead = 90
+        subscriptions.tick()
+        self.assertEqual(self.stripe.subs["sub_1"]["status"], "canceled")
+
+    def test_nothing_stops_while_stripe_cannot_be_asked(self):
+        oid, _ = self.started()
+        self.ahead = 3 * self.MONTH
+        self.is_now("running")
+        self.stripe.down = True
+        subscriptions.tick()
+        self.stripe.down, self.stripe.subs = False, {}          # keys of another account
+        self.ahead += 86400
+        subscriptions.tick()
+        self.assertEqual((self.did(), self.row(oid)["paused"]), ([], 0))
+        self.assertIn("No such", self.row(oid)["sub_error"])
+
+    def test_paid_by_hand(self):
+        config.update(stripe_secret="")
+        self.user("boss", "admin", ["manage_billing"])
+        admin = self.client("boss")
+        oid, _ = self.buy()
+        self.post(admin, f"/admin/orders/{oid}/approve")
+        srv = self.is_now("running")
+        until = self.row(oid)["paid_until"]
+        self.assertAlmostEqual(until, subscriptions.month_after(time.time()), delta=5)
+        self.post(admin, f"/admin/orders/{oid}/pause")
+        self.assertEqual(self.did(), [], "not while it is paid for")
+        self.ahead = 40 * 86400
+        self.c, admin = self.client("a"), self.client("boss")
+        self.is_now("running")
+        subscriptions.tick()
+        self.assertEqual(self.did(), [], "only an admin decides that")
+        self.assertIn("Payment due", admin.get("/admin/orders").text)
+        self.post(self.c, f"/admin/orders/{oid}/got")
+        self.assertEqual(self.row(oid)["paid_until"], until, "customers can't")
+        self.post(admin, f"/admin/orders/{oid}/pause")
+        self.assertEqual(self.did(), ["stop"])
+        self.is_now("running")
+        subscriptions.tick()
+        self.assertEqual(self.did(), ["stop"], "again, if something started it")
+        self.is_now("stopped")
+        self.assertIn("paused", self.c.get(f"/servers/{srv['id']}").text)
+        self.post(admin, f"/admin/orders/{oid}/got")
+        self.assertEqual((self.did(), self.row(oid)["paused"]), (["start"], 0))
+        self.assertGreater(self.row(oid)["paid_until"], time.time() + 27 * 86400)
+
+    def test_one_time_orders_are_left_alone(self):
+        config.update(billing="once")
+        oid, _ = self.buy()
+        self.stripe.sessions["cs_0"].update(status="complete", payment_status="paid", metadata={"order_id": str(oid)})
+        self.post(self.c, f"/orders/{oid}/pay")
+        self.assertEqual(self.row(oid)["status"], "active")
+        config.update(billing="monthly")
+        self.is_now("running")
+        self.ahead = 400 * 86400
+        subscriptions.tick()
+        self.assertEqual((self.did(), subscriptions.describe(self.row(oid))["can"]), ([], {}))
+
+    def test_months(self):
+        at = lambda *d: site.subscriptions.datetime(*d, tzinfo=subscriptions.timezone.utc).timestamp()
+        self.assertEqual(subscriptions.month_after(at(2027, 1, 31, 5)), at(2027, 2, 28, 5))
+        self.assertEqual(subscriptions.month_after(at(2026, 12, 28)), at(2027, 1, 28))
+
+    def test_one_recommended_plan(self):
+        self.user("boss", "admin", ["manage_listings"])
+        admin, other = self.client("boss"), self.plan([self.hid])
+        flagged = lambda: [p["id"] for p in db.all("SELECT id FROM listings WHERE recommended=1")]
+        self.assertNotIn("Recommended", self.c.get("/plans").text)
+        for pid, now in ((self.pid, [self.pid]), (other, [other]), (other, []), (self.pid, [self.pid])):
+            self.post(admin, f"/admin/plans/{pid}/recommend")
+            self.assertEqual(flagged(), now)
+        self.assertEqual(self.c.get("/plans").text.count("Recommended"), 1)
+        self.assertEqual(self.post(self.c, f"/admin/plans/{other}/recommend").status_code, 403)
+        self.post(admin, f"/admin/plans/{self.pid}/delete")
+        self.assertEqual(flagged(), [])
 
 
 class Access(Base):

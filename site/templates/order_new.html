@@ -10,7 +10,8 @@
 <form method="post" class="stack" style="gap:24px">{{ csrf_field() }}
   <label class="field"><span>Server name</span><input name="name" value="{{ form.get('name', '') }}" maxlength="60" required autofocus placeholder="Survival with friends"></label>
   {% if plan.preset == 'any' %}<section class="stack"><h2>What should it run?</h2>{% include "_type_picker.html" %}</section>{% endif %}
-  <div class="row"><button class="btn primary">{{ 'Order for ' ~ plan.price_cents|money if plan.price_cents else 'Create server' }}</button><a class="btn ghost" href="{{ url_for('plans') }}">Back</a></div>
+  {% if plan.price_cents and monthly %}<p class="soft">You pay {{ plan.price_cents|money }} every month until you cancel, which you can do at any time under My orders. If a payment is missed, the server is stopped, not deleted.</p>{% endif %}
+  <div class="row"><button class="btn primary">{{ 'Order for ' ~ plan.price_cents|money ~ (' a month' if monthly else '') if plan.price_cents else 'Create server' }}</button><a class="btn ghost" href="{{ url_for('plans') }}">Back</a></div>
 </form>
 {% endif %}
 {% endblock %}

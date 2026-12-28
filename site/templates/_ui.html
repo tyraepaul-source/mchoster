@@ -59,11 +59,11 @@
 {% endmacro %}
 
 {% macro plan_card(p, href, button) %}
-<article class="card plan">
+<article class="card plan{{ ' recommended' if p.recommended }}">
   <div class="stack sm">
-    <h2>{{ p.name }}</h2>
+    <div class="row" style="justify-content:space-between"><h2>{{ p.name }}</h2>{% if p.recommended %}<span class="badge">Recommended</span>{% endif %}</div>
     {% if p.description %}<p class="soft">{{ p.description }}</p>{% endif %}
-    <p class="price">{{ p.price_cents|money }}{% if p.price_cents %} <small>one-time</small>{% endif %}</p>
+    <p class="price">{{ p.price_cents|money }}{% if p.price_cents %} <small>{{ 'a month' if monthly else 'one-time' }}</small>{% endif %}</p>
     <ul>
       <li>{{ icon('cpu') }}{{ p.vcpus|threads|replace("thread", "CPU thread") }}</li>
       <li>{{ icon('memory-stick') }}{{ p.ram_gb }} GB RAM</li>

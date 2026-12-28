@@ -20,6 +20,7 @@
     <header><h2>One thing before it can start</h2><p>Minecraft's makers ask everyone who runs a server to agree to the <a class="link" href="https://aka.ms/MinecraftEULA" rel="noreferrer" target="_blank">Minecraft End User License Agreement</a>{% if srv.preset == 'bedrock' %} and the <a class="link" href="https://go.microsoft.com/fwlink/?LinkId=521839" rel="noreferrer" target="_blank">privacy policy</a>, before the server is downloaded{% endif %}. mchoster can't do that for you.</p>
       <button type="button" class="btn primary" data-action="eula" data-id="{{ srv.id }}">I agree, start the server</button></header>
   </section>
+  {% set pay = payment_note(srv) %}{% if pay %}<div class="note {{ 'bad' if live.paused }}">{{ icon('receipt') }}<span>{{ pay }}{% if srv.user_id == user.id %} <a class="link" href="{{ url_for('orders') }}">My orders</a>{% elif 'manage_billing' in perms %} <a class="link" href="{{ url_for('admin_orders') }}">Orders</a>{% endif %}</span></div>{% endif %}
   <div class="note" data-f="job" {{ 'hidden' if not live.job }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.job.text if live.job }}</span></div>
   <div class="note" data-f="crash" {{ 'hidden' if not live.crash }}>{{ icon('circle-alert') }}<span>{{ live.crash.why if live.crash }}</span></div>
   <div class="note" data-f="phase" {{ 'hidden' if not live.phase }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.phase or '' }}</span></div>

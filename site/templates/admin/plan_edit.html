@@ -25,7 +25,7 @@
       <span>{{ h.name }}{% if h.status != 'live' %} <span class="badge">{{ HOSTER_STATUS[h.status][0] }}: not used for orders</span>{% endif %}<small>{% if state.ok %}{{ c.available_threads|threads }}, {{ c.available_ram_gb }} GB RAM free{% if not c.isolated %}. Not isolated, so orders are never placed here{% endif %}{% else %}Can't be reached{% endif %}</small><small data-fit></small></span></label>
     {% else %}<p class="soft">Add a hoster first.</p>{% endfor %}</div></section>
   <section class="stack"><h2>Selling</h2><div class="cols">
-    <label class="field"><span>Price (USD)</span><input name="price" inputmode="decimal" value="{{ form.get('price') if form else ('%.2f'|format(plan.price_cents / 100) if plan else '5.00') }}" required><small>One-time. 0 makes it free</small></label>
+    <label class="field"><span>Price (USD)</span><input name="price" inputmode="decimal" value="{{ form.get('price') if form else ('%.2f'|format(plan.price_cents / 100) if plan else '5.00') }}" required><small>{{ 'Every month' if monthly else 'One-time' }}. 0 makes it free</small></label>
     <label class="field"><span>Servers per customer</span><input name="per_user" type="number" min="0" value="{{ val('per_user', 1) }}" required><small>0 means no limit</small></label></div>
     <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if (form.get('enabled') if form else (plan.enabled if plan else True)) }}><span>On sale</span></label></section>
   <div class="row"><button class="btn primary">Save plan</button><a class="btn ghost" href="{{ url_for('admin_plans') }}">Cancel</a></div>

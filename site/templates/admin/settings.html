@@ -21,6 +21,11 @@
     </div>
     <label class="check"><input type="checkbox" name="registration_open" value="1" {{ 'checked' if open }}><span>Let people create accounts<small>Only applies in public mode</small></span></label>
     <label class="check"><input type="checkbox" name="captcha" value="1" {{ 'checked' if captcha }}><span>Ask for a captcha when someone creates an account<small>They type the letters from a picture, which stops simple spam bots</small></span></label>
+    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">How customers pay for plans</legend>
+      <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+        <label class="choice"><input type="radio" name="billing" value="monthly" {{ 'checked' if monthly }}><b>Monthly</b><small>The price is per month, until they cancel. Servers that aren't paid for are stopped, never deleted.</small></label>
+        <label class="choice"><input type="radio" name="billing" value="once" {{ 'checked' if not monthly }}><b>One-time</b><small>They pay once and keep the server.</small></label>
+      </div><span class="hint">Only applies in public mode, to new orders. Orders already placed stay as they are.</span></fieldset>
   </div><footer><button class="btn primary">Save</button></footer></form>
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='startup') }}">{{ csrf_field() }}
   <header><h2>After a restart</h2><p>What each hoster starts by itself is set under Hosters, with Edit.</p></header>
@@ -57,7 +62,7 @@
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='stripe') }}">{{ csrf_field() }}
   <header><h2>Stripe payments</h2><p>Without Stripe, orders for paid plans wait until you approve them by hand.</p></header>
   <div class="body">{{ secret('stripe_secret', 'Secret key', 'sk_live_...') }}{{ secret('stripe_webhook_secret', 'Webhook signing secret', 'whsec_...') }}
-    <div class="field"><span>Webhook address</span><div>{{ copy(webhook_url) }}</div><small>Add this in Stripe for the events checkout.session.completed and checkout.session.async_payment_succeeded. Stripe has to be able to reach it from the internet.</small></div></div>
+    <div class="field"><span>Webhook address</span><div>{{ copy(webhook_url) }}</div><small>Add this in Stripe for the events checkout.session.completed, checkout.session.async_payment_succeeded, customer.subscription.updated and customer.subscription.deleted. Stripe has to be able to reach it from the internet.</small></div></div>
   <footer><button class="btn primary">Save</button></footer></form>
 {% endif %}
 {% endblock %}

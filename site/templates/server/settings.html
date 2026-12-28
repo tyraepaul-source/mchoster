@@ -98,7 +98,7 @@
     <button type="button" class="btn danger" data-open="delete">{{ icon('trash-2') }}{{ 'Remove entry' if gone else 'Delete server' }}</button></header>
 </section>
 {% if gone %}{{ confirm('delete', url_for('server_delete', server_id=srv.id), 'Remove ' ~ srv.name ~ '?', 'Nothing on ' ~ srv.hoster ~ ' is changed.', 'Remove entry') }}
-{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world, all files and ' ~ ('all backups, also the ' ~ kept_here ~ ' on the site\'s machine,' if kept_here else 'all backups') ~ ' are deleted for good. Export the server first if you may want it back.', 'Delete server', match=srv.name) %}
+{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world, all files and ' ~ ('all backups, also the ' ~ kept_here ~ ' on the site\'s machine,' if kept_here else 'all backups') ~ ' are deleted for good. ' ~ ('The monthly payments for it end. ' if paid_monthly(srv) else '') ~ 'Export the server first if you may want it back.', 'Delete server', match=srv.name) %}
 {% if srv.live.status == 'unreachable' and 'manage_servers' in perms %}<label class="check"><input type="checkbox" name="force" value="1"><span>Remove it from this site even though the hoster can't be reached<small>Its files and container stay on {{ srv.hoster }} until you clean them up there.</small></span></label>{% endif %}
 {% endcall %}{% endif %}
 {% endblock %}

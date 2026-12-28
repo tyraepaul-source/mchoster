@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS orders (
     user_id INTEGER NOT NULL REFERENCES users(id),
     listing_id INTEGER REFERENCES listings(id),
     status TEXT NOT NULL DEFAULT 'pending_payment',
-    -- pending_payment | paid | provisioning | active | failed | cancelled
+    -- pending_payment | paid | provisioning | active | failed | cancelled | ended
     stripe_session_id TEXT,
     amount_cents INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -119,6 +119,16 @@ MIGRATIONS = [
     ("orders", "config", "TEXT NOT NULL DEFAULT '{}'"),       # what the customer chose
     ("orders", "note", "TEXT NOT NULL DEFAULT ''"),
     ("orders", "server_id", "INTEGER"),
+    # Paid every month, see subscriptions.py:
+    ("orders", "monthly", "INTEGER NOT NULL DEFAULT 0"),
+    ("orders", "subscription", "TEXT NOT NULL DEFAULT ''"),   # Stripe's id; '' = paid by hand
+    ("orders", "sub_state", "TEXT NOT NULL DEFAULT ''"),      # Stripe's word for how it stands
+    ("orders", "sub_checked", "REAL NOT NULL DEFAULT 0"),
+    ("orders", "sub_error", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "ending", "INTEGER NOT NULL DEFAULT 0"),       # cancelled, but paid until then
+    ("orders", "paid_until", "REAL NOT NULL DEFAULT 0"),
+    ("orders", "paused", "INTEGER NOT NULL DEFAULT 0"),       # 1, or 2 if the server was running
+    ("listings", "recommended", "INTEGER NOT NULL DEFAULT 0"),
     ("servers", "modpack", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "random_id", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "join_host", "TEXT NOT NULL DEFAULT ''"),     # its own address, if any

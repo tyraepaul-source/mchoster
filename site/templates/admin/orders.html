@@ -2,16 +2,19 @@
 {% from "_ui.html" import icon, tone, ago, confirm, csrf_field with context %}
 {% block title %}Orders{% endblock %}
 {% block content %}
-<div class="head"><div><h1>Orders</h1><p>{{ 'Paid orders are created automatically. Approve one by hand if it was paid another way.' if stripe else 'Stripe isn\'t set up, so paid orders wait here until you approve them.' }}</p></div></div>
+<div class="head"><div><h1>Orders</h1><p>{{ 'Paid orders are created automatically. Approve one by hand if it was paid another way.' if stripe else 'Stripe isn\'t set up, so orders wait here until you approve them. For monthly ones, mark each month here when it is paid.' }}</p></div></div>
 {% if orders %}
-<div class="card"><table class="table responsive"><thead><tr><th>Plan</th><th>Customer</th><th>Status</th><th>Price</th><th>Placed</th><th></th></tr></thead><tbody>
+<div class="card"><table class="table responsive orders"><thead><tr><th>Plan</th><th>Customer</th><th>Status</th><th>Price</th><th>Placed</th><th></th></tr></thead><tbody>
 {% for o in orders %}
 <tr><td class="full"><span style="font-weight:500">{{ o.plan or 'Deleted plan' }}</span><small>#{{ o.id }}</small></td><td data-label="Customer">{{ o.username or 'Unknown' }}</td>
-  <td data-label="Status">{{ tone(ORDER_STATUS[o.status]) }}{% if o.note %}<small>{{ o.note }}</small>{% endif %}</td><td data-label="Price" class="num">{{ o.amount_cents|money }}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
-  <td class="end"><div class="row tight">
+  <td data-label="Status" class="full">{{ tone((o.sub.text, o.sub.tone)) if o.sub.text else tone(ORDER_STATUS[o.status]) }}{% if o.sub_error %}<small>{{ o.sub_error }}</small>{% endif %}{% if o.note %}<small>{{ o.note }}</small>{% endif %}</td><td data-label="Price" class="num">{{ o.amount_cents|money }}{% if o.monthly %}<small>a month</small>{% endif %}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
+  <td class="end"><div class="row">
   {% if o.server_id and 'manage_servers' in perms %}<a class="btn sm" href="{{ url_for('server_console', server_id=o.server_id) }}">Open server</a>{% endif %}
+  {% if o.sub.can.got %}<button type="button" class="btn sm {{ 'primary' if o.sub.tone == 'bad' }}" data-open="got-{{ o.id }}">Mark paid</button>{% endif %}{% if o.sub.can.pause %}<button type="button" class="btn sm" data-open="pause-{{ o.id }}">Stop server</button>{% endif %}
   {% if o.status in ('pending_payment', 'paid', 'failed') %}<form method="post" action="{{ url_for('admin_order_action', order_id=o.id, action='approve') }}">{{ csrf_field() }}<button class="btn primary sm">{{ 'Approve' if o.status == 'pending_payment' else 'Try again' }}</button></form><button type="button" class="btn sm" data-open="cancel-{{ o.id }}">Cancel</button>{% endif %}</div></td></tr>
 {% endfor %}</tbody></table></div>
-{% for o in orders if o.status in ('pending_payment', 'paid', 'failed') %}{{ confirm('cancel-' ~ o.id, url_for('admin_order_action', order_id=o.id, action='cancel'), 'Cancel order #' ~ o.id ~ '?', 'This does not refund a payment. Do that in your Stripe dashboard.' if o.status == 'paid' else 'The customer can place a new order.', 'Cancel order') }}{% endfor %}
+{% for o in orders if o.sub.can.got %}<dialog id="got-{{ o.id }}"><form method="post" action="{{ url_for('admin_order_action', order_id=o.id, action='got') }}">{{ csrf_field() }}<header><h2>Mark another month as paid?</h2><p>Do this when {{ o.username or 'the customer' }} has paid you {{ o.amount_cents|money }} for the next month.{% if o.paused %} The server starts again if it was running before.{% endif %}</p></header><div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Mark as paid</button></div></form></dialog>{% endfor %}
+{% for o in orders if o.sub.can.pause %}{{ confirm('pause-' ~ o.id, url_for('admin_order_action', order_id=o.id, action='pause'), 'Stop this server?', 'Players are disconnected, and it can\'t be started until you mark a month as paid. Its files are kept.', 'Stop server') }}{% endfor %}
+{% for o in orders if o.status in ('pending_payment', 'paid', 'failed') %}{{ confirm('cancel-' ~ o.id, url_for('admin_order_action', order_id=o.id, action='cancel'), 'Cancel order #' ~ o.id ~ '?', 'Ends the monthly payments, if there are any. It does not refund what was paid. Do that in your Stripe dashboard.' if o.status == 'paid' else 'The customer can place a new order.', 'Cancel order') }}{% endfor %}
 {% else %}<div class="empty">{{ icon('receipt') }}<h2>No orders yet</h2><p>Orders show up here as customers place them.</p></div>{% endif %}
 {% endblock %}

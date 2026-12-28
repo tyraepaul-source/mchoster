@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -34,6 +35,7 @@ import modpacks
 import properties
 import provisioning
 import routing
+import subscriptions
 import routing_views
 import theme
 import updates
@@ -109,7 +111,7 @@ ORDER_LOCK = threading.Lock()
 ORDER_STATUS = {   # status: (label, tone)
     "pending_payment": ("Awaiting payment", "busy"), "paid": ("Paid, not placed yet", "bad"),
     "provisioning": ("Creating server", "busy"), "active": ("Active", "ok"),
-    "failed": ("Failed", "bad"), "cancelled": ("Cancelled", "off")}
+    "failed": ("Failed", "bad"), "cancelled": ("Cancelled", "off"), "ended": ("Server deleted", "off")}
 HOSTER_STATUS = {
     "live": ("Live", "Customers and admins can create servers here"),
     "beta": ("Beta", "Only admins can create servers here"),
@@ -136,7 +138,7 @@ def _headers(resp):
     resp.headers.setdefault("Content-Security-Policy", (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: https://cdn.modrinth.com https://media.forgecdn.net; "
-        "form-action 'self' https://checkout.stripe.com; base-uri 'none'; frame-ancestors 'none'"))
+        "form-action 'self' https://checkout.stripe.com https://billing.stripe.com https://invoice.stripe.com; base-uri 'none'; frame-ancestors 'none'"))
     if request.endpoint != "static":
         resp.headers.setdefault("Cache-Control", "no-store")
     return resp
@@ -157,7 +159,7 @@ def _globals():
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS,
-                advertise=backups.advertise, theme_version=theme.version(),
+                advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(),
                 STARTUP=STARTUP)
 
 
@@ -368,7 +370,7 @@ SERVER_SQL = ("SELECT s.*, u.username owner, h.name hoster, h.host hoster_host, 
 
 def decorate(row) -> dict:
     srv = dict(row)
-    srv["live"] = backups.overlay(row, copies.overlay(row, fleet.describe(row)))
+    srv["live"] = subscriptions.overlay(row, backups.overlay(row, copies.overlay(row, fleet.describe(row))))
     srv["direct"] = f"{srv['public_host'] or srv['hoster_host']}:{srv['host_port']}" \
         if srv["host_port"] else None
     srv["address"] = routing.join_address(row) if srv["direct"] else None
@@ -416,6 +418,11 @@ def api_servers():
 @login_required
 def api_server(server_id):
     return jsonify(load_server(server_id)[0]["live"])
+
+
+@app.context_processor
+def _payment():
+    return dict(payment_note=subscriptions.note, paid_monthly=lambda srv: bool(subscriptions.of_server(srv["id"])))
 
 
 @app.get("/servers/<int:server_id>")
@@ -516,6 +523,8 @@ def api_server_action(server_id, action):
     srv, remote = load_server(server_id)
     if srv["live"]["held"] and not srv["live"]["can"].get(action):
         abort(409, srv["live"]["phase"] or "This server stands by for another one. Unlink it first.")
+    if srv["live"]["paused"] and action != "stop":
+        abort(409, "This server is paused because it isn't paid for. It can start again after a payment.")
     extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action == "retry" else {}
     extra["public_host"] = provisioning.public_host(remote.hoster)
     remote.action(action, **extra)
@@ -703,7 +712,8 @@ def server_delete(server_id):
         if exc.status != 404 and not forced:
             flash(f"Not deleted: {exc}", "error")
             return redirect(url_for("server_settings", server_id=server_id))
-    db.run("UPDATE orders SET server_id=NULL WHERE server_id=?", server_id)
+    # Ends a subscription too, see subscriptions.tick.
+    db.run("UPDATE orders SET server_id=NULL, status='ended', sub_checked=0 WHERE server_id=?", server_id)
     db.run("DELETE FROM servers WHERE id=?", server_id)
     backups.remove_all(server_id)
     db.audit(actor(), "server.delete", f"#{server_id} {srv['name']} on {srv['hoster']} ({status})")
@@ -902,8 +912,8 @@ def order_new(listing_id):
                 if not provisioning.candidates(user, plan):
                     raise ProvisionError(provisioning.FULL)
                 order_id = db.run(
-                    "INSERT INTO orders (user_id, listing_id, amount_cents, config) VALUES (?,?,?,?)",
-                    user["id"], plan["id"], plan["price_cents"],
+                    "INSERT INTO orders (user_id, listing_id, amount_cents, monthly, config) VALUES (?,?,?,?,?)",
+                    user["id"], plan["id"], plan["price_cents"], int(bool(plan["price_cents"]) and site_cfg.monthly()),
                     json.dumps({"name": name, "chosen": chosen})).lastrowid
             db.audit(actor(), "order.create", f"order {order_id}: {plan['name']}")
             if not plan["price_cents"]:
@@ -928,8 +938,26 @@ def checkout(order_id) -> str:
                    "ON l.id=o.listing_id WHERE o.id=?", order_id)
     back = url_for("orders", _external=True)
     try:
+        if order["stripe_session_id"]:                   # never two pages that both take money
+            try:
+                old = billing.checkout_session(order["stripe_session_id"])
+            except billing.StripeError as exc:
+                if exc.status != 404:                    # 404: from before the keys were changed
+                    raise
+                old = {}
+            if old.get("status") == "open" and old.get("url"):
+                return old["url"]
+            if old.get("status") == "complete" and (order["status"] == "pending_payment"
+                                                    or old.get("subscription") != order["subscription"]):
+                if old.get("payment_status") == "paid":
+                    try:
+                        subscriptions.settle(old)
+                    except ProvisionError:
+                        pass                             # it says so on the order
+                return back + "?paid=1"
         sess = billing.create_checkout_session(
             order_id=order_id, amount_cents=order["amount_cents"], currency=order["currency"],
+            monthly=bool(order["monthly"]),
             product_name=order["name"], success_url=back + "?paid=1", cancel_url=back)
     except RuntimeError as exc:
         db.audit("system", "stripe.error", str(exc))
@@ -946,27 +974,56 @@ def orders():
     if request.args.get("paid"):
         flash("Thanks! Your server is created as soon as the payment is confirmed.", "ok")
         return redirect(url_for("orders"))
-    rows = db.all("SELECT o.*, l.name plan FROM orders o LEFT JOIN listings l ON l.id=o.listing_id "
-                  "WHERE o.user_id=? ORDER BY o.id DESC", auth.current_user()["id"])
+    rows = with_state(db.all("SELECT o.*, l.name plan FROM orders o LEFT JOIN listings l ON l.id=o.listing_id "
+                             "WHERE o.user_id=? ORDER BY o.id DESC", auth.current_user()["id"]))
     return render_template("orders.html", orders=rows, stripe=site_cfg.stripe_enabled())
 
 
-@app.post("/orders/<int:order_id>/<any(pay, cancel):action>")
+def with_state(rows) -> list[dict]:
+    out = []
+    for o in rows:
+        o = dict(o)
+        if o["status"] == "active" and not o["server_id"]:       # from before deleting said so
+            o["status"] = "ended"
+        out.append({**o, "sub": subscriptions.describe(o)})
+    return out
+
+
+@app.post("/orders/<int:order_id>/<any(pay, cancel, end, keep, card):action>")
 @login_required
 def order_action(order_id, action):
     public_only()
-    order = db.one("SELECT * FROM orders WHERE id=? AND user_id=? AND status='pending_payment'",
-                   order_id, auth.current_user()["id"])
+    order = db.one("SELECT * FROM orders WHERE id=? AND user_id=?", order_id, auth.current_user()["id"])
     if not order:
         abort(404)
-    if action == "pay" and site_cfg.stripe_enabled():
-        try:
-            return redirect(checkout(order_id))
-        except ProvisionError as exc:
-            flash(str(exc), "error")
-    elif action == "cancel":
-        cancel_order(order_id)
-    return redirect(url_for("orders"))
+    back = redirect(url_for("orders"))
+    waiting = order["status"] == "pending_payment"
+    can = {"pay": site_cfg.stripe_enabled(), "cancel": True} if waiting else subscriptions.describe(order)["can"]
+    if not can.get(action):                      # an old page
+        return back
+    try:
+        if action == "cancel":
+            cancel_order(order_id)
+        elif action == "pay":
+            due = order["sub_state"] in subscriptions.UNPAID and billing.open_invoice(order["subscription"])
+            if due:
+                return redirect(due)
+            if order["sub_state"] in subscriptions.UNPAID:
+                subscriptions.about(order["subscription"])       # perhaps just paid
+            else:
+                return redirect(checkout(order_id))
+        elif action == "card":
+            return redirect(billing.card_page(order["subscription"], url_for("orders", _external=True)))
+        else:
+            (subscriptions.end if action == "end" else subscriptions.keep)(order)
+            db.audit(actor(), f"order.{action}", f"order {order_id}")
+            flash("Cancelled. You won't be charged again." if action == "end" else "Good, it goes on.", "ok")
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    except (billing.StripeError, HosterError) as exc:
+        db.audit("system", "stripe.error", f"order {order_id}: {exc}")
+        flash("That didn't work, and nothing was changed. Try again in a moment.", "error")
+    return back
 
 
 def cancel_order(order_id):
@@ -981,18 +1038,20 @@ def stripe_webhook():
     try:
         event = billing.verify_webhook(request.get_data(),
                                        request.headers.get("Stripe-Signature", ""))
-        sess = event["data"]["object"]
-        order_id = int((sess.get("metadata") or {}).get("order_id") or 0)
+        sess, kind = event["data"]["object"], str(event.get("type"))
+        int((sess.get("metadata") or {}).get("order_id") or 0)
     except (RuntimeError, ValueError, KeyError, TypeError) as exc:
         return jsonify(error=str(exc)), 400
-    if event.get("type") in ("checkout.session.completed",
-                             "checkout.session.async_payment_succeeded") \
-            and sess.get("payment_status") == "paid":
-        try:
-            # 'cancelled' too: they paid on a page opened before cancelling.
-            provisioning.fulfil(order_id, ("pending_payment", "cancelled"), paid=True)
-        except ProvisionError:
-            pass  # recorded on the order; answering 200 stops pointless retries
+    try:
+        if kind in ("checkout.session.completed", "checkout.session.async_payment_succeeded") \
+                and sess.get("payment_status") == "paid":
+            subscriptions.settle(sess)
+        elif kind.startswith("customer.subscription."):
+            subscriptions.about(str(sess.get("id")))
+    except (ProvisionError, HosterError):
+        pass      # recorded on the order, or tried again soon; answering 200 stops pointless retries
+    except billing.StripeError as exc:
+        return jsonify(error=str(exc)), 503              # Stripe sends it again
     return jsonify(received=True)
 
 
@@ -1155,14 +1214,16 @@ def admin_plan_edit(plan_id):
                            curseforge=modpacks.curseforge_enabled())
 
 
-@app.post("/admin/plans/<int:plan_id>/<any(toggle, delete):action>")
+@app.post("/admin/plans/<int:plan_id>/<any(toggle, delete, recommend):action>")
 @needs("manage_listings")
 def admin_plan_action(plan_id, action):
     plan = db.one("SELECT * FROM listings WHERE id=?", plan_id) or abort(404)
     if action == "toggle":
         db.run("UPDATE listings SET enabled=1-enabled WHERE id=?", plan_id)
+    elif action == "recommend":              # one at most; again on the same one takes it off
+        db.run("UPDATE listings SET recommended=(id=? AND NOT recommended)", plan_id)
     else:  # kept for the orders and servers that refer to it
-        db.run("UPDATE listings SET archived=1, enabled=0 WHERE id=?", plan_id)
+        db.run("UPDATE listings SET archived=1, enabled=0, recommended=0 WHERE id=?", plan_id)
         flash(f"{plan['name']} was deleted. Existing servers keep running.", "ok")
     db.audit(actor(), f"plan.{action}", plan["name"])
     return redirect(url_for("admin_plans"))
@@ -1171,20 +1232,34 @@ def admin_plan_action(plan_id, action):
 @app.get("/admin/orders")
 @needs("manage_billing")
 def admin_orders():
-    return render_template("admin/orders.html", stripe=site_cfg.stripe_enabled(), orders=db.all(
+    return render_template("admin/orders.html", stripe=site_cfg.stripe_enabled(), orders=with_state(db.all(
         "SELECT o.*, u.username, l.name plan FROM orders o LEFT JOIN users u ON u.id=o.user_id "
-        "LEFT JOIN listings l ON l.id=o.listing_id ORDER BY o.id DESC LIMIT 200"))
+        "LEFT JOIN listings l ON l.id=o.listing_id ORDER BY o.id DESC LIMIT 200")))
 
 
-@app.post("/admin/orders/<int:order_id>/<any(approve, cancel):action>")
+@app.post("/admin/orders/<int:order_id>/<any(approve, cancel, got, pause):action>")
 @needs("manage_billing")
 def admin_order_action(order_id, action):
     if action == "cancel":
         cancel_order(order_id)
+    elif action in ("got", "pause"):
+        order = db.one("SELECT * FROM orders WHERE id=?", order_id) or abort(404)
+        if subscriptions.describe(order)["can"].get(action):
+            db.audit(actor(), f"order.{action}", f"order {order_id}")
+            (subscriptions.got_paid if action == "got" else subscriptions.pause)(order)
+            order = db.one("SELECT * FROM orders WHERE id=?", order_id)
+            if action == "got":
+                flash(f"Paid until {subscriptions.day(order['paid_until'])}.", "ok")
+            elif order["paused"]:
+                flash("The server is stopped until you mark a month as paid. Its files are kept.", "ok")
+            else:
+                flash("The hoster can't be reached right now, so the server was not stopped.", "error")
     else:
         try:
             db.audit(actor(), "order.approve", f"order {order_id}")
             provisioning.fulfil(order_id, ("pending_payment", "paid", "failed"), paid=True)
+            db.run("UPDATE orders SET paid_until=? WHERE id=? AND monthly=1 AND subscription=''",
+                   subscriptions.month_after(time.time()), order_id)
             flash("The server is being created.", "ok")
         except ProvisionError as exc:
             flash(str(exc), "error")
@@ -1330,7 +1405,8 @@ def admin_settings_save(section):
         if mode not in ("public", "homelab"):
             abort(400)
         site_cfg.update(mode=mode, registration_open=bool(request.form.get("registration_open")),
-                        captcha=bool(request.form.get("captcha")))
+                        captcha=bool(request.form.get("captcha")),
+                        billing="once" if request.form.get("billing") == "once" else "monthly")
     elif section == "startup":
         try:
             site_cfg.autostart("on" if request.form.get("autostart") else "off")
@@ -1433,6 +1509,7 @@ def main():
     routing.start()
     copies.start()
     backups.start()
+    subscriptions.start()
     updates.start()
     # Read every page now: during an update the files change before this program does.
     for name in app.jinja_env.list_templates():

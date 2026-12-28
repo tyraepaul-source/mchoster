@@ -282,8 +282,23 @@ fast-forward, and refused if you changed files. Without the site: `./start-site 
 
 Add your Stripe keys in **Settings**, and the webhook address shown there in
 Stripe. Without Stripe, orders for paid plans wait for approval under **Orders**.
-Prices are one-time; there are no subscriptions yet. If a paid order can't be
-placed because everything filled up, it stays marked as paid until you retry it.
+If a paid order can't be placed because everything filled up, it stays marked as
+paid until you retry it.
+
+Prices are per month, or one-time if you choose that in **Settings**. The choice
+applies to new orders.
+
+- **With Stripe**, monthly orders are subscriptions that renew by themselves. Customers
+  cancel, change their card and pay a missed bill under **My orders**. After a failed
+  payment there are 3 days before the server is stopped. To have Stripe email customers
+  about failed payments, turn that on in Stripe's billing settings.
+- **Without Stripe**, mark each month as paid under **Orders**. A late payment is shown
+  there, and nothing stops until you press **Stop server**.
+
+A server that isn't paid for is stopped and can't be started, but its files are kept. It
+starts again when a payment arrives. Deleting a server ends its subscription.
+
+Under **Plans**, one plan can be marked as recommended.
 
 ## Development
 
