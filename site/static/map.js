@@ -75,6 +75,11 @@
     pen.arc(px(sx + 0.5), pz(sz + 0.5), r, 0, 7);
     pen.fillStyle = "#fff"; pen.fill();
     pen.lineWidth = 2 * dpr; pen.strokeStyle = "#18181b"; pen.stroke();
+    pen.font = `600 ${13 * dpr}px Geist, system-ui, sans-serif`;
+    pen.textBaseline = "middle";
+    pen.lineJoin = "round"; pen.lineWidth = 4 * dpr;      // an outline, to be readable on snow too
+    pen.strokeText("Spawn", px(sx + 0.5) + r + 5 * dpr, pz(sz + 0.5));
+    pen.fillText("Spawn", px(sx + 0.5) + r + 5 * dpr, pz(sz + 0.5));
   }
 
   // ---- moving about
