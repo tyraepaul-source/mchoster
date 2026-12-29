@@ -81,7 +81,14 @@ def public_host(hoster) -> str:
 
 def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
           online_mode=True, hold=None, **more) -> int:
-    pack = chosen.get("modpack")
+    pack, brought = chosen.get("modpack"), chosen.get("import")
+    if brought:
+        online_mode = chosen["online_mode"]
+        if not fleet.hoster_state(hoster["id"])["capacity"].get("imports"):
+            raise ProvisionError(f"{hoster['name']} runs an older version of mchoster that can't import "
+                                 "servers. Update it first.")
+        if not db.one("SELECT 1 FROM imports WHERE id=?", brought["id"]):
+            raise ProvisionError("The uploaded file is gone. Import it again.")
     if chosen["preset"] == "bedrock" and not backups.able(hoster["id"]):
         raise ProvisionError(f"{hoster['name']} runs an older version of mchoster that can't run Bedrock "
                              "servers. Update it first.")
@@ -90,8 +97,8 @@ def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
         listing_id=listing_id, name=name, preset=chosen["preset"], version=chosen["version"],
         loader=chosen["loader"], loader_version=chosen["loader_version"],
         modpack=json.dumps(pack) if pack else "", vcpus=vcpus, ram_gb=ram_gb, disk_gb=disk_gb,
-        online_mode=int(online_mode), status="provisioning"), {
-            "public_host": public_host(hoster), "listing_id": listing_id, "hold": hold, "curseforge_key": site_cfg.get("curseforge_key") or None,
+        online_mode=int(online_mode), status="provisioning", **({"import": brought["id"]} if brought else {})), {
+            "public_host": public_host(hoster), "listing_id": listing_id, "hold": hold, "import": brought, "curseforge_key": site_cfg.get("curseforge_key") or None,
             "spec": {"autofix": True, **chosen, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb,
                      "online_mode": online_mode, "motd": name}})
 

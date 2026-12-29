@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS routes (
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS imports (             -- servers brought along as a .zip, see imports.py
+    id TEXT PRIMARY KEY,                         -- the file is in site-data/imports
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    at REAL NOT NULL,
+    found TEXT NOT NULL DEFAULT ''               -- JSON, what is in it
+);
 CREATE TABLE IF NOT EXISTS certificates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     names TEXT NOT NULL,                         -- JSON list; files are in site-data/certs
@@ -136,6 +144,7 @@ MIGRATIONS = [
     ("servers", "join_host", "TEXT NOT NULL DEFAULT ''"),     # its own address, if any
     ("servers", "web_page", "TEXT NOT NULL DEFAULT ''"),      # domain/path of its public page
     ("servers", "page_cfg", "TEXT NOT NULL DEFAULT ''"),      # JSON, what that page shows, see pages.py
+    ("servers", "import", "TEXT NOT NULL DEFAULT ''"),        # the file its hoster is still waiting for
     ("servers", "unlocked", "INTEGER NOT NULL DEFAULT 0"),    # its owner may change managed files
     ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, admins only; '' = none
     # On a copy only, see copies.py:

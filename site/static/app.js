@@ -1050,7 +1050,8 @@ if (pick) {
   const flavour = () => (val("kind") === "modded" ? val("loader") : val("kind"));
   let filled = null;
   async function sync() {
-    const kind = val("kind");
+    const kind = val("kind"), online = $("#online-mode");
+    if (online) online.hidden = kind === "import";           // it comes with the server's own settings
     $$("fieldset[data-for]", pick).forEach((f) => { f.hidden = f.disabled = !f.dataset.for.split(" ").includes(kind); });
     if (["vanilla", "paper", "folia", "modded"].includes(kind) && filled !== flavour()) {
       filled = flavour();
@@ -1126,6 +1127,98 @@ if (pick) {
   q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 400); });
   q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
   $$("[name=pack_source]", pick).forEach((r) => r.addEventListener("change", () => { unchoose(); search(); }));
+  // a server brought along: sent in pieces right away, then looked into
+  const bring = $("#import");
+  if (bring) {
+    const id = form.import_id, file = $("input[type=file]", bring), [pickBox, sending, found] = ["[data-pick]", "[data-sending]", "[data-found]"].map((s) => $(s, bring));
+    const kind = form.import_kind, mc = form.import_version, build = form.import_loader_version;
+    let round = 0, about = null;
+    const only = (box) => [pickBox, sending, found].forEach((b) => { b.hidden = b !== box; });
+    const NAMED = { bedrock: "Bedrock", vanilla: "Vanilla", paper: "Paper", folia: "Folia", fabric: "Fabric", forge: "Forge", neoforge: "NeoForge" };
+    const MODDED = ["fabric", "forge", "neoforge"];
+
+    function set(select, value) {
+      if (!value) return;
+      if (![...select.options].some((o) => o.value === value)) select.append(el("option", { value }, value));
+      select.value = value;
+    }
+    async function builds() {
+      const on = MODDED.includes(kind.value);
+      $("[data-build]", bring).hidden = !on;
+      build.replaceChildren(el("option", { value: "" }, "Recommended"));
+      if (!on || !mc.value) return;
+      await fill(build, { kind: kind.value, mc: mc.value }, "Recommended");
+      if (kind.value === about.preset && mc.value === about.version) set(build, about.loader_version);
+    }
+    async function versions() {
+      await fill(mc, { kind: kind.value });
+      if (about.version && [...mc.options].some((o) => o.value === about.version)) mc.value = about.version;
+      else if (about.version) { mc.prepend(el("option", { value: "" }, `Choose (it was ${about.version})`)); mc.value = ""; }
+      else { mc.prepend(el("option", { value: "" }, "Choose a version")); mc.value = ""; }
+      await builds();
+    }
+    async function show(info) {
+      about = info.found;
+      const bedrock = about.preset === "bedrock";
+      $("b", found).textContent = info.name;
+      $("span.soft", found).textContent = `${NAMED[about.preset]}${about.version ? ` ${about.version}` : ""}, ${bytes(about.size)} unpacked`;
+      $("[data-notes]", found).replaceChildren(...about.notes.map((n) => el("div", { class: "note" }, icon("circle-alert"), el("span", {}, n))));
+      $(".cols", found).hidden = $("[data-guess]", found).hidden = bedrock;
+      kind.disabled = mc.disabled = build.disabled = bedrock;
+      kind.value = bedrock ? "vanilla" : about.preset;
+      only(found);
+      const disk = form.disk_gb, need = Math.ceil(about.size / 2 ** 30 + 1);
+      if (disk && Number(disk.value) < need) { disk.value = need; disk.dispatchEvent(new Event("input")); }
+      if (!bedrock) await versions();
+    }
+    function again() { round++; id.value = file.value = ""; about = null; only(pickBox); }
+    async function piece(url, blob) {               // a short break in the connection is no reason to give up
+      for (let tries = 0; ; tries++) {
+        try { return (await api(url, { method: "PUT", body: blob })).got; }
+        catch (e) {
+          if (tries === 6) throw e;
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+        }
+      }
+    }
+    file.addEventListener("change", async () => {
+      const f = file.files[0], mine = ++round;
+      if (!f) return;
+      const text = $("span", sending), bar = $(".bar i", sending), began = Date.now();
+      const say = (got) => {
+        const speed = got / (Date.now() - began) * 1000, left = speed && got < f.size ? (f.size - got) / speed : 0;
+        text.textContent = `Uploading ${f.name}: ${bytes(got)} of ${bytes(f.size)}${left > 60 ? `, about ${duration(left)} left` : ""}`;
+        bar.style.width = `${100 * got / f.size}%`;
+      };
+      say(0); only(sending);
+      try {
+        const body = new FormData();
+        body.append("name", f.name); body.append("size", f.size);
+        const up = await api("/api/imports", { method: "POST", body }), url = `/api/imports/${up.id}`;
+        for (let got = 0; got < f.size;) {
+          got = await piece(`${url}?at=${got}`, f.slice(got, got + up.piece));
+          if (mine !== round) return;
+          say(got);
+        }
+        text.textContent = "Looking at what is in it…";
+        const info = await api(url, { method: "POST" });
+        if (mine !== round) return;
+        id.value = up.id;
+        await show(info);
+      } catch (e) { if (mine === round) { toast(e.message, true); again(); } }
+    });
+    $$("button", bring).forEach((b) => b.addEventListener("click", again));
+    kind.addEventListener("change", versions);
+    mc.addEventListener("change", builds);
+    window.addEventListener("beforeunload", (ev) => { if (!sending.hidden) ev.preventDefault(); });
+    // the form came back with a message: the file is still there
+    if (id.value) api(`/api/imports/${id.value}`).then((info) => (info.found ? show(info) : again())).catch(again);
+    form.addEventListener("submit", (ev) => {
+      if (val("kind") !== "import" || (id.value && (about?.preset === "bedrock" || mc.value))) return;
+      ev.preventDefault();
+      toast(!sending.hidden ? "Wait until the upload is done." : id.value ? "Choose the Minecraft version." : "Choose the .zip with your server first.", true);
+    });
+  }
   form.addEventListener("submit", (ev) => {
     if (val("kind") === "modpack" && source() !== "upload" && !project.value) {
       ev.preventDefault();

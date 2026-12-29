@@ -5,6 +5,7 @@ for friends, or for paying customers.
 
 - **Any server**: Vanilla, Paper, Folia, Fabric, Forge, NeoForge, or a modpack from Modrinth or
   CurseForge, installed for you with the right Java version. Or Bedrock, for phones and consoles.
+- **Bring your own server**: import it as a .zip, world and all.
 - **Backups** by themselves while the game runs, and one button to go back.
 - **Modpacks that won't start** get repaired automatically where possible.
 - **Several machines**: see what runs where, copy servers between them, or keep a live
@@ -213,6 +214,21 @@ outside your network set **Address players join on** for the hoster to your publ
 
 mchoster never accepts Minecraft's EULA for you: a new server waits until someone presses the button.
 
+## Importing a server
+
+**New server > Import** takes a `.zip` of a server you already have: from another host, your own PC, or an
+export or backup from mchoster. A `.zip` with only a world works too. mchoster works out what the server
+runs and on which version, and you can correct it before anything is installed.
+
+The world, settings, players, plugins and mods come along. The server software doesn't: it is downloaded
+fresh, so old server `.jar` files in the `.zip` never run. Purpur, Spigot and similar continue on Paper, and
+Quilt on Fabric. A world can't go to an older Minecraft version than it was last played on. You still accept
+Minecraft's EULA yourself.
+
+The browser sends the file in pieces, so it can be many GB, also behind a proxy with an upload limit. It is kept in
+`site-data/imports` until the hoster has it, or for a day if no server is made from it. Customers can import into
+plans that let them choose what to run, up to the plan's disk size.
+
 ## Fixing modpacks
 
 Packs often don't start on a server. With "Fix the pack if it doesn't start"
@@ -363,10 +379,10 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           theme.py, modpacks.py, packs.py (updates, players' pack), hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           theme.py, modpacks.py, packs.py (updates, players' pack), imports.py and server_zip.py (importing), hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
-           mirror.py (receiving copies), backup.py (making, exporting, restoring). Standard library only
+           mirror.py (receiving copies), bring.py (importing), backup.py (making, exporting, restoring). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by mchoster-site, mchoster-hoster and mchoster-router (start-* are their old names)
 updater.py installs a new version, or puts the old one back

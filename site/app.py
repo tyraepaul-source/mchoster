@@ -30,6 +30,7 @@ import copies
 import db
 import fleet
 import holds
+import imports
 import hosters as hoster_api
 import limits
 import modpacks
@@ -47,6 +48,7 @@ from auth import has_perm, login_required, needs
 from backups import BackupError
 from copies import CopyError
 from hosters import HosterError, Remote
+from imports import ImportProblem
 from limits import LimitError
 from modpacks import PackError
 from provisioning import ProvisionError
@@ -214,6 +216,11 @@ def _hoster_error(exc):
 @app.errorhandler(PackError)
 def _pack_error(exc):
     return jsonify(error=str(exc)), 502
+
+
+@app.errorhandler(ImportProblem)
+def _import_error(exc):
+    return jsonify(error=str(exc)), 409
 
 
 @app.errorhandler(BackupError)
@@ -1005,17 +1012,40 @@ def server_new():
             upload = request.files.get("pack_file")
             if request.form.get("kind") == "modpack" and upload and upload.filename:
                 chosen = uploaded_pack(hoster, upload)
+            elif request.form.get("kind") == "import":
+                chosen = imports.chosen(auth.current_user(), request.form, size[2])
             else:
                 chosen = provisioning.read_type(request.form)
             chosen["autofix"] = bool(request.form.get("autofix"))
             sid = provisioning.create_direct(auth.current_user(), hoster, name, chosen, *size,
                                              online_mode=bool(request.form.get("online_mode")))
             return redirect(url_for("server_console", server_id=sid))
-        except (ProvisionError, HosterError) as exc:
+        except (ProvisionError, HosterError, ImportProblem) as exc:
             flash(str(exc), "error")
     rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
     return render_template("server_new.html", hosters=rows, form=request.form, room=room,
                            curseforge=modpacks.curseforge_enabled())
+
+
+@app.post("/api/imports")
+@login_required
+def api_import_new():
+    size = request.form.get("size", "")
+    if not size.isascii() or not size.isdigit() or len(size) > 15:
+        abort(400)
+    return jsonify(imports.begin(auth.current_user(), request.form.get("name", ""), int(size)))
+
+
+@app.route("/api/imports/<import_id>", methods=["GET", "PUT", "POST"])
+@login_required
+def api_import(import_id):
+    """PUT adds a piece, POST looks into the finished file."""
+    row = imports.find(auth.current_user(), import_id)
+    if request.method == "PUT":
+        at = request.args.get("at", "")
+        return jsonify(got=imports.receive(row, int(at) if at.isascii() and at.isdigit() else -1, request.stream, request.content_length or 0))
+    found = imports.look(row) if request.method == "POST" else json.loads(row["found"] or "null")
+    return jsonify(got=imports.got(row["id"]), size=row["size"], name=row["name"], found=found)
 
 
 def room(hoster, state) -> dict:
@@ -1142,6 +1172,8 @@ def order_new(listing_id):
 def chosen_for(plan) -> dict:
     """What the server should run: up to the customer, or set by the plan."""
     if plan["preset"] == "any":
+        if request.form.get("kind") == "import":
+            return imports.chosen(auth.current_user(), request.form, plan["disk_gb"])
         return provisioning.read_type(request.form)
     return {**{k: plan[k] for k in ("preset", "version", "loader", "loader_version")},
             "modpack": json.loads(plan["modpack"] or "null")}
@@ -1162,7 +1194,7 @@ def order_server(order_id):
             sid = provisioning.recreate(order, name, chosen)
             db.audit(actor(), "order.server", f"order {order_id}: #{sid} {name}")
             return redirect(url_for("server_console", server_id=sid))
-        except (ProvisionError, HosterError) as exc:
+        except (ProvisionError, HosterError, ImportProblem) as exc:
             flash(str(exc), "error")
     return render_template("order_new.html", plan=plan, form=request.form, order=order,
                            curseforge=modpacks.curseforge_enabled())
@@ -1770,6 +1802,7 @@ def main():
     copies.start()
     backups.start()
     subscriptions.start()
+    imports.start()
     updates.start()
     # Read every page now: during an update the files change before this program does.
     for name in app.jinja_env.list_templates():

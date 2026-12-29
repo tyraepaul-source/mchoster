@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hoster"))
 import agent
 import backends
 import backup
+import bring
 import fingerprint
 import mirror
 import packfix
@@ -505,6 +506,96 @@ class Life(Capacity):
         rec["crashes"], rec["status"] = None, "starting"
         agent.crash(rec, "x")                       # never came up: another try won't help
         self.assertFalse(rec["again"])
+
+
+class Brought(Capacity):
+    """A server that comes as a .zip."""
+    SID = "srv_" + "e" * 12
+
+    def zip(self, files):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, text in files.items():
+                z.writestr(name, text)
+        return out.getvalue()
+
+    def make(self, data, preset="vanilla", root="", into="", level=""):
+        self.addCleanup(setattr, presets, "_INSTALL", presets._INSTALL)
+        presets._INSTALL = {preset: lambda spec, mc, datadir, log, run: (datadir / "server.jar").write_text("fresh")}
+        self.addCleanup(setattr, agent, "in_background", agent.in_background)
+        agent.in_background = lambda rec, fn, *a: fn(rec, *a)
+        rec = agent.create({"id": self.SID, "spec": {"preset": preset, "version": "1.21.1", "vcpus": 1, "ram_gb": 1, "disk_gb": 1, "motd": "new"},
+                            "import": {"size": len(data), "root": root, "into": into, "level": level}})
+        self.addCleanup(bring.discard, self.SID)
+        return rec
+
+    def send(self, rec, data, step=100):
+        for at in range(0, len(data), step):
+            part = data[at:at + step]
+            bring.receive(rec, at, io.BytesIO(part), len(part), agent.save_state)
+
+    def files(self, rec):
+        base = Path(rec["datadir"])
+        return {str(p.relative_to(base)): p.read_text() for p in base.rglob("*") if p.is_file()}
+
+    def test_the_server_without_its_software(self):
+        data = self.zip({"my/server.properties": "motd=mine\nserver-port=1\nenable-status=false\nonline-mode=false\n", "my/world/level.dat": "w", "my/server.jar": "evil",
+                         "my/paper-1.jar": "x", "my/plugins/a.jar": "p", "my/libraries/x/y.jar": "l", "my/eula.txt": "eula=true", "my/.cache/x": "c",
+                         "my/ops.json": "[]", "my/logs/latest.log": "l", "readme.txt": "outside", "my/world\\odd": "z"} | {"my/cache/a": "1"})
+        data = data.replace(b"my/world\\odd", b"my/world/od2")
+        rec = self.make(data, root="my/")
+        self.assertEqual((rec["status"], rec["phase"]), ("provisioning", "Waiting for the files"))
+        with self.assertRaises(agent.ApiError):
+            agent.action(rec, "retry", {})
+        self.send(rec, data[:250])
+        with self.assertRaises(agent.ApiError):
+            agent.files_arrived(rec)
+        self.assertEqual(bring.receive(rec, 0, io.BytesIO(b"x"), 1, agent.save_state), 250, "came twice")
+        with self.assertRaises(safefs.FsError):
+            bring.receive(rec, 250, io.BytesIO(b"short"), 50, agent.save_state)
+        self.assertEqual(bring.got(rec), 250, "a broken piece leaves nothing behind")
+        agent.SERVERS.clear()
+        agent.load_state()                               # the hoster was restarted
+        agent.resume()
+        rec = agent.SERVERS[self.SID]
+        self.assertEqual((rec["status"], bring.got(rec)), ("provisioning", 250))
+        bring.receive(rec, 250, io.BytesIO(data[250:]), len(data) - 250, agent.save_state)
+        agent.files_arrived(rec)
+        agent.files_arrived(rec)
+        self.assertEqual((rec["status"], rec["installed"], rec.get("incoming")), ("eula", True, None))
+        got = self.files(rec)
+        self.assertEqual(set(got), {"server.properties", "world/level.dat", "world/od2", "plugins/a.jar", "ops.json", "server.jar", "eula.txt"})
+        self.assertEqual((got["server.jar"], "eula=false" in got["eula.txt"]), ("fresh", True))
+        settings = presets.parse_properties(got["server.properties"])
+        self.assertEqual((settings["motd"], settings["online-mode"], settings["enable-status"]), ("mine", "false", "true"))
+        self.assertFalse(bring.file(self.SID).exists())
+
+    def test_only_a_world(self):
+        data = self.zip({"My World/level.dat": "w", "My World/region/r.0.0.mca": "r"})
+        rec = self.make(data, root="My World/", into="world/", level="world")
+        self.send(rec, data)
+        agent.files_arrived(rec)
+        got = self.files(rec)
+        self.assertIn("world/region/r.0.0.mca", got)
+        self.assertEqual(presets.parse_properties(got["server.properties"])["level-name"], "world")
+        self.assertIn("motd=new", got["server.properties"])
+
+    def test_what_cannot_be_used(self):
+        for files, root, why in (({"a/../../../x": "y"}, "", "invalid path"), ({"a": "b"}, "other/", "no server"),
+                                 ({"world/big": "0" * (2 << 30 >> 10)}, "", "takes")):
+            data = self.zip(files)
+            rec = self.make(data, root=root)
+            if why == "takes":
+                rec["spec"]["disk_gb"] = 0
+            self.send(rec, data, 1 << 20)
+            with self.assertRaisesRegex(safefs.FsError, why):
+                agent.files_arrived(rec)
+            agent.SERVERS.clear()
+            bring.discard(self.SID)
+        self.assertFalse(Path(self.tmp.name).parent.joinpath("x").exists())
+        for wrong in ({"size": 0}, {"size": 5, "root": "../"}, {"size": 5, "into": "x"}, "x"):
+            with self.assertRaises((agent.ApiError, safefs.FsError)):
+                agent.create({"spec": {"preset": "vanilla", "version": "1", "vcpus": 1, "ram_gb": 1, "disk_gb": 1}, "import": wrong})
 
 
 class PackUpdates(Capacity):

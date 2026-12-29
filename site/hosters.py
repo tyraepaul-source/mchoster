@@ -15,6 +15,18 @@ class HosterError(RuntimeError):
         return self.status is None
 
 
+class Part:
+    """The next `left` bytes of a file, for sending: a request takes a file to its end."""
+
+    def __init__(self, fh, left):
+        self.fh, self.left = fh, left
+
+    def read(self, n=-1) -> bytes:
+        data = self.fh.read(self.left if n < 0 else min(n, self.left))
+        self.left -= len(data)
+        return data
+
+
 def _open(hoster, method, path, query=None, body=None, length=None, timeout=20):
     host = f"[{hoster['host']}]" if ":" in hoster["host"] else hoster["host"]
     url = f"http://{host}:{hoster['port']}/v1{path}"
@@ -152,6 +164,17 @@ class Remote:
 
     def open_server_pack(self):
         return _open(self.hoster, "GET", self.base + "/server-pack", {"get": 1}, timeout=120)
+
+    # ---- a server brought along, see imports.py
+
+    def incoming(self, done=False, error=""):
+        """{"waiting", "got"}: how much of the file is there."""
+        if done or error:
+            return self._call("POST", "/incoming", body={"error": error} if error else {})
+        return self._call("GET", "/incoming")
+
+    def send_piece(self, at, stream, length):
+        return self._call("PUT", "/incoming", {"at": at}, Part(stream, length), length=length, timeout=600)
 
     # ---- between Paper and Folia
 

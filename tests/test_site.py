@@ -1,4 +1,5 @@
 """Site rules, against a throwaway database and faked hosters."""
+import gzip
 import hashlib
 import hmac
 import io
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "site"))
@@ -26,12 +28,14 @@ import captcha
 import db
 import fleet
 import hosters
+import imports
 import modpacks
 import billing
 import packs
 import pages
 import plugins
 import properties
+import server_zip
 import subscriptions
 import theme
 
@@ -554,7 +558,7 @@ class FakeStripe:
                           "items": {"data": [{"current_period_start": start, "current_period_end": end}]}}
 
 
-class Monthly(Base):
+class Paying(Base):
     MONTH = 30 * 86400
 
     def setUp(self):
@@ -611,6 +615,8 @@ class Monthly(Base):
         self.paid(oid)
         return oid, self.is_now("running")
 
+
+class Monthly(Paying):
     def test_monthly_unless_set_otherwise(self):
         self.assertIn("a month", self.c.get("/plans").text)
         oid, r = self.buy()
@@ -889,6 +895,195 @@ class Monthly(Base):
         self.assertEqual(self.post(self.c, f"/admin/plans/{other}/recommend").status_code, 403)
         self.post(admin, f"/admin/plans/{self.pid}/delete")
         self.assertEqual(flagged(), [])
+
+
+def a_zip(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return out.getvalue()
+
+
+def level_dat(version):
+    name = version.encode()
+    return gzip.compress(b"\x0a\0\0\x0a\0\x04Data\x08\0\x04Name\0\x03abc\x0a\0\x07Version\x03\0\x02Id\0\0\0\1\x08\0\x04Name\0"
+                         + bytes([len(name)]) + name + b"\0\0\0")
+
+
+class LookingIntoZips(unittest.TestCase):
+    def look(self, files):
+        with tempfile.NamedTemporaryFile(suffix=".zip") as f:
+            f.write(a_zip(files))
+            f.flush()
+            return server_zip.look(f.name)
+
+    def is_(self, files, *want):
+        got = self.look(files)
+        self.assertEqual((got["preset"], got["version"], got["loader_version"]), want, got)
+        return got
+
+    def test_what_it_runs(self):
+        base = {"srv/server.properties": "level-name=w\nonline-mode=true\n", "srv/w/level.dat": level_dat("1.20.4")}
+        jar = lambda **f: a_zip({k.replace("__", "/"): v for k, v in f.items()})
+        vanilla = a_zip({"version.json": '{"id": "1.20.4"}', "META-INF/versions.list": "h\t1.20.4\t1.20.4/server-1.20.4.jar"})
+        got = self.is_({**base, "srv/server.jar": vanilla, "srv/logs/a.log": "x" * 999}, "vanilla", "1.20.4", "")
+        self.assertEqual((got["root"], got["into"], got["notes"]), ("srv/", "", []))
+        self.assertEqual(got["size"], sum(len(v) for v in base.values()), "software and logs don't count")
+        self.is_({**base, "srv/server.jar": a_zip({"META-INF/versions.list": "h\t1.21.1\t1.21.1/paper-1.21.1.jar"})}, "paper", "1.21.1", "")
+        self.is_({**base, "srv/server.jar": a_zip({"META-INF/versions.list": "h\t1.21.4\t1.21.4/folia-1.21.4.jar"}), "srv/bukkit.yml": ""}, "folia", "1.21.4", "")
+        self.assertIn("Purpur", self.is_({**base, "srv/purpur-1.20.4-2100.jar": b"", "srv/purpur.yml": ""}, "paper", "1.20.4", "")["notes"][0])
+        self.is_({**base, "srv/version_history.json": '{"currentVersion":"git-Paper-496 (MC: 1.20.6)"}'}, "paper", "1.20.6", "")
+        self.is_({**base, "srv/fabric-server-launch.jar": a_zip({"install.properties": "fabric-loader-version=0.16.9\ngame-version=1.20.4\n"})}, "fabric", "1.20.4", "0.16.9")
+        self.is_({**base, "srv/libraries/net/minecraftforge/forge/1.20.1-47.2.0/x": "", "srv/libraries/net/minecraftforge/forge/1.20.1-47.10.0/x": ""}, "forge", "1.20.4", "47.10.0")
+        self.is_({**base, "srv/libraries/net/neoforged/neoforge/21.1.77/x": "", "srv/libraries/net/minecraft/server/1.21.1-2024/x": ""}, "neoforge", "1.21.1", "21.1.77")
+        self.is_({**base, "srv/mods/a.jar": a_zip({"META-INF/neoforge.mods.toml": ""})}, "neoforge", "1.20.4", "")
+
+    def test_worlds_and_what_is_missing(self):
+        got = self.is_({"My World/level.dat": level_dat("1.21.1"), "My World/region/r.0.0.mca": "x"}, "vanilla", "1.21.1", "")
+        self.assertEqual((got["root"], got["into"], got["level"]), ("My World/", "world/", "world"))
+        got = self.look({"level.dat": level_dat("1.21.1")})
+        self.assertEqual((got["root"], got["into"]), ("", "world/"))
+        got = self.is_({"x/lobby/level.dat": level_dat("1.21.1"), "x/lobby_nether/level.dat": "", "x/plugins/a.jar": ""}, "paper", "1.21.1", "")
+        self.assertEqual((got["root"], got["into"], got["level"]), ("x/", "", "lobby"))
+        got = self.is_({"db/CURRENT": "", "level.dat": "x"}, "bedrock", "", "")
+        self.assertEqual(got["into"], "worlds/Bedrock level/")
+        got = self.is_({"b/server.properties": "level-name=Hi\n", "b/worlds/Hi/db/CURRENT": "", "b/bedrock_server": "x"}, "bedrock", "", "")
+        self.assertEqual((got["root"], got["into"]), ("b/", ""))
+        self.assertIn("new one is made", " ".join(self.look({"server.properties": "level-name=gone"})["notes"]))
+        self.assertIn("Online mode is off", " ".join(self.look({"server.properties": "online-mode=false"})["notes"]))
+        self.assertIn("24w14a", " ".join(self.look({"level.dat": level_dat("24w14a")})["notes"]))
+
+    def test_other_files(self):
+        for files, why in (({"a.txt": ""}, "no Minecraft server"), ({"modrinth.index.json": "{}"}, "modpack")):
+            with self.assertRaisesRegex(server_zip.NoServer, why):
+                self.look(files)
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(b"Rar!" * 99)
+            f.flush()
+            with self.assertRaisesRegex(server_zip.NoServer, "isn't a .zip"):
+                server_zip.look(f.name)
+
+
+class Imports(Paying):
+    """From the browser to the hoster."""
+
+    def setUp(self):
+        super().setUp()
+        db.run("DELETE FROM imports")
+        db.run("UPDATE listings SET preset='any'")
+        fleet._snap[self.hid]["capacity"]["imports"] = True
+        self.data = a_zip({"server.properties": "motd=x\nonline-mode=false\n", "world/level.dat": level_dat("1.21.1")})
+        self.arrived = b""
+
+    def upload(self, c, data=None, step=100):
+        data = data or self.data
+        r = self.post(c, "/api/imports", name="s.zip", size=len(data))
+        if r.status_code != 200:
+            return r
+        url, got = f"/api/imports/{r.json['id']}", 0
+        while got < len(data):
+            got = c.put(f"{url}?at={got}", data=data[got:got + step], headers={"X-CSRF-Token": c.token}).json["got"]
+        return self.post(c, url)
+
+    def newest(self):
+        return db.one("SELECT * FROM imports ORDER BY at DESC")
+
+    def order(self, c, **more):
+        return self.post(c, f"/plans/{self.pid}", **{"name": "n", "kind": "import", "import_id": self.newest()["id"],
+                                                     "import_kind": "vanilla", "import_version": "1.21.1", **more})
+
+    def hoster_takes(self, fail_once=False):
+        fails = [fail_once]
+
+        def call(h, method, path, query=None, body=None, length=None, **k):
+            if method == "POST" and path == "/servers":
+                self.request = body
+            if not path.endswith("/incoming"):
+                return {}
+            if method == "PUT":
+                if fails.pop() if fails else False:
+                    raise hosters.HosterError("away")
+                self.assertEqual(query["at"], len(self.arrived))
+                self.arrived += body.read()              # everything it is given, like a real request
+            self.complete = method == "POST"
+            return {"waiting": not self.complete, "got": len(self.arrived)}
+        hosters.call = call
+
+    def test_bought_with_an_import(self):
+        r = self.upload(self.c)
+        self.assertEqual((r.json["found"]["preset"], r.json["found"]["version"], r.json["found"]["online"]), ("vanilla", "1.21.1", False))
+        row = self.newest()
+        self.assertIn("go back to 1.20.1", self.order(self.c, import_version="1.20.1").text)
+        self.assertIn("into each other", self.order(self.c, import_kind="bedrock").text)
+        self.user("b")
+        self.assertIn("gone", self.order(self.client("b")).text, "somebody else's file")
+        self.order(self.c)
+        oid = db.one("SELECT id FROM orders")["id"]
+        self.ahead = 5 * 86400
+        imports.tidy()
+        self.assertTrue(imports.path(row["id"]).exists(), "kept until it is paid")
+        self.ahead = 0
+        self.hoster_takes(fail_once=True)
+        self.assertEqual(self.paid(oid), 200)
+        self.assertEqual(self.request["import"], {"id": row["id"], "size": len(self.data), "root": "", "into": "", "level": ""})
+        self.assertFalse(self.request["spec"]["online_mode"])
+        srv = db.one("SELECT * FROM servers")
+        self.assertEqual((srv["import"], srv["online_mode"]), (row["id"], 0))
+        self.addCleanup(setattr, imports, "SEND", imports.SEND)
+        imports.SEND = 70
+        imports._send(srv)                               # the hoster goes away at first
+        self.assertEqual(db.one("SELECT import FROM servers")["import"], row["id"])
+        imports._send(srv)
+        self.assertEqual((self.arrived, self.complete), (self.data, True))
+        self.assertEqual((db.one("SELECT import FROM servers")["import"], self.newest(), imports.path(row["id"]).exists()), ("", None, False))
+
+    def test_pieces(self):
+        up = self.post(self.c, "/api/imports", name="s", size=10).json
+        put = lambda at, data: self.c.put(f"/api/imports/{up['id']}?at={at}", data=data, headers={"X-CSRF-Token": self.c.token})
+        self.assertEqual(put(0, b"12345").json["got"], 5)
+        self.assertEqual(put(0, b"12345").json["got"], 5, "sent twice because the answer got lost")
+        self.assertEqual(put(5, b"123456").json["got"], 5, "more than was said")
+        self.assertEqual(self.post(self.c, f"/api/imports/{up['id']}").status_code, 409)
+        self.assertEqual(self.c.put(f"/api/imports/{up['id']}?at=5", data=b"1").status_code, 400)
+        self.user("b")
+        self.assertEqual(self.client("b").get(f"/api/imports/{up['id']}").status_code, 409)
+
+    def test_who_and_how_much(self):
+        self.assertIn("larger than any", self.post(self.c, "/api/imports", name="s", size=11 << 30).json["error"])
+        first = self.upload(self.c) and self.newest()["id"]
+        self.upload(self.c)
+        self.assertFalse(imports.path(first).exists(), "replaced by the next one")
+        for _ in range(imports.MANY):
+            self.order(self.c)
+            last = self.upload(self.c)
+        self.assertIn("still waiting", last.json["error"])
+        self.ahead = 20 * 86400
+        imports.tidy()
+        self.assertEqual((db.all("SELECT * FROM imports"), {r["status"] for r in db.all("SELECT status FROM orders")}), ([], {"cancelled"}))
+        self.c = self.client("a")
+        db.run("UPDATE listings SET preset='vanilla'")
+        self.assertIn("can't import", self.upload(self.c).json["error"])
+        db.run("UPDATE listings SET preset='any', disk_gb=1")
+        self.upload(self.c)
+        db.run("UPDATE imports SET found=json_set(found, '$.size', 900000000)")
+        self.assertIn("fit on 1 GB", self.order(self.c).text)
+
+    def test_by_an_admin(self):
+        self.user("boss", "admin", ["manage_servers"])
+        admin = self.client("boss")
+        self.assertIn('value="import"', admin.get("/servers/new").text)
+        self.upload(admin)
+        self.hoster_takes()
+        fleet.poll = lambda h: fleet._snap[h["id"]]
+        form = dict(name="n", kind="import", import_id=self.newest()["id"], import_kind="fabric", import_version="1.21.1",
+                    import_loader_version="0.16.9", vcpus=1, ram_gb=1, disk_gb=5, hoster_id=self.hid, online_mode="1")
+        fleet._snap[self.hid]["capacity"]["imports"] = False
+        self.assertIn("older version", self.post(admin, "/servers/new", **form).text)
+        fleet._snap[self.hid]["capacity"]["imports"] = True
+        self.assertEqual(self.post(admin, "/servers/new", **form).status_code, 302)
+        spec = self.request["spec"]
+        self.assertEqual((spec["preset"], spec["loader"], spec["loader_version"], spec["online_mode"]), ("fabric", "fabric", "0.16.9", False))
 
 
 class ManagedFiles(Base):

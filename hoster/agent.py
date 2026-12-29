@@ -53,6 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 import backends
 import backup
+import bring
 import config as cfg
 import mirror
 import packfix
@@ -208,7 +209,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -279,19 +280,40 @@ def do_install(rec, curseforge_key=None):
         pack = rec["spec"]["preset"] == "modpack"
         if pack:
             packs.client_file(rec).parent.mkdir(parents=True)
+        brought = rec.get("incoming")
+        if brought:
+            say("Unpacking the files")
+            bring.unpack(rec, lambda pct: rec.update(phase=f"Unpacking the files, {pct}%"))
         placed = presets.install(rec["spec"], datadir, say,
                                  lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
-                                 cfg.data_root() / ".uploads", curseforge_key, packs.client_file(rec) if pack else None)
+                                 cfg.data_root() / ".uploads", curseforge_key, packs.client_file(rec) if pack else None,
+                                 level=brought["level"] if brought else None)
         if pack:
             packs.remember(rec, packs.tree(datadir, placed))
     except Exception as exc:
         say(f"Installation failed: {exc}")
         raise
+    rec.pop("incoming", None)
     update(rec, installed=True, phase=None)
+    bring.discard(rec["id"])
     if rec.get("eula"):
         first_start(rec)
     else:
         update(rec, status="eula")
+
+
+def files_arrived(rec):
+    """Everything the site had to send is here."""
+    with LOCK:
+        if not bring.waiting(rec):
+            return                                       # told before
+        if bring.got(rec) != rec["incoming"]["size"]:
+            raise ApiError("the file isn't complete yet", 409)
+        rec["incoming"]["ready"] = True
+        if is_bedrock(rec["spec"]):                      # installed once somebody agreed, see accept_eula
+            return update(rec, status="eula", phase=None)
+        in_background(rec, do_install)
+        update(rec, phase="Preparing")
 
 
 def accept_eula(rec):
@@ -416,6 +438,8 @@ def action(rec, name, body):
             raise ApiError("Minecraft's EULA has to be accepted first" if status == "eula" else
                            "Minecraft's EULA is already accepted", 409)
         return accept_eula(rec)
+    if bring.waiting(rec):
+        raise ApiError("its files are still on their way", 409)
     if name in ("start", "stop", "restart", "retry"):
         rec.pop("crashes", None)              # a person takes over
     if name == "retry":
@@ -483,6 +507,10 @@ def create(body) -> dict:
             raise ApiError(f"invalid {k}")
     if spec["preset"] not in ("modpack", "bedrock") and not spec["version"]:
         raise ApiError("a Minecraft version is required")
+    try:
+        incoming = bring.read(body["import"]) if body.get("import") else None
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ApiError("invalid import") from exc
     with LOCK:
         if sid in SERVERS:
             return SERVERS[sid]     # the site retried a request we already took
@@ -492,12 +520,14 @@ def create(body) -> dict:
                "public_host": str(body.get("public_host") or "")[:253],
                "host_port": alloc_port(), "datadir": str(cfg.data_root() / sid),
                "created_at": now_iso(), "started_at": None, "error": None, "installed": False}
-        if spec["preset"] == "bedrock":
+        if incoming:
+            rec.update(incoming=incoming, phase="Waiting for the files")
+        elif spec["preset"] == "bedrock":
             rec.update(status="eula", phase=None)
         SERVERS[sid] = rec
         HOLDS.pop(str(body.get("hold")), None)
         save_state()
-    if rec["status"] == "provisioning":
+    if rec["status"] == "provisioning" and not incoming:
         in_background(rec, do_install, body.get("curseforge_key"))
     return rec
 
@@ -1102,6 +1132,7 @@ def delete(rec):
         backup.discard(rec["id"])
         worldmap.discard(rec["id"])
         packs.discard(rec["id"])
+        bring.discard(rec["id"])
         with LOCK:
             SERVERS.pop(rec["id"], None)
             LIVE.pop(rec["id"], None)
@@ -1313,6 +1344,7 @@ def check_disks():
     mirror.leftovers(SERVERS)
     backup.tidy(SERVERS)
     packs.tidy(SERVERS)
+    bring.tidy(SERVERS)
     uploads = cfg.data_root() / ".uploads"
     for f in uploads.glob("*") if uploads.exists() else ():
         if time.time() - f.stat().st_mtime > UPLOAD_TTL:
@@ -1338,7 +1370,7 @@ def resume():
             if again:
                 in_background(rec, do_start)
             continue
-        if rec["status"] == "provisioning":
+        if rec["status"] == "provisioning" and not bring.waiting(rec):
             update(rec, status="error", phase=None,
                    error="The hoster restarted during installation. Use Retry to run it again.")
         elif rec["status"] == "fixing":
@@ -1673,6 +1705,17 @@ class Handler(BaseHTTPRequestHandler):
             made = backup.exported(rec, packs.SERVER_PACK)
             return self.reply(200, {"state": "working" if job and job.kind == "server-pack" else "ready" if made else "none",
                                     "size": made["size"] if made else None})
+        elif rest == ["incoming"]:                       # a server brought along, see bring.py
+            if method == "PUT" and bring.waiting(rec):
+                n = bring.receive(rec, int(q["at"]) if q.get("at", "").isdigit() else -1, self.rfile, self.length(bring.PIECE), save_state)
+                rec["phase"] = f"Receiving the files, {100 * n // rec['incoming']['size']}%"
+            elif method == "POST":
+                why = str(self.body().get("error") or "")[:300]
+                if why and bring.waiting(rec):
+                    update(rec, status="error", phase=None, error=why)
+                elif not why:
+                    files_arrived(rec)
+            return self.reply(200, {"waiting": bring.waiting(rec), "got": bring.got(rec)})
         elif rest == ["software"]:
             if method == "GET":
                 return self.reply(200, software.options(rec))

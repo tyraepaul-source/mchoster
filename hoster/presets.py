@@ -655,14 +655,24 @@ def set_eula(datadir: Path, accepted: bool):
 
 # ------------------------------------------------------------------- public
 
-def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_key=None, client_to=None) -> list[Path]:
-    """Returns the files that came with a modpack."""
+def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_key=None, client_to=None, level=None) -> list[Path]:
+    """Returns the files that came with a modpack. `level`: the server's own files are there
+    already (see bring.py), and this is what its world is called if they don't say."""
     datadir.mkdir(parents=True, exist_ok=True)
     preset, placed = spec["preset"], []
+    brought = level is not None and safefs.exists(datadir, "server.properties")
     if preset == "modpack":
         placed = modpack(spec, datadir, log, run_java, uploads, curseforge_key, client_to)
     else:
         _INSTALL[preset](spec, spec["version"], datadir, log, run_java)
+    if level and not brought:
+        set_properties(datadir, {"level-name": level}, plain=preset == "bedrock")
+    if brought:                   # its owner's settings, except for what mchoster has to rely on
+        if preset != "bedrock":
+            set_eula(datadir, False)
+            set_properties(datadir, {"enable-status": "true"})
+        log("Installation complete")
+        return placed
     if preset == "bedrock":
         set_properties(datadir, {
             "server-name": (spec.get("motd") or "A Minecraft Server").replace(";", " "), "allow-list": "false",
