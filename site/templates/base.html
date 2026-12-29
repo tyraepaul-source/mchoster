@@ -9,7 +9,7 @@
     <a class="brand" href="{{ url_for('index') }}">{{ icon('pickaxe') }}mchoster</a>
     <button type="button" class="btn ghost sm icon-only menu-toggle" data-menu aria-label="Menu" aria-expanded="false">{{ icon('menu') }}</button>
     <nav aria-label="Main">
-      {{ item('servers', 'Servers', 'server', ('server_console', 'server_files', 'server_mods', 'server_backups', 'server_settings', 'server_new')) }}
+      {{ item('servers', 'Servers', 'server', ('server_console', 'server_files', 'server_mods', 'server_plugins', 'server_datapacks', 'server_backups', 'server_settings', 'server_new')) }}
       {% if not homelab %}
       {% if may('create') %}{{ item('plans', 'Get a server', 'package', ('order_new',)) }}{% endif %}
       {{ item('orders', 'My orders', 'receipt') }}

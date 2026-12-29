@@ -15,6 +15,7 @@ import agent
 import backends
 import backup
 import bring
+import datapacks
 import fingerprint
 import mirror
 import packfix
@@ -961,6 +962,90 @@ class Isolation(unittest.TestCase):
         for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
                     "169.254.0.0/16"):
             self.assertIn(net, backends.GUARD_SCRIPT)
+
+
+class DataPacks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def add(self, name, files, room=10 ** 9):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for path, text in files.items():
+                zf.writestr(path, text)
+        data = buf.getvalue()
+        datapacks.upload(self.base, name, io.BytesIO(data), len(data), room)
+
+    META = json.dumps({"pack": {"description": ["§aNew ", {"text": "food", "extra": [" and more"]}]}})
+
+    def test_uploading(self):
+        safefs.write_text(self.base, "server.properties", "level-name=my world\n")
+        self.add("a.zip", {"pack.mcmeta": self.META, "data/x/f.json": "{}"})
+        self.add("deep.zip", {"repo-main/pack.mcmeta": self.META, "repo-main/data/x/f.json": "{}", "repo-main/assets/x/t.png": "",
+                              "repo-main/README": "", "__MACOSX/repo-main/pack.mcmeta": ""})
+        rows = {r["file"]: r for r in datapacks.listing(self.base)}
+        self.assertEqual({f: (r["about"], r["broken"], r["assets"], r["path"]) for f, r in rows.items()}, {
+            "a.zip": ("New food and more", False, False, "my world/datapacks/a.zip"),
+            "deep.zip": ("New food and more", False, True, "my world/datapacks/deep.zip")})
+        two = {f"{x}/{f}": self.META for x in "ab" for f in ("pack.mcmeta", "data/f")}
+        for wrong in ({}, {"x.txt": ""}, {"pack.mcmeta": self.META, "assets/x": ""}, {"in.zip": ""}, two):
+            with self.assertRaises(safefs.FsError, msg=wrong):
+                self.add("b.zip", wrong)
+        for name in ("../b.zip", "b.jar", "x/b.zip", ".b.zip", "", None):
+            with self.assertRaises(safefs.FsError, msg=name):
+                self.add(name, {"pack.mcmeta": self.META, "data/x": ""})
+        with self.assertRaises(safefs.FsError):
+            self.add("b.zip", {"pack.mcmeta": self.META, "data/x": ""}, room=10)
+        self.assertEqual(len(datapacks.listing(self.base)), 2)
+
+    def test_on_off_and_gone(self):
+        good = {"pack.mcmeta": self.META, "data/x": "1"}
+        self.add("a.zip", good)
+        safefs.write_text(self.base, "world/datapacks/bukkit/pack.mcmeta", "{}")
+        safefs.write_text(self.base, "world/datapacks/dir/pack.mcmeta", self.META)
+        state = lambda: {r["file"]: r["enabled"] for r in datapacks.listing(self.base)}
+        datapacks.switch(self.base, "a.zip", False)
+        datapacks.switch(self.base, "dir", False)
+        self.assertEqual(state(), {"a.zip": False, "dir": False})
+        self.add("a.zip", {**good, "data/x": "22"})              # a new version of one that is off stays off
+        self.assertEqual(state(), {"a.zip": False, "dir": False})
+        datapacks.switch(self.base, "dir", True)
+        datapacks.remove(self.base, "a.zip")
+        self.assertEqual(state(), {"dir": True})
+        for wrong in ("bukkit", "../server.properties", "gone.zip"):
+            with self.assertRaises(safefs.FsError, msg=wrong):
+                datapacks.remove(self.base, wrong)
+
+    def test_only_from_modrinth(self):
+        for wanted in ({"url": "https://example.com/a.zip", "file": "a.zip", "hashes": {"sha1": "x"}},
+                       {"url": "https://cdn.modrinth.com/a.zip", "file": "a.zip", "hashes": {}}):
+            with self.assertRaises(safefs.FsError):
+                datapacks.install(self.base, wanted, 10 ** 9)
+
+    def test_order(self):
+        said, state = [], {"on": True, "busy": 0}
+
+        def command(text):
+            if "disable" in text:
+                state.update(on=False, busy=2)
+                said.append("Disabling data pack [file/a.zip (world)]")
+            elif state["busy"]:                                      # still reloading
+                state["busy"] -= 1
+                said.append("Pack 'file/a.zip' is already enabled!")
+            else:
+                state["on"] = True
+                said.append("Enabling data pack [file/a.zip (world)]")
+        self.addCleanup(setattr, datapacks.time, "sleep", datapacks.time.sleep)
+        datapacks.time.sleep = lambda s: None
+        datapacks.to_top("a.zip", command, lambda: said)
+        self.assertTrue(state["on"])
+        with self.assertRaises(safefs.FsError):
+            datapacks.to_top("a.zip", lambda text: said.append("Unknown data pack 'file/a.zip'"), lambda: said)
+        for sly in ('a"\nstop\n.zip', 'a" last.zip'):
+            with self.assertRaises(safefs.FsError):
+                datapacks.to_top(sly, self.fail, lambda: said)
 
 
 if __name__ == "__main__":

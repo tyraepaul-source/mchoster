@@ -1,0 +1,21 @@
+{% extends "server/_layout.html" %}
+{% from "_ui.html" import icon with context %}
+{% block tab %}
+{% if srv.preset == 'folia' %}<div class="note">{{ icon('circle-alert') }}<span>Folia doesn't run data pack functions, so many data packs only work partly on it.</span></div>{% endif %}
+<section class="card" data-addons="datapack" data-version="{{ srv.version }}" data-preset="{{ srv.preset }}">
+  <header><h2>Add data packs</h2><button type="button" class="btn push" data-upload>{{ icon('upload') }}Upload .zip</button><input type="file" accept=".zip" multiple hidden>
+    <p style="margin-top:0">From <a class="link" href="https://modrinth.com/datapacks" rel="noreferrer" target="_blank">Modrinth</a>, or upload one from anywhere else. A pack that changes how the world is made only affects places nobody has been to yet, so add those before the first start.</p></header>
+  <div class="body">
+    <div class="with-icon">{{ icon('search') }}<input data-search type="search" placeholder="Search data packs" aria-label="Search data packs" autocomplete="off"></div>
+    <label class="check"><input type="checkbox" data-any><span>Also show data packs not marked for {{ srv.version }}<small>Data packs for another version often don't work, and can keep the server from starting</small></span></label>
+    <div data-results class="packs"></div>
+  </div>
+</section>
+<section class="card" data-installed>
+  <header><h2>Installed</h2></header>
+  <table class="table responsive"><thead><tr><th>Data pack</th><th>Version</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
+  <p data-empty class="soft" style="padding:32px;text-align:center">Loading…</p>
+</section>
+<dialog data-remove><div class="form"><header><h2></h2><p>Blocks, items and places that only exist because of this data pack can disappear from the world, and some worlds don't start without their pack. Make a backup first if you aren't sure.</p></header>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn danger primary" data-confirm>Remove</button></div></div></dialog>
+{% endblock %}

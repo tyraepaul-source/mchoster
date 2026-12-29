@@ -25,6 +25,7 @@ import app as site
 import auth
 import backups
 import captcha
+import datapacks
 import db
 import fleet
 import hosters
@@ -1107,6 +1108,100 @@ class ManagedFiles(Base):
         self.assertEqual(touch(), [("files", 1), ("file", 1), ("rename", 1)])
         self.post(a, f"/servers/{sid}/managed-files")
         self.assertEqual(touch()[0], ("files", None))
+
+
+class DataPacks(Base):
+    MATCHA = {"id": "v1", "project_id": "MATCHA", "version_number": "1", "game_versions": ["26.2"], "version_type": "release",
+              "date_published": "2026-01-01", "dependencies": [{"dependency_type": "required", "project_id": "GONE"},
+                                                                {"dependency_type": "required", "project_id": "AMOD"},
+                                                                {"dependency_type": "required", "project_id": "LIB"}],
+              "files": [{"filename": "m.zip", "primary": True, "url": "https://cdn.modrinth.com/m.zip", "hashes": {"sha1": "a" * 40}}]}
+
+    def setUp(self):
+        super().setUp()
+        self.uid, self.hid = self.user("a"), self.hoster(datapacks=True)
+        self.sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, ram_gb, disk_gb) "
+                          "VALUES (?,?,'srv_x','s','vanilla','26.2',1,1,1)", self.uid, self.hid).lastrowid
+        self.packs, self.settings = [], {"resource-pack": "", "resource-pack-sha1": ""}
+        self.addCleanup(setattr, datapacks, "_get", datapacks._get)
+        datapacks._get = self.modrinth
+
+        def call(h, m, p, q=None, body=None, **k):
+            self.sent.append((m, p))
+            if p.endswith("/properties"):
+                self.settings.update(body or {})
+                return {"properties": dict(self.settings)}
+            if m == "POST" and p.endswith("/install"):
+                self.packs = [r for r in self.packs if r["file"] not in body["replaces"]] + [self.row(body["file"], body["hashes"]["sha1"])]
+            elif m == "PUT":
+                self.packs = [r for r in self.packs if r["file"] != q["file"]] + [self.row(q["file"], k["length"] * "b" + "c" * (40 - k["length"]))]
+            elif m == "POST":
+                self.packs = [r if r["file"] != body["file"] else {**r, "enabled": body.get("enabled", False)} for r in self.packs]
+            return {"datapacks": [dict(r) for r in self.packs]}
+        hosters.call = call
+
+    @staticmethod
+    def row(file, sha1, **more):
+        return {"file": file, "sha1": sha1, "about": "", "broken": False, "assets": True, "folder": False, "enabled": True,
+                "size": 1, "path": f"world/datapacks/{file}", **more}
+
+    def modrinth(self, url, body=None):
+        if "/version_files/update" in url:
+            return {}
+        if "/version_files" in url:
+            return {"a" * 40: self.MATCHA} if "a" * 40 in body["hashes"] else {}
+        if "/projects?" in url:
+            return [{"id": "MATCHA", "title": "Matcha"}]
+        name = url.split("/project/")[1].split("/")[0]
+        if name == "GONE":
+            raise modpacks.PackError("gone", 404)
+        if "/version" in url:
+            return {"MATCHA": [self.MATCHA], "AMOD": [], "LIB": [{**self.MATCHA, "id": "l", "project_id": "LIB", "dependencies": [
+                {"dependency_type": "required", "project_id": "MATCHA"}], "files": [{**self.MATCHA["files"][0], "filename": "lib.zip"}]}]}[name]
+        return {"id": name, "title": name.title()}
+
+    def test_what_it_needs(self):
+        found, missing = datapacks.resolve("MATCHA", "26.2", set())
+        self.assertEqual([f["file"] for f in found], ["lib.zip", "m.zip"])
+        self.assertEqual(missing, ["a pack that Modrinth doesn't have any more", "Amod"])
+        with self.assertRaises(modpacks.PackError):
+            datapacks.resolve("AMOD", "26.2", set())
+
+    def test_textures_follow_their_pack(self):
+        c = self.client("a")
+        at = f"/api/servers/{self.sid}/datapacks"
+        r = self.post(c, at + "/install", project="MATCHA").json
+        self.assertEqual((r["textures"], r["home"], self.settings["resource-pack"]), ("Matcha", False, "https://cdn.modrinth.com/m.zip"))
+        self.post(c, at + "/upload", file=(io.BytesIO(b"123"), "own.zip"))
+        self.assertEqual(self.settings["resource-pack"], "https://cdn.modrinth.com/m.zip")            # one at a time
+        r = self.post(c, at + "/textures", file="own.zip").json
+        self.assertTrue(r["home"])
+        self.assertEqual(self.settings["resource-pack"], f"http://localhost/textures/{self.sid}/{'bbb' + 'c' * 37}.zip")
+        self.post(c, at + "/upload", file=(io.BytesIO(b"1234"), "own.zip"))                            # a new version
+        self.assertEqual(self.settings["resource-pack-sha1"], "bbbb" + "c" * 36)
+        self.assertIn(f"/{'bbbb' + 'c' * 36}.zip", self.settings["resource-pack"])
+        self.addCleanup(setattr, hosters, "_open", hosters._open)
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Length": "4"}
+        hosters._open = lambda *a, **k: Resp(b"1234")
+        anyone = site.app.test_client()
+        self.assertEqual(anyone.get(f"/textures/{self.sid}/{'bbbb' + 'c' * 36}.zip").data, b"1234")
+        for wrong in ("a" * 40, "bbb" + "c" * 37, "x"):                                                # not what it offers
+            self.assertEqual(anyone.get(f"/textures/{self.sid}/{wrong}.zip").status_code, 404)
+        self.post(c, at, file="own.zip", do="off")
+        self.assertEqual(self.settings["resource-pack"], "")
+        self.settings["resource-pack"] = "https://example.com/mine.zip"                                # set by hand: stays
+        self.post(c, at, file="own.zip", do="on")
+        self.post(c, at + "/textures", file="")
+        self.assertEqual(self.settings["resource-pack"], "https://example.com/mine.zip")
+
+    def test_not_for_bedrock_or_older_hosters(self):
+        c = self.client("a")
+        fleet._snap[self.hid]["capacity"]["datapacks"] = False
+        self.assertEqual(c.get(f"/api/servers/{self.sid}/datapacks").status_code, 409)
+        db.run("UPDATE servers SET preset='bedrock' WHERE id=?", self.sid)
+        self.assertEqual(c.get(f"/servers/{self.sid}/datapacks").status_code, 404)
 
 
 class Access(Base):

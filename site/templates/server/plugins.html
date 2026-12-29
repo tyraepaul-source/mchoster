@@ -1,20 +1,20 @@
 {% extends "server/_layout.html" %}
 {% from "_ui.html" import icon with context %}
 {% block tab %}
-<section class="card" id="plugins" data-version="{{ srv.version }}" data-preset="{{ srv.preset }}">
-  <header><h2>Add plugins</h2><button type="button" class="btn push" id="plugin-upload">{{ icon('upload') }}Upload .jar</button><input type="file" id="plugin-file" accept=".jar" multiple hidden>
+<section class="card" data-addons="plugin" data-version="{{ srv.version }}" data-preset="{{ srv.preset }}">
+  <header><h2>Add plugins</h2><button type="button" class="btn push" data-upload>{{ icon('upload') }}Upload .jar</button><input type="file" accept=".jar" multiple hidden>
     <p style="margin-top:0">From <a class="link" href="https://modrinth.com/plugins" rel="noreferrer" target="_blank">Modrinth</a>. Plugins they need are installed too.{% if srv.preset == 'folia' %} Only ones made for Folia are shown, because it refuses the others.{% endif %}</p></header>
   <div class="body">
-    <div class="with-icon">{{ icon('search') }}<input id="plugin-search" type="search" placeholder="Search plugins" aria-label="Search plugins" autocomplete="off"></div>
-    <label class="check"><input type="checkbox" id="plugin-all"><span>Also show plugins not marked for {{ srv.version }}<small>Many work anyway, but some don't</small></span></label>
-    <div id="plugin-results" class="packs"></div>
+    <div class="with-icon">{{ icon('search') }}<input data-search type="search" placeholder="Search plugins" aria-label="Search plugins" autocomplete="off"></div>
+    <label class="check"><input type="checkbox" data-any><span>Also show plugins not marked for {{ srv.version }}<small>Many work anyway, but some don't</small></span></label>
+    <div data-results class="packs"></div>
   </div>
 </section>
-<section class="card">
-  <header><h2 id="plugins-title">Installed</h2></header>
-  <table class="table responsive"><thead><tr><th>Plugin</th><th>Version</th><th>Size</th><th></th></tr></thead><tbody id="plugins-list"></tbody></table>
-  <p id="plugins-empty" class="soft" style="padding:32px;text-align:center">Loading…</p>
+<section class="card" data-installed>
+  <header><h2>Installed</h2></header>
+  <table class="table responsive"><thead><tr><th>Plugin</th><th>Version</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
+  <p data-empty class="soft" style="padding:32px;text-align:center">Loading…</p>
 </section>
-<dialog id="plugin-remove"><div class="form"><header><h2></h2><p>Its settings and data stay in the plugins folder, in case you install it again. Delete them under Files if you don't need them.</p></header>
+<dialog data-remove><div class="form"><header><h2></h2><p>Its settings and data stay in the plugins folder, in case you install it again. Delete them under Files if you don't need them.</p></header>
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn danger primary" data-confirm>Remove</button></div></div></dialog>
 {% endblock %}

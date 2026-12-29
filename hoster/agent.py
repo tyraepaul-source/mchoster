@@ -55,6 +55,7 @@ import backends
 import backup
 import bring
 import config as cfg
+import datapacks
 import mirror
 import packfix
 import packs
@@ -212,7 +213,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -756,9 +757,9 @@ def settings_of(rec) -> dict:
     return found
 
 
-def note_plugins(rec):
+def note_plugins(rec, what="plugins"):
     if rec["status"] in ("starting", "running"):
-        update(rec, waiting={**(rec.get("waiting") or {}), "plugins": [None, "changed"]})
+        update(rec, waiting={**(rec.get("waiting") or {}), what: [None, "changed"]})
 
 
 @contextlib.contextmanager
@@ -1340,6 +1341,9 @@ def check(rec, state):
         if state and (state["oom"] or state["exit"] == 3
                       and any("OutOfMemoryError" in ln for ln in BACKEND.tail(rec, 400))):
             crash(rec, "The server ran out of memory. Try fewer plugins or mods, or more RAM.")
+        elif state and status == "starting" and datapacks.to_blame(BACKEND.tail(rec, 400)):
+            update(rec, status="crashed", error="A data pack keeps the server from starting. Turn off the one you "
+                   "added last, under Data packs. The console shows what is wrong with it.")
         elif state and state["exit"] not in (0, 143):
             crash(rec, f"The server stopped unexpectedly (exit code {state['exit']}). "
                        "The console shows its last output.")
@@ -1752,6 +1756,34 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ApiError("unknown endpoint", 404)
             note_plugins(rec)
+            return self.reply(200, {"ok": True})
+        elif rest[:1] == ["datapacks"] and not is_bedrock(rec["spec"]):
+            base = rec["datadir"]
+            if rest == ["datapacks"] and method == "GET":
+                return self.reply(200, {"datapacks": datapacks.listing(base)})
+            self.writable(rec, datapacks.folder(base))
+            room = rec["spec"]["disk_gb"] * 1024 ** 3 - safefs.usage_bytes(base)
+            if rest == ["datapacks"] and method == "PUT":
+                datapacks.upload(base, q.get("file"), self.rfile, self.length(datapacks.MAX_ZIP), room)
+            elif rest == ["datapacks"] and method == "POST":
+                data = self.body()
+                if data.get("remove"):
+                    datapacks.remove(base, data.get("file"))
+                elif data.get("top"):
+                    if rec["status"] != "running":
+                        raise ApiError("start the server first", 409)
+                    datapacks.to_top(datapacks._name(base, data.get("file")), lambda c: BACKEND.command(rec, c), lambda: BACKEND.tail(rec, 2000))
+                    return self.reply(200, {"ok": True})
+                else:
+                    datapacks.switch(base, data.get("file"), bool(data.get("enabled")))
+            elif rest == ["datapacks", "install"] and method == "POST":
+                try:
+                    datapacks.install(base, self.body(), room)
+                except presets.InstallError as exc:
+                    raise ApiError(str(exc), 502) from exc
+            else:
+                raise ApiError("unknown endpoint", 404)
+            note_plugins(rec, "data-packs")
             return self.reply(200, {"ok": True})
         elif rest == ["properties"]:
             if method == "GET":

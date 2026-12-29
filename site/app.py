@@ -27,6 +27,7 @@ import captcha
 import billing
 import config as site_cfg
 import copies
+import datapacks
 import db
 import fleet
 import holds
@@ -141,7 +142,8 @@ def _csrf():
 NEEDS = {name: tuple(actions.split()) for actions, names in {
     "files": "server_files api_files api_file api_folder api_folder_zip folder_zip api_file_move",
     "mods": "server_mods api_mods api_pack api_players_pack players_pack api_server_pack server_pack server_plugins "
-            "api_plugins api_plugin_search api_plugin_install",
+            "api_plugins api_plugin_search api_plugin_install "
+            "server_datapacks api_datapacks api_datapack_search api_datapack_install api_datapack_upload api_datapack_textures",
     "settings": "api_software server_rename server_page_settings server_properties server_managed_files",
     "backups": "server_backups api_backups api_backup api_restore api_export server_backup_settings",
     "resources": "server_size server_unlink",
@@ -152,8 +154,9 @@ NEEDS = {name: tuple(actions.split()) for actions, names in {
     "create": "server_new order_new order_server api_import_new api_import",
 }.items() for name in names.split()}
 LOOKING = {"api_console", "order_new", "order_server"}           # fine as long as nothing is sent
-FOR_ALL = {"server_console", "server_settings", "api_server"}    # the settings page leaves out what isn't allowed
-MOD_FILE = re.compile(r"(mods|plugins)(-disabled)?/[^/\\\0]+\.jar", re.I)
+# The settings page leaves out what isn't allowed. Players' games download textures, without an account.
+FOR_ALL = {"server_console", "server_settings", "api_server", "textures"}
+MOD_FILE = re.compile(r"(mods|plugins)(-disabled)?/[^/\\\0]+\.jar|([^/\\\0]+/)?datapacks(-disabled)?/[^/\\\0]+\.zip", re.I)
 CAN = {"start": "power", "stop": "power", "restart": "power", "retry": "power", "eula": "power", "fix": "power",
        "command": "console", "duplicate": "resources", "unlink": "resources", "backup": "backups"}
 
@@ -663,6 +666,157 @@ def api_plugin_install(server_id):
                                "replaces": have.get(w["project"], [])})
         db.audit(actor(), "plugin.install", f"#{server_id} {srv['name']}: {w['name']} {w['version']}")
     return jsonify(installed=[{k: w[k] for k in ("name", "version", "fits")} for w in wanted])
+
+
+def java_server(server_id):
+    srv, remote = load_server(server_id)
+    if srv["preset"] == "bedrock":
+        abort(404)
+    return srv, remote
+
+
+@app.get("/servers/<int:server_id>/datapacks")
+@login_required
+def server_datapacks(server_id):
+    return render_template("server/datapacks.html", srv=java_server(server_id)[0], tab="datapacks")
+
+
+def datapacks_of(srv, remote) -> list[dict]:
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("datapacks"):
+        raise HosterError(f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first.", 409)
+    return datapacks.annotate(remote.datapacks(), srv["version"])
+
+
+class Textures:
+    """Which data pack's textures players are offered, before and after a change to the packs."""
+
+    def __init__(self, srv, remote):
+        self.srv, self.remote, self.rows = srv, remote, datapacks_of(srv, remote)
+        self.now = self._setting()
+        self.sent = datapacks.sent(self.rows, srv["id"], self.now)
+
+    def _setting(self) -> str:
+        return self.remote.properties().get("resource-pack") or ""
+
+    def set(self, row):
+        """Offer this pack's textures, or none. Returns the address."""
+        t = row and row["textures"]
+        url = datapacks.address(t, self.srv["id"], request.host_url) if t else ""
+        self.remote.set_properties({"resource-pack": url, "resource-pack-sha1": t["sha1"] if t else ""})
+        return url
+
+    def after(self, project=None, file=None) -> dict:
+        """The packs have changed. Players keep getting the textures that belong to them; a new
+        pack's are offered if nothing else is."""
+        rows = [r for r in datapacks_of(self.srv, self.remote) if r["enabled"]]
+        new = next((r for r in rows if r["textures"] and (project and r["project"] == project or r["file"] == file)), None)
+        if self.sent:
+            row = next((r for r in rows if r["textures"] and (r["file"] == self.sent["file"] or
+                        self.sent["project"] and r["project"] == self.sent["project"])), None)
+            if not row or row["textures"] != self.sent["textures"]:
+                url = self.set(row or new)
+                return {"textures": (row or new or {}).get("name"), "home": bool(url) and datapacks.at_home(url)}
+        elif new and not self.now:
+            return {"textures": new["name"], "home": datapacks.at_home(self.set(new))}
+        return {"textures": None, "home": False}
+
+
+@app.route("/api/servers/<int:server_id>/datapacks", methods=["GET", "POST"])
+@login_required
+def api_datapacks(server_id):
+    srv, remote = java_server(server_id)
+    if request.method == "GET":
+        rows = datapacks_of(srv, remote)
+        now = remote.properties().get("resource-pack") or "" if any(r["textures"] for r in rows) else ""
+        sent = datapacks.sent(rows, server_id, now)
+        return jsonify(datapacks=[{**{k: v for k, v in r.items() if k != "textures"}, "textures": bool(r["textures"]),
+                                   "sent": r is sent} for r in rows], other=bool(now) and not sent)
+    file, what = request.form.get("file", ""), request.form.get("do")
+    if what not in ("on", "off", "remove", "top"):
+        abort(400)
+    if what == "top":
+        remote.change_datapack(file=file, top=True)
+        db.audit(actor(), "datapack.top", f"#{server_id} {srv['name']}: {file}")
+        return jsonify(ok=True)
+    textures = Textures(srv, remote)
+    remote.change_datapack(file=file, **({"remove": True} if what == "remove" else {"enabled": what == "on"}))
+    db.audit(actor(), f"datapack.{what}", f"#{server_id} {srv['name']}: {file}")
+    return jsonify(**textures.after(file=file))
+
+
+@app.get("/api/servers/<int:server_id>/datapacks/search")
+@login_required
+def api_datapack_search(server_id):
+    srv, _ = java_server(server_id)
+    return jsonify(found=datapacks.search(request.args.get("q", "").strip()[:200], srv["version"], bool(request.args.get("all"))))
+
+
+@app.post("/api/servers/<int:server_id>/datapacks/install")
+@login_required
+def api_datapack_install(server_id):
+    """Also updates: a file of the same data pack is replaced."""
+    srv, remote = java_server(server_id)
+    project = request.form.get("project", "")
+    if not re.fullmatch(r"[A-Za-z0-9]{4,20}", project):
+        abort(400)
+    textures, have = Textures(srv, remote), {}
+    for p in textures.rows:
+        if p["project"]:
+            have.setdefault(p["project"], []).append(p["file"])
+    wanted, missing = datapacks.resolve(project, srv["version"], set(have))
+    for w in wanted:
+        remote.install_datapack({"url": w["url"], "file": w["file"], "hashes": w["hashes"], "replaces": have.get(w["project"], [])})
+        db.audit(actor(), "datapack.install", f"#{server_id} {srv['name']}: {w['name']} {w['version']}")
+    return jsonify(installed=[{k: w[k] for k in ("name", "version", "fits")} for w in wanted], missing=missing,
+                   **textures.after(project=project))
+
+
+@app.post("/api/servers/<int:server_id>/datapacks/upload")
+@login_required
+def api_datapack_upload(server_id):
+    srv, remote = java_server(server_id)
+    upload = request.files.get("file")
+    if not upload or not datapacks.FILE.fullmatch(upload.filename or ""):
+        abort(400, "Data packs are uploaded as a .zip.")
+    textures = Textures(srv, remote)
+    size = upload.stream.seek(0, 2)
+    upload.stream.seek(0)
+    remote.upload_datapack(upload.filename, upload.stream, size)
+    db.audit(actor(), "datapack.upload", f"#{server_id} {srv['name']}: {upload.filename}")
+    return jsonify(**textures.after(file=upload.filename))
+
+
+@app.post("/api/servers/<int:server_id>/datapacks/textures")
+@login_required
+def api_datapack_textures(server_id):
+    """Offer players the textures of one data pack, or no longer."""
+    srv, remote = java_server(server_id)
+    textures, file = Textures(srv, remote), request.form.get("file", "")
+    row = next((r for r in textures.rows if r["file"] == file and r["enabled"] and r["textures"]), None)
+    if file and not row:
+        abort(409, "That data pack has no textures, or is turned off.")
+    if not file and not textures.sent:
+        return jsonify(home=False)                       # a resource pack somebody set by hand stays
+    url = textures.set(row)
+    db.audit(actor(), "datapack.textures", f"#{server_id} {srv['name']}: {file or 'none'}")
+    return jsonify(home=bool(url) and datapacks.at_home(url))
+
+
+@app.get("/textures/<int:server_id>/<sha1>.zip")
+def textures(server_id, sha1):
+    """For players' games. Only what this server's own settings offer them."""
+    row = db.one("SELECT * FROM servers WHERE id=?", server_id)
+    if not row or not re.fullmatch(r"[0-9a-f]{40}", sha1):
+        abort(404)
+    remote = Remote(db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"]), row["hoster_server_id"])
+    try:
+        now = remote.properties()
+        found = next((r for r in remote.datapacks() if r["enabled"] and r["assets"] and r["sha1"] == sha1), None)
+        if not found or now.get("resource-pack-sha1") != sha1 or f"/textures/{server_id}/{sha1}.zip" not in now.get("resource-pack", ""):
+            abort(404)
+        return relay(remote.download(found["path"]), "textures.zip")
+    except HosterError as exc:
+        abort(404 if exc.status == 404 else 502)
 
 
 @app.route("/api/servers/<int:server_id>/software", methods=["GET", "POST"])

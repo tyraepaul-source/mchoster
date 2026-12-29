@@ -15,6 +15,7 @@ for friends, or for paying customers.
   what each of them can do.
 - **Own addresses** for every server, without nginx, if you want.
 - **Add plugins** to Paper and Folia servers from Modrinth with one click, and update them.
+- **Data packs** for every Java server, from Modrinth or your own, with their textures sent to players.
 - **A public page** for every server: how to join, or a map of the world to zoom around in.
 - **Sell plans** with Stripe, or leave that off.
 
@@ -159,7 +160,7 @@ the servers they made and the ones you tick, nothing else. **Everything** lifts 
 and servers added later. Only admins who control every server can hand out hosters and servers.
 
 Under **Advanced**, take away single things from anyone: creating, deleting, starting and stopping, the console,
-files, mods and plugins, backups, settings, or size and copies. Nobody can give others what they can't do themselves.
+files, mods, plugins and data packs, backups, settings, or size and copies. Nobody can give others what they can't do themselves.
 Files reach almost everything else, so take that away too if you want to keep someone from changing settings or mods.
 
 ## Backups
@@ -242,6 +243,21 @@ Minecraft's EULA yourself.
 The browser sends the file in pieces, so it can be many GB, also behind a proxy with an upload limit. It is kept in
 `site-data/imports` until the hoster has it, or for a day if no server is made from it. Customers can import into
 plans that let them choose what to run, up to the plan's disk size.
+
+## Data packs
+
+Every Java server has a **Data packs** tab: search Modrinth, or upload a `.zip` from anywhere else, and update, turn off
+or remove what is installed. A `.zip` with the pack one folder too deep is put right.
+
+For a server that is all about a data pack, choose **Pure vanilla** and the Minecraft version the pack is for, and add
+the pack before you press **I agree, start the server**. Then the whole world is made with it. Added later, it
+only changes places nobody has been to yet.
+
+- **Textures**: a data pack with new items often has their textures in the same file. mchoster then has players
+  download them when they join. For an uploaded pack they come from this site, at the address you had it open at,
+  so open it at its public address for that. Minecraft can send only one resource pack at a time.
+- **Order**: where two data packs change the same thing, the highest one counts. The arrow puts a pack on top.
+- If the server doesn't start because of a data pack, it says so. Turn off the one you added last.
 
 ## Fixing modpacks
 
@@ -394,10 +410,10 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           theme.py, modpacks.py, packs.py (updates, players' pack), imports.py and server_zip.py (importing), hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           theme.py, modpacks.py, packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
-           mirror.py (receiving copies), bring.py (importing), backup.py (making, exporting, restoring). Standard library only
+           mirror.py (receiving copies), bring.py (importing), datapacks.py, backup.py (making, exporting, restoring). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by mchoster-site, mchoster-hoster and mchoster-router (start-* are their old names)
 updater.py installs a new version, or puts the old one back

@@ -148,6 +148,18 @@ class Remote:
     def install_plugin(self, wanted):
         return self._call("POST", "/plugins/install", body=wanted, timeout=300)
 
+    def datapacks(self):
+        return self._call("GET", "/datapacks", timeout=60)["datapacks"]
+
+    def change_datapack(self, **change):
+        return self._call("POST", "/datapacks", body=change, timeout=300)
+
+    def install_datapack(self, wanted):
+        return self._call("POST", "/datapacks/install", body=wanted, timeout=300)
+
+    def upload_datapack(self, file, stream, length):
+        return self._call("PUT", "/datapacks", {"file": file}, stream, length=length, timeout=600)
+
     def properties(self):
         return self._call("GET", "/properties")["properties"]
 

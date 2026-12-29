@@ -7,7 +7,7 @@
     {% if any_option %}<label class="choice"><input type="radio" name="kind" value="any" {{ 'checked' if kind == 'any' }}>{{ icon('user') }}<b>Customer's choice</b><small>They pick when ordering</small></label>{% endif %}
     <label class="choice"><input type="radio" name="kind" value="paper" {{ 'checked' if kind == 'paper' }}>{{ icon('gauge') }}<b>Optimized vanilla</b><small>Paper: smoother with more players, supports plugins</small></label>
     <label class="choice"><input type="radio" name="kind" value="folia" {{ 'checked' if kind == 'folia' }}>{{ icon('users') }}<b>Many players</b><small>Folia: uses many CPU threads, but only runs plugins made for it</small></label>
-    <label class="choice"><input type="radio" name="kind" value="vanilla" {{ 'checked' if kind == 'vanilla' }}>{{ icon('leaf') }}<b>Pure vanilla</b><small>Exactly what Mojang ships</small></label>
+    <label class="choice"><input type="radio" name="kind" value="vanilla" {{ 'checked' if kind == 'vanilla' }}>{{ icon('leaf') }}<b>Pure vanilla</b><small>Exactly what Mojang ships. Best for data packs</small></label>
     <label class="choice"><input type="radio" name="kind" value="modded" {{ 'checked' if kind == 'modded' }}>{{ icon('blocks') }}<b>Modded</b><small>Fabric, Forge or NeoForge, add your own mods</small></label>
     <label class="choice"><input type="radio" name="kind" value="modpack" {{ 'checked' if kind == 'modpack' }}>{{ icon('package') }}<b>Modpack</b><small>Pick one and it's set up for you</small></label>
     <label class="choice"><input type="radio" name="kind" value="bedrock" {{ 'checked' if kind == 'bedrock' }}>{{ icon('smartphone') }}<b>Bedrock</b><small>For phones, consoles and Minecraft for Windows</small></label>

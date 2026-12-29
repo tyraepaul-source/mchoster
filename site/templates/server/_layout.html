@@ -17,7 +17,7 @@
     <div class="row">{{ power(live) }}</div>
   </div>
   <section class="card" data-f="can" data-can="eula" {{ 'hidden' if not live.can.eula }}>
-    <header><h2>One thing before it can start</h2><p>Minecraft's makers ask everyone who runs a server to agree to the <a class="link" href="https://aka.ms/MinecraftEULA" rel="noreferrer" target="_blank">Minecraft End User License Agreement</a>{% if srv.preset == 'bedrock' %} and the <a class="link" href="https://go.microsoft.com/fwlink/?LinkId=521839" rel="noreferrer" target="_blank">privacy policy</a>, before the server is downloaded{% endif %}. mchoster can't do that for you.</p>
+    <header><h2>One thing before it can start</h2><p>Minecraft's makers ask everyone who runs a server to agree to the <a class="link" href="https://aka.ms/MinecraftEULA" rel="noreferrer" target="_blank">Minecraft End User License Agreement</a>{% if srv.preset == 'bedrock' %} and the <a class="link" href="https://go.microsoft.com/fwlink/?LinkId=521839" rel="noreferrer" target="_blank">privacy policy</a>, before the server is downloaded{% endif %}. mchoster can't do that for you.</p>{% if srv.preset != 'bedrock' and may('mods') %}<p>Want <a class="link" href="{{ url_for('server_datapacks', server_id=srv.id) }}">data packs</a>? Add them before you start it, so that the whole world is made with them.</p>{% endif %}
       <button type="button" class="btn primary" data-action="eula" data-id="{{ srv.id }}">I agree, start the server</button></header>
   </section>
   {% set pay = payment_note(srv) %}{% if pay %}<div class="note {{ 'bad' if live.paused }}">{{ icon('receipt') }}<span>{{ pay }}{% if srv.user_id == user.id %} <a class="link" href="{{ url_for('orders') }}">My orders</a>{% elif 'manage_billing' in perms %} <a class="link" href="{{ url_for('admin_orders') }}">Orders</a>{% endif %}</span></div>{% endif %}
@@ -47,7 +47,7 @@
     <div><dt>Uptime</dt><dd data-f="uptime">–</dd></div>
   </dl>
   <nav class="tabs" aria-label="Server">
-    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key == 'console' or may({'plugins': 'mods'}.get(key, key)) or key == 'settings' and (may('backups') or may('resources') or may('delete'))) and (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset in WITH_PLUGINS) %}
+    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('datapacks', 'Data packs'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key == 'console' or may({'plugins': 'mods', 'datapacks': 'mods'}.get(key, key)) or key == 'settings' and (may('backups') or may('resources') or may('delete'))) and (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset in WITH_PLUGINS) and (key != 'datapacks' or srv.preset != 'bedrock') %}
     <a href="{{ url_for('server_' ~ key, server_id=srv.id) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
     {% endfor %}
   </nav>

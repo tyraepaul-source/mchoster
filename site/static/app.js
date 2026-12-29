@@ -973,22 +973,25 @@ if (software) {
 }
 
 /* ---- plugins ---- */
-const pluginsCard = $("#plugins");
-if (pluginsCard) {
-  const base = `/api/servers/${SID}/plugins`, results = $("#plugin-results"), q = $("#plugin-search"), all = $("#plugin-all");
-  const list = $("#plugins-list"), empty = $("#plugins-empty"), del = $("#plugin-remove");
-  let have = [], found = [], round = 0, timer, busy = null, doomed = null;
+const addons = $("[data-addons]");
+if (addons) {
+  const kind = addons.dataset.addons, packs = kind === "datapack", word = packs ? "data pack" : "plugin", ending = packs ? ".zip" : ".jar";
+  const base = `/api/servers/${SID}/${kind}s`, mc = addons.dataset.version;
+  const results = $("[data-results]", addons), q = $("[data-search]", addons), all = $("[data-any]", addons);
+  const card = $("[data-installed]"), list = $("tbody", card), empty = $("[data-empty]", card), del = $("[data-remove]");
+  let have = [], found = [], round = 0, timer, busy = null, doomed = null, other = false;
   const form = (o) => { const b = new FormData(); for (const [k, v] of Object.entries(o)) b.append(k, v); return b; };
+  const line = (text) => el("div", { class: "pack soft", style: "cursor:default" }, text);
 
   function drawFound() {
     results.replaceChildren(...found.map((p) => {
       const mine = have.some((h) => h.project === p.id);
       return el("div", { class: "pack", style: "cursor:default" }, p.icon ? el("img", { src: p.icon, alt: "", loading: "lazy" }) : el("span", { class: "ph" }),
-        el("div", {}, el("a", { class: "name", href: p.page, target: "_blank", rel: "noreferrer" }, p.name), el("small", {}, p.fits ? p.summary : `Not marked for ${pluginsCard.dataset.version}. ${p.summary}`)),
+        el("div", {}, el("a", { class: "name", href: p.page, target: "_blank", rel: "noreferrer" }, p.name), el("small", {}, p.fits ? p.summary : `Not marked for ${mc}. ${p.summary}`)),
         el("button", { type: "button", class: "btn sm", disabled: mine || busy !== null, onclick: () => install(p.id, p.name) },
           mine ? "Installed" : busy === p.id ? "Installing…" : "Install"));
     }));
-    if (!found.length) results.replaceChildren(el("div", { class: "pack soft", style: "cursor:default" }, all.checked ? "No plugins found." : `Nothing found for ${pluginsCard.dataset.version}. Try showing the others too.`));
+    if (!found.length) results.replaceChildren(line(`${all.checked ? `No ${word}s found.` : `Nothing found for ${mc}. Try showing the others too.`}${packs ? " If it isn't on Modrinth, download its .zip and upload it here." : ""}`));
   }
   async function search() {
     const mine = ++round;
@@ -998,57 +1001,88 @@ if (pluginsCard) {
       found = data.found;
       drawFound();
     } catch (e) {
-      if (mine === round) results.replaceChildren(el("div", { class: "pack soft", style: "cursor:default" }, e.message));
+      if (mine === round) results.replaceChildren(line(e.message));
     }
   }
   const after = () => ($("#server").dataset.status === "running" ? " Restart the server to apply it." : "");
+  /** What a change means for the textures players get. */
+  function tell(r) {
+    if (r.textures) toast(`Players are asked to download the textures of ${r.textures} when they join.`);
+    if (r.home) toast("The textures come from this site, at the address you have it open at now. That only works in your home network. Open the site at its public address and send them again if others play too.", true);
+  }
   async function install(id, name) {
     busy = id;
     drawFound(); draw();
     try {
-      const { installed } = await api(`${base}/install`, { method: "POST", body: form({ project: id }) });
+      const r = await api(`${base}/install`, { method: "POST", body: form({ project: id }) }), { installed, missing = [] } = r;
       const others = installed.map((i) => i.name).filter((n) => n !== name), early = installed.filter((i) => !i.fits).map((i) => i.name);
       toast(`${name} is ${have.some((h) => h.project === id) ? "updated" : "installed"}${others.length ? `, with ${others.join(", ")}` : ""}.${after()}`);
-      if (early.length) toast(`${early.join(", ")}: not marked for ${pluginsCard.dataset.version} yet. If something doesn't work, look at the console.`);
+      if (early.length) toast(`${early.join(", ")}: not marked for ${mc} yet. If something doesn't work, look at the console.`);
+      if (missing.length) toast(`It also asks for ${missing.join(", ")}, which can't be installed as a data pack from Modrinth. Add that yourself.`, true);
+      tell(r);
     } catch (e) { toast(e.message, true); }
     busy = null;
     await load();
   }
   async function change(p, what) {
     try {
-      await api(base, { method: "POST", body: form({ file: p.file, do: what }) });
+      const r = await api(base, { method: "POST", body: form({ file: p.file, do: what }) });
       toast(`${p.name} is ${{ on: "on", off: "off", remove: "removed" }[what]}.${after()}`);
+      tell(r);
     } catch (e) { toast(e.message, true); }
     await load();
   }
+  async function top(p, btn) {
+    btn.disabled = true;
+    try {
+      await api(base, { method: "POST", body: form({ file: p.file, do: "top" }) });
+      toast(`${p.name} is now above the other data packs.`);
+    } catch (e) { toast(e.message, true); }
+    btn.disabled = false;
+  }
+  async function textures(p) {
+    try {
+      const r = await api(`${base}/textures`, { method: "POST", body: form({ file: p.sent ? "" : p.file }) });
+      toast((p.sent ? "Players no longer get its textures." : `Players are asked to download the textures of ${p.name} when they join.`) + after());
+      tell(r);
+    } catch (e) { toast(e.message, true); }
+    await load();
+  }
+  function about(p) {
+    if (packs) return p.broken ? "Not a data pack: it has no pack.mcmeta. " : p.about ? `${p.about} ` : "";
+    return p.broken ? "Not a plugin, or damaged. " : addons.dataset.preset === "folia" && !p.folia ? "Not made for Folia, which won't load it. " : "";
+  }
   function draw() {
-    $("#plugins-title").textContent = have.length ? `${have.length} installed` : "Installed";
+    $("h2", card).textContent = have.length ? `${have.length} installed` : "Installed";
     list.replaceChildren(...have.map((p) => el("tr", { class: p.enabled ? null : "off-mod" },
-      el("td", { class: "full" }, el("b", {}, p.name), el("small", {}, `${p.enabled ? "" : "Off: "}${p.broken ? "Not a plugin, or damaged. " : pluginsCard.dataset.preset === "folia" && !p.folia ? "Not made for Folia, which won't load it. " : ""}${p.file}`)),
-      el("td", { class: "soft" }, p.version), el("td", { class: "num soft nowrap" }, bytes(p.size)),
+      el("td", { class: "full" }, el("b", {}, p.name), el("small", {}, `${p.enabled ? "" : "Off: "}${about(p)}`, packs && about(p) ? el("br") : null, p.file),
+        p.sent ? el("small", {}, "Players get its textures when they join") : null),
+      el("td", { class: "soft" }, p.version), el("td", { class: "num soft nowrap" }, p.folder ? "Folder" : bytes(p.size)),
       el("td", { class: "end" }, el("div", { class: "row tight" },
         p.update ? el("button", { type: "button", class: "btn sm primary", disabled: busy !== null, title: `Update to ${p.update}`, onclick: () => install(p.project, p.name) }, busy === p.project ? "Updating…" : "Update") : null,
+        p.textures && p.enabled ? el("button", { type: "button", class: "btn sm", title: p.sent ? "" : other || have.some((h) => h.sent) ? "Minecraft can only send one resource pack, so this takes the place of the one players get now" : "Its new items and blocks need them", onclick: () => textures(p) }, p.sent ? "Stop textures" : "Send textures") : null,
         el("button", { type: "button", class: "btn sm", onclick: () => change(p, p.enabled ? "off" : "on") }, p.enabled ? "Turn off" : "Turn on"),
-        el("a", { class: "btn ghost sm icon-only", href: `/api/servers/${SID}/file?` + new URLSearchParams({ path: `${p.enabled ? "plugins" : "plugins-disabled"}/${p.file}` }), title: "Download", "aria-label": `Download ${p.name}` }, icon("download")),
+        packs && p.enabled && !p.broken && have.filter((h) => h.enabled).length > 1 ? el("button", { type: "button", class: "btn ghost sm icon-only", title: "Put above the others: where two data packs change the same thing, the highest one counts", "aria-label": `Put ${p.name} above the others`, onclick: (ev) => top(p, ev.currentTarget) }, icon("arrow-up-to-line")) : null,
+        p.folder ? null : el("a", { class: "btn ghost sm icon-only", href: `/api/servers/${SID}/file?` + new URLSearchParams({ path: p.path || `${p.enabled ? "plugins" : "plugins-disabled"}/${p.file}` }), title: "Download", "aria-label": `Download ${p.name}` }, icon("download")),
         el("button", { type: "button", class: "btn ghost sm icon-only", title: "Remove", "aria-label": `Remove ${p.name}`, onclick: () => { doomed = p; $("h2", del).textContent = `Remove ${p.name}?`; del.showModal(); } }, icon("trash-2")))))));
     empty.hidden = have.length > 0;
-    empty.textContent = "No plugins yet. Install one above.";
+    empty.textContent = `No ${word}s yet. Install one above.`;
   }
   async function load() {
-    try { have = (await api(base)).plugins; draw(); drawFound(); } catch (e) { if (!have.length) empty.textContent = e.message; }
+    try { const r = await api(base); have = r[`${kind}s`]; other = !!r.other; draw(); drawFound(); } catch (e) { if (!have.length) empty.textContent = e.message; }
   }
   $("[data-confirm]", del).addEventListener("click", () => { del.close(); change(doomed, "remove"); });
   q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 400); });
   all.addEventListener("change", search);
-  const file = $("#plugin-file"), up = $("#plugin-upload");
+  const file = $("input[type=file]", addons), up = $("[data-upload]", addons);
   up.addEventListener("click", () => file.click());
   file.addEventListener("change", async () => {
     up.disabled = true;
     const done = [];
     for (const f of file.files) {
-      if (!f.name.toLowerCase().endsWith(".jar")) { toast(`${f.name} isn't a .jar file.`, true); continue; }
+      if (!f.name.toLowerCase().endsWith(ending)) { toast(`${f.name} isn't a ${ending} file.`, true); continue; }
       try {
-        await api(`/api/servers/${SID}/file?` + new URLSearchParams({ path: `plugins/${f.name}` }), { method: "POST", body: form({ file: f }) });
+        tell(await api(packs ? `${base}/upload` : `/api/servers/${SID}/file?` + new URLSearchParams({ path: `plugins/${f.name}` }), { method: "POST", body: form({ file: f }) }));
         done.push(f.name);
       } catch (e) { toast(`${f.name}: ${e.message}`, true); }
     }
@@ -1056,7 +1090,7 @@ if (pluginsCard) {
     file.value = ""; up.disabled = false;
     load();
   });
-  results.replaceChildren(el("div", { class: "pack soft", style: "cursor:default" }, "Searching…"));
+  results.replaceChildren(line("Searching…"));
   load().then(search);
 }
 
