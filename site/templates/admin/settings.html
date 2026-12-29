@@ -16,7 +16,7 @@
   <header><h2>How this site is used</h2></header>
   <div class="body">
     <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
-      <label class="choice"><input type="radio" name="mode" value="homelab" {{ 'checked' if mode == 'homelab' }}><b>Homelab</b><small>Only admins can sign in. No plans, orders or registration.</small></label>
+      <label class="choice"><input type="radio" name="mode" value="homelab" {{ 'checked' if mode == 'homelab' }}><b>Homelab</b><small>Only admins and users you gave access can sign in. No plans, orders or registration.</small></label>
       <label class="choice"><input type="radio" name="mode" value="public" {{ 'checked' if mode == 'public' }}><b>Public</b><small>People can sign up and order the plans you create.</small></label>
     </div>
     <label class="check"><input type="checkbox" name="registration_open" value="1" {{ 'checked' if open }}><span>Let people create accounts<small>Only applies in public mode</small></span></label>

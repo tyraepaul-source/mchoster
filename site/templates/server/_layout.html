@@ -30,7 +30,7 @@
   <div class="card linked"><div class="body row">
     <div class="stack sm" style="flex:1 1 320px;gap:2px"><b>{% if link.is_copy %}Live copy of <a class="link" href="{{ url_for('server_console', server_id=link.other) }}">{{ link.name }}</a> on {{ link.hoster }}{% else %}<a class="link" href="{{ url_for('server_console', server_id=link.other) }}">Live copy</a> on {{ link.hoster }}{% endif %}</b>
       <span class="soft" data-f="synced">&nbsp;</span></div>
-    {% if 'manage_servers' in perms %}<button type="button" class="btn" data-open="unlink" data-f="can" data-can="unlink" {{ 'hidden' if not live.can.unlink }}>Unlink this one</button>{% endif %}
+    {% if 'manage_servers' in perms and may('resources') %}<button type="button" class="btn" data-open="unlink" data-f="can" data-can="unlink" {{ 'hidden' if not live.can.unlink }}>Unlink this one</button>{% endif %}
   </div></div>
   {% if 'manage_servers' in perms %}
   <dialog id="unlink"><form method="post" action="{{ url_for('server_unlink', server_id=srv.id) }}">{{ csrf_field() }}
@@ -47,7 +47,7 @@
     <div><dt>Uptime</dt><dd data-f="uptime">–</dd></div>
   </dl>
   <nav class="tabs" aria-label="Server">
-    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset in WITH_PLUGINS) %}
+    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key == 'console' or may({'plugins': 'mods'}.get(key, key)) or key == 'settings' and (may('backups') or may('resources') or may('delete'))) and (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset in WITH_PLUGINS) %}
     <a href="{{ url_for('server_' ~ key, server_id=srv.id) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
     {% endfor %}
   </nav>

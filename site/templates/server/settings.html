@@ -1,10 +1,10 @@
 {% extends "server/_layout.html" %}
 {% from "_ui.html" import icon, confirm, csrf_field with context %}
 {% block tab %}
-<form class="card" method="post" action="{{ url_for('server_rename', server_id=srv.id) }}">{{ csrf_field() }}
+{% if may('settings') %}<form class="card" method="post" action="{{ url_for('server_rename', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Name</h2><p>Only shown on this site. Players see the message in the server list instead.</p></header>
   <div class="body"><div class="row"><input name="name" value="{{ srv.name }}" maxlength="60" required aria-label="Name" style="flex:1 1 200px;width:auto"><button class="btn">Save</button></div></div>
-</form>
+</form>{% endif %}
 {% macro setting(f) %}
 {% if f.kind == 'bool' and not f.managed %}<label class="check" data-find="{{ f.label|lower }} {{ f.key }}"><input type="checkbox" name="{{ f.key }}" value="1" {{ 'checked' if f.value == 'true' }}><span>{{ f.label }}{% if f.help %}<small>{{ f.help }}</small>{% endif %}</span></label>
 {% else %}<label class="field" data-find="{{ f.label|lower }} {{ f.key }}"><span>{{ f.label }}</span>
@@ -29,10 +29,10 @@
   </div>
   <footer><button class="btn primary">Save game settings</button></footer>
 </form>
-{% elif srv.live.status not in ('missing',) %}
+{% elif may('settings') and srv.live.status not in ('missing',) %}
 <p class="soft">Game settings are available once the server is installed and its hoster is reachable.</p>
 {% endif %}
-{% if srv.preset in WITH_PLUGINS and srv.live.status != 'missing' %}{% set to = 'Paper' if srv.preset == 'folia' else 'Folia' %}
+{% if may('settings') and srv.preset in WITH_PLUGINS and srv.live.status != 'missing' %}{% set to = 'Paper' if srv.preset == 'folia' else 'Folia' %}
 <section class="card" id="software">
   <header><h2>Server software</h2><p>{% if srv.preset == 'folia' %}Runs on Folia, which spreads the world over several CPU threads. Paper runs every plugin, and is faster with fewer players.{% else %}Runs on Paper. Folia spreads the world over several CPU threads, for 100 or more players who aren't all in one place.{% endif %}</p>
     <button type="button" class="btn" disabled>{{ icon('cpu') }}Move to {{ to }}</button><p class="hint" style="margin-top:0" data-why>Checking whether it can be moved…</p></header>
@@ -46,7 +46,7 @@
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Move to {{ to }}</button></div>
 </form></dialog>
 {% endif %}
-{% if srv.web_page %}
+{% if may('settings') and srv.web_page %}
 <form class="card" id="page" data-conditional method="post" action="{{ url_for('server_page_settings', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Public page</h2><p>Anyone with the link can open it, without an account: <a class="link" href="//{{ srv.web_page }}">{{ srv.web_page }}</a></p></header>
   <div class="body">
@@ -67,13 +67,13 @@
   </div>
   <footer><button class="btn primary">Save public page</button></footer>
 </form>
-{% elif 'manage_routing' in perms %}
+{% elif may('settings') and 'manage_routing' in perms %}
 <section class="card">
   <header><h2>Public page</h2><p>Every server can have a page for its players, with how to join or a map of the world. First choose its web address under Routing.</p>
     <a class="btn" href="{{ url_for('routing.addresses') }}">{{ icon('route') }}Choose an address</a></header>
 </section>
 {% endif %}
-{% if able and not srv.copy_kind %}
+{% if may('backups') and able and not srv.copy_kind %}
 <form class="card" id="backups" method="post" action="{{ url_for('server_backup_settings', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Backups</h2><p>{{ backup_text }}</p></header>
   <div class="body">
@@ -111,6 +111,22 @@
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Export</button></div>
 </form></dialog>
 {% endif %}
+{% if resizing %}
+<section class="card" id="size">
+  <header><h2>Size</h2><p>{{ srv.vcpus|threads|replace("thread", "CPU thread") }}, {{ srv.ram_gb }} GB RAM and {{ srv.disk_gb }} GB disk.{% if resizing.problem %} {{ resizing.problem }}{% endif %}</p>
+    <button type="button" class="btn" data-open="resize" {{ 'disabled' if resizing.problem or srv.copy_kind or follower }}>{{ icon('cpu') }}Change size</button>{% if srv.copy_kind or follower %}<p class="hint" style="margin-top:0">Servers with a live copy, and copies, have to be unlinked first.</p>{% endif %}</header>
+</section>
+<dialog id="resize" class="mid"><form method="post" action="{{ url_for('server_size', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Change the size of {{ srv.name }}</h2><p>{{ srv.hoster }} has {{ resizing.free.threads|threads }}, {{ resizing.free.ram_gb }} GB RAM and {{ resizing.free.disk_gb }} GB disk {{ 'left for you' if resizing.free.limited else 'free' }} besides what this server has now.</p></header>
+  <div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" max="1024" value="{{ srv.vcpus }}" required></label>
+    <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" max="4096" value="{{ srv.ram_gb }}" required></label>
+    <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" max="100000" value="{{ srv.disk_gb }}" required></label></div>
+  {% if srv.live.status == 'running' %}<div class="note">{{ icon('rotate-cw') }}<span>Changing CPU or RAM restarts the server right away, so players are disconnected for a moment. Changing only the disk doesn't.</span></div>{% endif %}
+  {% if srv.listing_id %}<p class="hint">This server belongs to a plan. What the customer pays stays the same.</p>{% endif %}
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Change size</button></div>
+</form></dialog>
+{% endif %}
 {% if hosters %}
 <section class="card">
   <header><h2>Duplicate</h2><p>Make a copy on this hoster or another one. The server keeps running while it is copied.</p>
@@ -133,12 +149,12 @@
 </form></dialog>
 {% endif %}
 {% set gone = srv.live.status == 'missing' %}
-{% if not gone %}<form class="card" id="managed" method="post" action="{{ url_for('server_managed_files', server_id=srv.id) }}">{{ csrf_field() }}
+{% if not gone and may('settings') %}<form class="card" id="managed" method="post" action="{{ url_for('server_managed_files', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Managed files</h2><p>What the server needs to start, such as {{ 'bedrock_server' if srv.preset == 'bedrock' else 'server.jar and the libraries folder' }}. mchoster looks after these, so normally they are locked.</p></header>
   <div class="body"><label class="check"><input type="checkbox" name="unlocked" value="1" {{ 'checked' if srv.unlocked }}><span>Unlock managed files<small>You can then change, replace and delete them under Files. If you break them, the server may not start any more, and backups don't contain them. Export the server first to be safe. Locking them again doesn't undo your changes.</small></span></label></div>
   <footer><button class="btn primary">Save</button></footer>
 </form>{% endif %}
-<section class="card danger">
+{% if may_delete %}<section class="card danger">
   <header><h2>{{ 'Remove entry' if gone else 'Delete server' }}</h2>
     <p>{{ 'The hoster no longer has this server. Removing the entry only cleans up this list.' if gone else 'Deletes the world, plugins, backups and every other file. This cannot be undone.' }}</p>
     <button type="button" class="btn danger" data-open="delete">{{ icon('trash-2') }}{{ 'Remove entry' if gone else 'Delete server' }}</button></header>
@@ -146,5 +162,5 @@
 {% if gone %}{{ confirm('delete', url_for('server_delete', server_id=srv.id), 'Remove ' ~ srv.name ~ '?', 'Nothing on ' ~ srv.hoster ~ ' is changed.', 'Remove entry') }}
 {% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world, all files and ' ~ ('all backups, also the ' ~ kept_here ~ ' on the site\'s machine,' if kept_here else 'all backups') ~ ' are deleted for good. ' ~ after_deleting(srv) ~ 'Export the server first if you may want it back.', 'Delete server', match=srv.name) %}
 {% if srv.live.status == 'unreachable' and 'manage_servers' in perms %}<label class="check"><input type="checkbox" name="force" value="1"><span>Remove it from this site even though the hoster can't be reached<small>Its files and container stay on {{ srv.hoster }} until you clean them up there.</small></span></label>{% endif %}
-{% endcall %}{% endif %}
+{% endcall %}{% endif %}{% endif %}
 {% endblock %}

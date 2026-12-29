@@ -2,11 +2,11 @@
 {% from "_ui.html" import icon, status, copy, power, kept_rooms with context %}
 {% block title %}Servers{% endblock %}
 {% block content %}
-{% set creates = 'manage_servers' in perms %}
+{% set creates = may_create %}
 <div class="head">
   <div><h1>Servers</h1>{% if servers %}<p id="summary">&nbsp;</p>{% endif %}</div>
   {% if creates and hosters %}<a class="btn primary" href="{{ url_for('server_new') }}">{{ icon('plus') }}New server</a>
-  {% elif not homelab %}<a class="btn primary" href="{{ url_for('plans') }}">{{ icon('plus') }}Get a server</a>{% endif %}
+  {% elif not homelab and may('create') %}<a class="btn primary" href="{{ url_for('plans') }}">{{ icon('plus') }}Get a server</a>{% endif %}
 </div>
 {{ kept_rooms() }}
 {% if servers %}
@@ -19,7 +19,7 @@
 {% endif %}
 <div class="card">
   <table class="table responsive" data-live>
-    <thead><tr><th>Name</th><th>Status</th><th>Running on</th><th>Address</th><th>Players</th><th>CPU</th><th>Memory</th>{% if all or limited %}<th>Owner</th>{% endif %}<th><span hidden>Actions</span></th></tr></thead>
+    <thead><tr><th>Name</th><th>Status</th><th>Running on</th><th>Address</th><th>Players</th><th>CPU</th><th>Memory</th>{% if owners %}<th>Owner</th>{% endif %}<th><span hidden>Actions</span></th></tr></thead>
     <tbody>
     {% for s in servers %}
     <tr data-server="{{ s.id }}" data-hoster="{{ s.hoster_id }}" data-search="{{ (s.name ~ ' ' ~ s.owner ~ ' ' ~ type_label(s) ~ ' ' ~ s.hoster)|lower }}">
@@ -30,7 +30,7 @@
       <td data-label="Players" class="num nowrap" data-f="players">–</td>
       <td data-label="CPU" class="num" data-f="cpu">–</td>
       <td data-label="Memory" class="num" data-f="mem">–</td>
-      {% if all or limited %}<td data-label="Owner">{{ s.owner }}</td>{% endif %}
+      {% if owners %}<td data-label="Owner">{{ s.owner }}</td>{% endif %}
       <td class="end"><div class="row tight">{{ power(s.live, small=True) }}</div></td>
     </tr>
     {% endfor %}
@@ -47,7 +47,7 @@
 {% else %}
 <div class="empty">{{ icon('server') }}<h2>No servers yet</h2>
   {% if creates %}<p>Create one and it will be installed for you.</p><a class="btn primary" href="{{ url_for('server_new') }}">New server</a>
-  {% elif not homelab %}<p>Pick a plan and your server will be installed for you.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a>
-  {% else %}<p>Servers you own will show up here.</p>{% endif %}</div>
+  {% elif not homelab and may('create') %}<p>Pick a plan and your server will be installed for you.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a>
+  {% else %}<p>Servers you own or were given will show up here.</p>{% endif %}</div>
 {% endif %}
 {% endblock %}

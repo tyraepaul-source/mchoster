@@ -20,13 +20,27 @@ PERMISSIONS = {
     "manage_hosters": ("Hosters", "Edit and remove the hosters they may use, and add new ones if they have no limits"),
     "manage_listings": ("Plans", "Create and edit the plans customers can order"),
     "manage_billing": ("Orders and payments", "Approve orders and change Stripe keys"),
-    "manage_users": ("Users", "Create, disable and delete regular users"),
+    "manage_users": ("Users", "Create, disable and delete users who aren't admins"),
     "manage_admins": ("Admins", "Create admins with permissions they hold themselves"),
     "manage_settings": ("Settings", "Change site mode, registration and integrations"),
     "manage_routing": ("Routing", "Send domains to any device this machine can reach"),
     "view_audit": ("Audit log", "See who did what"),
 }
 ALL_PERMISSIONS = list(PERMISSIONS)
+
+# What an account can do with the servers it has access to. Everything, unless some are
+# taken away (`users.denied`), so accounts from before and new actions need nothing.
+ACTIONS = {
+    "create": ("Create servers", "Make new ones, or order them"),
+    "delete": ("Delete servers", "With the world and all backups"),
+    "power": ("Start and stop", "Also restart, and accept Minecraft's terms"),
+    "console": ("Use the console", "Send commands. Without this they can still read it"),
+    "files": ("Files", "See, download, change and delete them. This also reaches settings, mods and plugins"),
+    "mods": ("Mods and plugins", "Add, update, turn off and remove them"),
+    "backups": ("Backups and export", "Make, download, delete and go back to them"),
+    "settings": ("Settings", "Name, game settings, server software and public page"),
+    "resources": ("Size and copies", "Change CPU, RAM and disk, duplicate, and move between hosters"),
+}
 
 
 _lock = threading.Lock()
@@ -81,7 +95,7 @@ def secret_key() -> str:
 
 def mode() -> str:
     """'public' (sell servers to registered users) or 'homelab'
-    (only admin accounts can sign in at all)."""
+    (only admins, and users who were given a hoster or a server, can sign in at all)."""
     return get("mode", "public")
 
 

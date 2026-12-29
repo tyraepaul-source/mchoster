@@ -11,7 +11,8 @@ for friends, or for paying customers.
 - **Several machines**: see what runs where, copy servers between them, or keep a live
   copy that takes over when a machine fails.
 - **Safe to share**: each server is sealed off from your network and from other servers.
-- **Admins with limits**: decide which machines, servers and resources each one may use.
+- **Share it**: give friends or other admins a server, or a share of a machine to create their own on, and choose
+  what each of them can do.
 - **Own addresses** for every server, without nginx, if you want.
 - **Add plugins** to Paper and Folia servers from Modrinth with one click, and update them.
 - **A public page** for every server: how to join, or a map of the world to zoom around in.
@@ -88,12 +89,12 @@ A **site** (Flask and SQLite) manages servers and, if you want, sells them. **Ho
 run them, controlled only by the site through a token. Both run in screen
 (`mchoster-site`, `mchoster-hoster`).
 
-- **Homelab mode** (default): only admins can sign in. No plans, orders or registration.
+- **Homelab mode** (default): only admins, and users you gave a hoster or a server, can sign in. No plans, orders or registration.
 - **Public mode**: people register and order the **plans** you create. A plan only ever
   uses the hosters you select for it. Switch under **Settings**. If bots create
   accounts, tick the captcha there: people then type the letters from a picture.
 
-Each hoster is **live** (customers and admins can create servers), **beta** (admins only) or
+Each hoster is **live** (customers and admins can create servers), **beta** (admins, and users you gave it to) or
 **offline** (nobody). This controls new servers; existing ones keep running.
 
 ## Status you can trust
@@ -140,14 +141,26 @@ every create and start against what is left. Servers from a plan keep their shar
 while stopped, so a customer can always start again. Servers an admin created only
 count while active, so you can have more of them than fit at once.
 
-## Admins with limits
+A running server's RAM is set aside for it, but it only takes from the machine what it needs: Java starts
+small, grows up to the server's RAM, and gives back what it no longer uses. The memory shown for a server is what it
+really takes.
 
-Under **Users**, each admin other than the first can get limits: how many servers they
-can create, which hosters they can use, and how many threads and how much RAM and disk
-their servers can be given on each (0 means no limit; stopped servers count too). They
-see the servers they made and the existing ones you tick, nothing else. **Everything**
-lifts all limits, also for hosters and servers added later. An admin with limits can
-create other admins, but can't give them hosters or servers.
+To change a server's CPU, RAM or disk later, use **Settings > Size** on the server. Changing CPU or RAM restarts it.
+
+## Users and admins
+
+**Users** have no admin pages. Give one a hoster under **Users**, with the most threads, RAM and disk their
+servers can have on it, and they can create, resize and delete their own servers there. Or tick
+existing servers: they can use those, but not delete or resize them. Plans they buy don't count towards this.
+Only hosters that isolate servers can be used this way.
+
+**Admins** other than the first can get the same limits (0 means no limit; stopped servers count too). They see
+the servers they made and the ones you tick, nothing else. **Everything** lifts all limits, also for hosters
+and servers added later. Only admins who control every server can hand out hosters and servers.
+
+Under **Advanced**, take away single things from anyone: creating, deleting, starting and stopping, the console,
+files, mods and plugins, backups, settings, or size and copies. Nobody can give others what they can't do themselves.
+Files reach almost everything else, so take that away too if you want to keep someone from changing settings or mods.
 
 ## Backups
 
@@ -168,7 +181,8 @@ limit. Plans show what they include. The owner chooses whether, how often and wh
 can press **Back up now**. Backups made by hand are never replaced automatically.
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
-anything goes wrong, the current files stay. **Export**, in a server's settings, packs the whole
+anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded
+as a `.zip` while the game runs. **Export**, in a server's settings, packs the whole
 server to run elsewhere.
 
 The site starts the backups, so none are made while it is off. To send them to an SFTP server
@@ -254,7 +268,8 @@ CurseForge (which needs an API key). Nothing is ever updated until someone press
 players can't join with other versions than the server's.
 
 - **Update modpack** moves to a newer version from the pack's authors. This is the safest way.
-- **Update mods** gets the newest version of the mods you tick, for the same Minecraft version. Mods that
+- **Update mods** gets the newest version of the mods you tick, for the same Minecraft version. **Update** next
+  to a mod in the list does the same for that one. Mods that
   weren't made to go together may not work together.
 - **Upload a new version** does the same with a `.mrpack` or `.zip` of your own.
 

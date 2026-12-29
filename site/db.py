@@ -146,7 +146,8 @@ MIGRATIONS = [
     ("servers", "page_cfg", "TEXT NOT NULL DEFAULT ''"),      # JSON, what that page shows, see pages.py
     ("servers", "import", "TEXT NOT NULL DEFAULT ''"),        # the file its hoster is still waiting for
     ("servers", "unlocked", "INTEGER NOT NULL DEFAULT 0"),    # its owner may change managed files
-    ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, admins only; '' = none
+    ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, see limits.py
+    ("users", "denied", "TEXT NOT NULL DEFAULT '[]'"),        # JSON list of config.ACTIONS they can't do
     # On a copy only, see copies.py:
     ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows
     ("servers", "copy_kind", "TEXT NOT NULL DEFAULT ''"),     # '' (independent) | shallow | live

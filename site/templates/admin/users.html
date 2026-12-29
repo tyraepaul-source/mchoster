@@ -1,27 +1,31 @@
 {% extends "base.html" %}
-{% from "_ui.html" import icon, ago, confirm, csrf_field, permission_checks, limit_fields with context %}
+{% from "_ui.html" import icon, ago, confirm, csrf_field, permission_checks, limit_fields, action_checks with context %}
 {% macro new_dialog(id, title, action, admin) %}
-<dialog id="{{ id }}" {{ 'class=mid' if admin }}><form method="post" action="{{ action }}">{{ csrf_field() }}<h2>{{ title }}</h2>
+<dialog id="{{ id }}" class="mid"><form method="post" action="{{ action }}">{{ csrf_field() }}<h2>{{ title }}</h2>
   <label class="field"><span>Username</span><input name="username" minlength="3" maxlength="32" required autocomplete="off" autocapitalize="none"></label>
   <label class="field"><span>Email <span class="faint">(optional)</span></span><input name="email" type="email" autocomplete="off"></label>
   <label class="field"><span>Password</span><input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
-  {% if admin %}{{ permission_checks(permissions, perms) }}{% if limited %}<p class="hint">Your own account has limits, so this admin gets no hosters. They can only control servers they own.</p>{% else %}{{ limit_fields(hosters, servers, {'max_servers': 0, 'hosters': {}, 'servers': []}) }}{% endif %}{% endif %}
+  {% if admin %}{{ permission_checks(permissions, perms) }}{% endif %}
+  {% if may_share %}{{ limit_fields(hosters, servers, {'max_servers': 0, 'hosters': {}, 'servers': []}, admin) }}{% elif admin %}<p class="hint">Your own account doesn't control every server, so this admin gets no hosters. They can only control servers they own.</p>{% endif %}
+  {{ action_checks(actions, denied(user)) }}
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Create</button></div></form></dialog>
 {% endmacro %}
+{% macro reach(lim) %}{% if not lim %}No limits{% else %}{% set names = [] %}{% for h in hosters if h.id|string in lim.hosters %}{% set l = lim.hosters[h.id|string] %}{% set parts = [] %}{% if l.threads %}{% set _ = parts.append(l.threads|threads) %}{% endif %}{% if l.ram_gb %}{% set _ = parts.append(l.ram_gb ~ ' GB RAM') %}{% endif %}{% if l.disk_gb %}{% set _ = parts.append(l.disk_gb ~ ' GB disk') %}{% endif %}{% set _ = names.append(h.name ~ (' (' ~ parts|join(', ') ~ ')' if parts else '')) %}{% endfor %}{{ names|join(', ') or 'No hosters' }}{% if lim.max_servers %}, up to {{ lim.max_servers }} server{{ 's' if lim.max_servers > 1 }}{% endif %}{% if lim.servers %}, plus {{ lim.servers|length }} shared{% endif %}{% endif %}{% endmacro %}
+{% macro less(u) %}{% set lost = denied(u) %}{% if lost %} Can't: {% for key, (label, _) in actions.items() if key in lost %}{{ label|lower }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}{% endmacro %}
 {% macro people(rows, admin) %}
-<div class="card"><table class="table responsive"><thead><tr><th>Name</th><th>{{ 'Permissions' if admin else 'Status' }}</th><th>Servers</th><th>Last login</th><th></th></tr></thead><tbody>
+<div class="card"><table class="table responsive"><thead><tr><th>Name</th><th>{{ 'Permissions' if admin else 'Access' }}</th><th>Servers</th><th>Last login</th><th></th></tr></thead><tbody>
 {% for u in rows %}
 {% set held = u.perms|from_json %}{% set editable = manageable(u) %}{% set lim = limits_of(u) %}
 <tr><td class="full"><span style="font-weight:500">{{ u.username }}</span>{% if u.email %}<small>{{ u.email }}</small>{% endif %}</td>
-  <td data-label="{{ 'Permissions' if admin else 'Status' }}">{% if u.disabled %}<span class="badge">Disabled</span>{% elif admin %}{% if u.role == 'superadmin' %}Everything{% else %}<span class="soft">{{ held|map('perm_label')|join(', ') or 'Own servers only' }}</span><small>{% if not lim %}No limits{% else %}{% set names = [] %}{% for h in hosters if h.id|string in lim.hosters %}{% set l = lim.hosters[h.id|string] %}{% set parts = [] %}{% if l.threads %}{% set _ = parts.append(l.threads|threads) %}{% endif %}{% if l.ram_gb %}{% set _ = parts.append(l.ram_gb ~ ' GB RAM') %}{% endif %}{% if l.disk_gb %}{% set _ = parts.append(l.disk_gb ~ ' GB disk') %}{% endif %}{% set _ = names.append(h.name ~ (' (' ~ parts|join(', ') ~ ')' if parts else '')) %}{% endfor %}{{ names|join(', ') or 'No hosters' }}{% if lim.max_servers %}, up to {{ lim.max_servers }} server{{ 's' if lim.max_servers > 1 }}{% endif %}{% if lim.servers %}, plus {{ lim.servers|length }} shared{% endif %}{% endif %}</small>{% endif %}{% else %}Active{% endif %}</td>
+  <td data-label="{{ 'Permissions' if admin else 'Access' }}">{% if u.disabled %}<span class="badge">Disabled</span>{% elif admin %}{% if u.role == 'superadmin' %}Everything{% else %}<span class="soft">{{ held|map('perm_label')|join(', ') or 'Own servers only' }}</span><small>{{ reach(lim) }}{{ less(u) }}</small>{% endif %}{% else %}{% if lim.hosters or lim.servers %}<span class="soft">{{ reach(lim) }}</span>{% elif homelab %}<span class="soft">Can't sign in</span>{% else %}Active{% endif %}<small>{{ less(u) }}</small>{% endif %}</td>
   <td data-label="Servers" class="num">{{ u.servers }}</td><td data-label="Last login">{{ ago(u.last_login) }}</td>
   <td class="end">{% if editable %}<button type="button" class="btn sm" data-open="user-{{ u.id }}">Manage</button>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% for u in rows if manageable(u) %}
-<dialog id="user-{{ u.id }}" {{ 'class=mid' if admin }}><div class="form">
+<dialog id="user-{{ u.id }}" class="mid"><div class="form">
   <h2>{{ u.username }}</h2>
-  {% if admin %}<form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='perms') }}">{{ csrf_field() }}{{ permission_checks(permissions, perms, u.perms|from_json) }}{% if not limited %}{{ limit_fields(hosters, servers, limits_of(u)) }}{% endif %}<div><button class="btn">Save {{ 'permissions' if limited else 'permissions and limits' }}</button></div></form>{% endif %}
-  <form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='password') }}">{{ csrf_field() }}<label class="field"><span>Set a new password</span><span class="row" style="flex-wrap:nowrap"><input name="password" type="password" minlength="8" required autocomplete="new-password"><button class="btn">Set</button></span></label></form>
+  <form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='perms') }}">{{ csrf_field() }}{% if admin %}{{ permission_checks(permissions, perms, u.perms|from_json) }}{% endif %}{% if may_share %}{{ limit_fields(hosters, servers, limits_of(u), admin) }}{% endif %}{{ action_checks(actions, denied(user), denied(u)) }}<div><button class="btn">Save access</button></div></form>
+  {% if may_take_over(u) %}<form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='password') }}">{{ csrf_field() }}<label class="field"><span>Set a new password</span><span class="row" style="flex-wrap:nowrap"><input name="password" type="password" minlength="8" required autocomplete="new-password"><button class="btn">Set</button></span></label></form>{% endif %}
   <div class="actions" style="border-top:1px solid var(--line);padding-top:16px">
     <form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='toggle') }}">{{ csrf_field() }}<button class="btn">{{ 'Enable' if u.disabled else 'Disable' }} account</button></form>
     <button type="button" class="btn danger" data-open="delete-user-{{ u.id }}">Delete</button><button type="button" class="btn primary" data-close>Done</button></div>
@@ -37,7 +41,7 @@
 {{ people(admins, True) }}{{ new_dialog('new-admin', 'New admin', url_for('admin_admin_new'), True) }}</section>
 {% endif %}
 {% if 'manage_users' in perms %}
-<section class="stack"><div class="head"><div><h2>Customers</h2>{% if homelab %}<p>The site is in homelab mode, so these accounts can't sign in.</p>{% endif %}</div><button type="button" class="btn" data-open="new-user">{{ icon('plus') }}New user</button></div>
+<section class="stack"><div class="head"><div><h2>Users</h2><p>{% if homelab %}No admin rights. They can sign in once you give them a hoster or a server.{% else %}No admin rights. They can order plans, and use the hosters and servers you give them.{% endif %}</p></div><button type="button" class="btn" data-open="new-user">{{ icon('plus') }}New user</button></div>
 {% if users %}{{ people(users, False) }}{% else %}<div class="empty">{{ icon('users') }}<p>Nobody has registered yet.</p></div>{% endif %}{{ new_dialog('new-user', 'New user', url_for('admin_user_new'), False) }}</section>
 {% endif %}
 {% endblock %}

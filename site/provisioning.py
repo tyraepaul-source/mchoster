@@ -108,7 +108,7 @@ def _add(user, hoster, row, request) -> int:
     row = {**row, "user_id": user["id"], "hoster_id": hoster["id"], "hoster_server_id": sid}
     name, vcpus, ram_gb = row["name"], row["vcpus"], row["ram_gb"]
     with _place:
-        if problem := limits.problem(user, hoster, vcpus, ram_gb, row["disk_gb"]):
+        if problem := limits.problem(user, hoster, vcpus, ram_gb, row["disk_gb"], plan=bool(row.get("listing_id"))):
             raise ProvisionError(problem)
         server_id = db.run(f"INSERT INTO servers ({', '.join(row)}) VALUES "
                            f"({', '.join('?' * len(row))})", *row.values()).lastrowid
@@ -126,21 +126,49 @@ def _add(user, hoster, row, request) -> int:
 
 
 def create_direct(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, online_mode) -> int:
-    """An admin placing a server on a specific hoster."""
+    """A server on a specific hoster, by an admin or somebody who was given that hoster."""
     if hoster["status"] == "offline":
         raise ProvisionError(f"{hoster['name']} is set to offline.")
-    if not fleet.poll(hoster)["ok"]:
+    state = fleet.poll(hoster)
+    if not state["ok"]:
         raise ProvisionError(f"{hoster['name']} can't be reached.")
+    if user["role"] == "user" and not state["capacity"].get("isolated"):
+        raise ProvisionError(f"{hoster['name']} doesn't isolate servers from its network, so only admins can create servers there.")
     try:
         return _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, online_mode=online_mode)
     except HosterError as exc:
         raise ProvisionError(f"{hoster['name']}: {exc}") from exc
 
 
+def resize(user, server, hoster, vcpus, ram_gb, disk_gb) -> bool:
+    """Whether the server restarts for it."""
+    if copies.live_copy(server["id"]):
+        raise ProvisionError("It has a live copy. Unlink that first.")
+    if server["copy_kind"]:
+        raise ProvisionError("This is a copy that isn't finished or unlinked yet.")
+    state = fleet.poll(hoster)
+    if not state["ok"]:
+        raise ProvisionError(f"{hoster['name']} can't be reached.")
+    if not state["capacity"].get("resize"):
+        raise ProvisionError(f"{hoster['name']} runs an older version of mchoster that can't do this. Update it first.")
+    was = (state["servers"].get(server["hoster_server_id"]) or {}).get("status")
+    new = {"vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb}
+    with _place:
+        if problem := limits.problem(user, hoster, **new, server=server):
+            raise ProvisionError(problem)
+        try:
+            hoster_api.Remote(hoster, server["hoster_server_id"]).resize(new)
+        except HosterError as exc:
+            raise ProvisionError(f"{hoster['name']}: {exc}") from exc
+        db.run("UPDATE servers SET vcpus=?, ram_gb=?, disk_gb=? WHERE id=?", *new.values(), server["id"])
+    fleet.poll(hoster)
+    return was == "running" and (vcpus, ram_gb) != (server["vcpus"], server["ram_gb"])
+
+
 def candidates(user, listing) -> list:
     """Hosters with room for this plan that this account may use."""
     return [h for h in fleet.candidates(listing) if not limits.problem(
-        user, h, listing["vcpus"], listing["ram_gb"], listing["disk_gb"])]
+        user, h, listing["vcpus"], listing["ram_gb"], listing["disk_gb"], plan=True)]
 
 
 def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:

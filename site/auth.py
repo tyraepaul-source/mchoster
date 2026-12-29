@@ -12,6 +12,7 @@ from flask import abort, g, redirect, request, session, url_for
 
 import config as site_cfg
 import db
+import limits
 
 ITERATIONS = 600_000
 USERNAME = re.compile(r"[A-Za-z0-9_.\-]{3,32}")
@@ -43,7 +44,7 @@ def _stamp(user) -> str:
 
 
 def may_sign_in(user) -> bool:
-    return not user["disabled"] and (is_admin(user) or not site_cfg.homelab())
+    return not user["disabled"] and (is_admin(user) or not site_cfg.homelab() or limits.hands_out(user))
 
 
 def current_user():
@@ -85,6 +86,17 @@ def perms(user) -> set[str]:
 
 def has_perm(perm: str, user=None) -> bool:
     return perm in perms(user or current_user())
+
+
+def denied(user) -> set[str]:
+    """What was taken away from this account, of config.ACTIONS."""
+    if user["role"] == "superadmin":
+        return set()
+    return set(json.loads(user["denied"] or "[]")) & set(site_cfg.ACTIONS)
+
+
+def can(action: str, user=None) -> bool:
+    return action not in denied(user or current_user())
 
 
 def login_required(view):

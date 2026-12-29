@@ -156,6 +156,13 @@ class Capacity(unittest.TestCase):
         self.add("running")
         self.assertEqual(agent.capacity()["available_ram_gb"], 8)
 
+    def test_memory_is_only_taken_when_needed(self):
+        spec = {"ram_gb": 10, "java": 21, "launch": ["-jar", "x"], "flags": ["-XX:+UseG1GC", *backends.OLD_FLAGS]}
+        args = backends.java_args(spec)
+        self.assertEqual(args[:2], ["-Xms512M", "-Xmx8192M"])
+        self.assertFalse(set(backends.OLD_FLAGS) & set(args))
+        self.assertFalse([a for a in backends.java_args({**spec, "java": 8}) if "Periodic" in a])     # it wouldn't start
+
     def test_kept_room_is_only_for_whom_it_is_kept(self):
         free = agent.capacity()
         agent.set_holds({"order-1": {"vcpus": 4, "ram_gb": 20, "disk_gb": 2}})
@@ -173,6 +180,45 @@ class Capacity(unittest.TestCase):
         for wrong in (None, [], {"a": {}}, {"a": {"vcpus": 0, "ram_gb": 1, "disk_gb": 1}}):
             with self.assertRaises(agent.ApiError):
                 agent.set_holds(wrong)
+
+
+class Size(Capacity):
+    def test_another_size(self):
+        self.add("stopped", listing=1)
+        self.add("running")
+        for r in agent.SERVERS.values():
+            r["datadir"] = str(Path(self.tmp.name, r["id"]))
+            os.mkdir(r["datadir"])
+            r["installed"] = True
+        sold, run = agent.SERVERS.values()
+        size = lambda **k: {"vcpus": 2, "ram_gb": 8, "disk_gb": 1, **k}
+        for wrong in ({}, size(vcpus=0), size(ram_gb="x"), size(ram_gb=17), size(vcpus=5), size(disk_gb=10 ** 6)):
+            with self.assertRaises(agent.ApiError, msg=wrong):
+                agent.resize(sold, wrong)
+        agent.resize(sold, size(ram_gb=16, vcpus=1))
+        self.assertEqual((sold["spec"]["ram_gb"], agent.capacity()["available_ram_gb"]), (16, 0))
+        with self.assertRaises(agent.ApiError):
+            agent.resize(run, size(ram_gb=9))
+        agent.resize(run, size(disk_gb=3))                       # only the disk: it keeps running
+        self.assertEqual((run["status"], run["spec"]["disk_gb"]), ("running", 3))
+        Path(run["datadir"], "world").write_bytes(b"")
+        os.truncate(Path(run["datadir"], "world"), 2 << 30)
+        saved = safefs.usage_bytes
+        self.addCleanup(setattr, safefs, "usage_bytes", saved)
+        safefs.usage_bytes = lambda base: 2 << 30
+        with self.assertRaises(agent.ApiError):
+            agent.resize(run, size(disk_gb=1))
+        # Until it has stopped, nobody else gets what it gives back.
+        begun = []
+        stop, start = agent.do_stop, agent.do_start
+        self.addCleanup(setattr, agent, "do_stop", stop)
+        self.addCleanup(setattr, agent, "do_start", start)
+        agent.do_stop = lambda rec: begun.append((agent.capacity()["available_ram_gb"], agent.public(rec)["spec"]["ram_gb"]))
+        agent.do_start = lambda rec: begun.append((agent.capacity()["available_ram_gb"], rec["spec"]["ram_gb"]))
+        agent.resize(run, size(ram_gb=4, disk_gb=3))
+        with agent.OP_LOCKS[run["id"]]:
+            pass
+        self.assertEqual(begun, [(0, 4), (4, 4)])
 
 
 class Copies(Capacity):
@@ -313,6 +359,21 @@ class Backups(Capacity):
         self.assertEqual(self.names(), ["m06", "m04"])
         self.assertTrue(self.make(keep=-1)["ok"])
         self.assertEqual(len(self.names()), 3)
+
+    def test_one_folder(self):
+        safefs.write_text(self.base, "deep/world/region/r.mca", "x" * 5000)
+        safefs.mkdir(self.base, "deep/world/empty")
+        safefs.write_text(self.base, "deep/world2/no", "no")
+        agent.start_folder(self.rec, "/deep//world")
+        if job := agent.JOBS.get(self.rec["id"]):
+            job.join(10)
+        self.assertIsNone(self.rec["folder_error"])
+        with zipfile.ZipFile(backup.outside(self.rec["id"]) / agent.FOLDER_ZIP) as zf:
+            self.assertEqual(sorted(zf.namelist()), ["world/", "world/empty/", "world/region/", "world/region/r.mca"])
+        for wrong in ("", "nothing", "server.jar", "../x"):
+            with self.assertRaises((agent.ApiError, safefs.FsError), msg=wrong):
+                agent.start_folder(self.rec, wrong)
+        self.assertTrue(backup.exported(self.rec, agent.FOLDER_ZIP))       # those changed nothing
 
     def test_only_when_somebody_did_something(self):
         mark = self.make()["mark"]

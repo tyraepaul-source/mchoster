@@ -1184,6 +1184,102 @@ class Access(Base):
         self.post(r, f"/admin/users/{me['id']}/perms", perms=["manage_servers"], limits=1, lim_all=1)
         self.assertEqual(c.get(f"/servers/{hidden}").status_code, 200)
 
+    def test_users_who_were_given_something(self):
+        root, a, b = self.user("root", "superadmin"), self.hoster(resize=True), self.hoster()
+        shared, hidden = self.server(root, a, "shared"), self.server(root, a, "topsecret")
+        r = self.client("root")
+        self.post(r, "/admin/users/new", username="kim", password="password1", limits=1, lim_all=1, lim_max=2,
+                  lim_hoster=[a], lim_server=[shared], **{f"lim_threads_{a}": 6, f"lim_ram_gb_{a}": 20})
+        kim = db.one("SELECT * FROM users WHERE username='kim'")
+        self.assertEqual((kim["role"], kim["perms"], json.loads(kim["limits"])), ("user", "[]", {
+            "max_servers": 2, "servers": [shared], "hosters": {str(a): {"threads": 6, "ram_gb": 20, "disk_gb": 0}}}))
+        self.user("nobody")
+        none = self.client("nobody")
+        self.assertEqual(none.get("/servers/new").status_code, 403)
+        self.assertFalse(self.new_server(none, a))
+        c = self.client("kim")
+        self.assertIn("shared", c.get("/servers").text)
+        self.assertNotIn("topsecret", c.get("/servers").text)
+        self.assertEqual(c.get(f"/servers/{hidden}").status_code, 404)
+        for page in ("/admin/users", "/admin/hosters", "/admin/settings", "/admin/routing/"):
+            self.assertEqual(c.get(page).status_code, 403, page)
+        # someone else's server: to use, not to delete or resize
+        self.assertNotIn("Delete server", c.get(f"/servers/{shared}/settings").text)
+        self.assertEqual(self.post(c, f"/servers/{shared}/delete").status_code, 403)
+        self.assertEqual(self.post(c, f"/servers/{shared}/size", vcpus=1, ram_gb=1, disk_gb=1).status_code, 403)
+        self.assertEqual(self.post(c, f"/servers/{shared}/duplicate").status_code, 403)
+        # what they bought as a plan doesn't use up what they were given
+        plan = self.plan([a], price=0)
+        self.server(kim["id"], a, "bought", listing_id=plan)
+        self.assertFalse(self.new_server(c, b))
+        self.assertFalse(self.new_server(c, a, ram=21))
+        self.assertTrue(self.new_server(c, a, "one", ram=16))
+        self.assertFalse(self.new_server(c, a, "two", ram=5))
+        self.assertTrue(self.new_server(c, a, "two", ram=4))
+        self.assertFalse(self.new_server(c, a, "three", vcpus=1, ram=1))
+        one = db.one("SELECT id FROM servers WHERE name='one'")["id"]
+        size = lambda sid: tuple(db.one("SELECT vcpus, ram_gb, disk_gb FROM servers WHERE id=?", sid))
+        self.post(c, f"/servers/{one}/size", vcpus=2, ram_gb=17, disk_gb=5)       # 17 + 4 > 20
+        self.assertEqual(size(one), (2, 16, 5))
+        self.post(c, f"/servers/{one}/size", vcpus=4, ram_gb=10, disk_gb=50)
+        self.assertEqual(size(one), (4, 10, 50))
+        bought = db.one("SELECT id FROM servers WHERE name='bought'")["id"]
+        self.assertEqual(self.post(c, f"/servers/{bought}/size", vcpus=9, ram_gb=9, disk_gb=9).status_code, 403)
+        # a hoster without isolation is only for admins
+        fleet._snap[a]["capacity"]["isolated"] = False
+        self.post(c, f"/servers/{one}/delete")
+        self.assertFalse(self.new_server(c, a, "four", vcpus=1, ram=1))
+        # in a homelab they can sign in, others can't
+        config.update(mode="homelab")
+        self.addCleanup(config.update, mode="public")
+        self.assertEqual(c.get("/servers").status_code, 200)
+        self.assertEqual(none.get("/servers").status_code, 302)
+
+    def test_what_was_taken_away(self):
+        root, a = self.user("root", "superadmin"), self.hoster(resize=True)
+        r = self.client("root")
+        allowed = [x for x in config.ACTIONS if x not in ("delete", "files", "power", "create")]
+        self.post(r, "/admin/admins/new", username="helper", password="password1", limits=1, lim_all=1,
+                  perms=["manage_servers", "manage_users"], actions=1, action=allowed)
+        sid = self.server(root, a, "s")
+        c = self.client("helper")
+        for path in (f"/servers/{sid}/delete", f"/api/servers/{sid}/start", f"/api/servers/{sid}/folder?path=x",
+                     "/servers/new", f"/servers/{sid}/duplicate", f"/api/servers/{sid}/file?path=mods/../x.jar"):
+            self.assertEqual(self.post(c, path).status_code, 403, path)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.post(c, f"/api/servers/{sid}/console", command="list").status_code, 200)
+        self.assertNotEqual(self.post(c, f"/api/servers/{sid}/file?path=mods/x.jar").status_code, 403)
+        page = c.get(f"/servers/{sid}/settings").text
+        self.assertNotIn("Delete server", page)
+        self.assertNotIn(f"/servers/{sid}/files", page)
+        # nor can they get it back through somebody else
+        self.post(c, "/admin/users/new", username="other", password="password1", actions=1, action=list(config.ACTIONS))
+        self.assertEqual(set(json.loads(db.one("SELECT denied FROM users WHERE username='other'")["denied"])),
+                         {"delete", "files", "power", "create"})
+        free = self.user("free")
+        self.assertEqual(self.post(c, f"/admin/users/{free}/password", password="password2").status_code, 403)
+        self.post(r, f"/admin/users/{free}/perms", actions=1, action=["power"])
+        self.assertEqual(self.post(c, f"/admin/users/{free}/perms", actions=1, action=list(config.ACTIONS)).status_code, 302)
+        self.assertEqual(set(json.loads(db.one("SELECT denied FROM users WHERE id=?", free)["denied"])), {"delete", "files", "create"})
+
+    def test_every_request_about_servers_has_a_rule(self):
+        for rule in site.app.url_map.iter_rules():
+            if "server_id" in rule.arguments:
+                self.assertTrue(rule.endpoint in site.NEEDS or rule.endpoint in site.FOR_ALL, rule.endpoint)
+        self.assertEqual({a for needs in site.NEEDS.values() for a in needs}, set(config.ACTIONS))
+        known = {r.endpoint for r in site.app.url_map.iter_rules()}
+        self.assertLessEqual(set(site.NEEDS) | site.LOOKING | site.FOR_ALL, known)
+
+    def test_only_who_controls_everything_gives_access(self):
+        self.user("clerk", "admin", ["manage_users"])
+        hid = self.hoster()
+        c = self.client("clerk")
+        self.post(c, "/admin/users/new", username="new", password="password1", limits=1, lim_hoster=[hid])
+        self.assertEqual(db.one("SELECT limits FROM users WHERE username='new'")["limits"], "")
+        given = self.user("given")
+        db.run("UPDATE users SET limits=? WHERE id=?", json.dumps({"max_servers": 0, "servers": [], "hosters": {str(hid): {}}}), given)
+        self.assertEqual(self.post(c, f"/admin/users/{given}/password", password="password2").status_code, 403)
+
     def test_linked_servers(self):
         root, a, b = self.user("root", "superadmin"), self.hoster(), self.hoster()
         first = self.server(root, a, "first", join_host="x.com")

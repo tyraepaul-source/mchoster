@@ -114,6 +114,19 @@ class Remote:
     def mkdir(self, path):
         return self._call("POST", "/folder", {"path": path, **self.unlocked})
 
+    def folder_zip(self, path, start=False):
+        """{"state": working|ready|none, ...} of a folder as a .zip"""
+        if start:
+            return self._call("POST", "/folder-zip", body={"path": path})
+        return self._call("GET", "/folder", {"path": path})
+
+    def open_folder_zip(self):
+        """An open response to stream from; the caller closes it."""
+        return _open(self.hoster, "GET", self.base + "/folder", {"get": 1}, timeout=120)
+
+    def resize(self, size):
+        return self._call("POST", "/size", body=size, timeout=60)
+
     def rename_file(self, path, to):
         return self._call("POST", "/rename", self.unlocked, body={"from": path, "to": to})
 

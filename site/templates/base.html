@@ -11,7 +11,7 @@
     <nav aria-label="Main">
       {{ item('servers', 'Servers', 'server', ('server_console', 'server_files', 'server_mods', 'server_backups', 'server_settings', 'server_new')) }}
       {% if not homelab %}
-      {{ item('plans', 'Get a server', 'package', ('order_new',)) }}
+      {% if may('create') %}{{ item('plans', 'Get a server', 'package', ('order_new',)) }}{% endif %}
       {{ item('orders', 'My orders', 'receipt') }}
       {% endif %}
       {% if perms %}

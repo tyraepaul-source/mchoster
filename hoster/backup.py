@@ -162,7 +162,7 @@ def write_zip(base, found, fh, limit, lengths, progress, cancelled, called=lambd
         for name, text in first:
             zf.writestr(name, text)
         for d in found["dirs"]:
-            zf.writestr(zipfile.ZipInfo(d + "/", (1980, 1, 1, 0, 0, 0)), b"")
+            zf.writestr(zipfile.ZipInfo(called(d) + "/", (1980, 1, 1, 0, 0, 0)), b"")
         for path in sorted(found["files"]):
             try:
                 path.encode()

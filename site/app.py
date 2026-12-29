@@ -120,7 +120,7 @@ ORDER_STATUS = {   # status: (label, tone)
     "failed": ("Failed", "bad"), "cancelled": ("Cancelled", "off"), "reserved": ("Room kept", "busy"), "ended": ("Server deleted", "off")}
 HOSTER_STATUS = {
     "live": ("Live", "Customers and admins can create servers here"),
-    "beta": ("Beta", "Only admins can create servers here"),
+    "beta": ("Beta", "Only admins and users you give access can create servers here"),
     "offline": ("Offline", "Nobody can create servers here")}
 
 STARTUP = {      # when a hoster's machine is turned on
@@ -134,6 +134,39 @@ STARTUP = {      # when a hoster's machine is turned on
 def _csrf():
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.endpoint != "stripe_webhook":
         auth.check_csrf()
+
+
+# What an account needs for each page and request about servers, see config.ACTIONS. A test
+# makes sure that nothing about a server is missing here.
+NEEDS = {name: tuple(actions.split()) for actions, names in {
+    "files": "server_files api_files api_file api_folder api_folder_zip folder_zip api_file_move",
+    "mods": "server_mods api_mods api_pack api_players_pack players_pack api_server_pack server_pack server_plugins "
+            "api_plugins api_plugin_search api_plugin_install",
+    "settings": "api_software server_rename server_page_settings server_properties server_managed_files",
+    "backups": "server_backups api_backups api_backup api_restore api_export server_backup_settings",
+    "resources": "server_size server_unlink",
+    "resources create": "server_duplicate",
+    "power": "api_server_action",
+    "console": "api_console",
+    "delete": "server_delete",
+    "create": "server_new order_new order_server api_import_new api_import",
+}.items() for name in names.split()}
+LOOKING = {"api_console", "order_new", "order_server"}           # fine as long as nothing is sent
+FOR_ALL = {"server_console", "server_settings", "api_server"}    # the settings page leaves out what isn't allowed
+MOD_FILE = re.compile(r"(mods|plugins)(-disabled)?/[^/\\\0]+\.jar", re.I)
+CAN = {"start": "power", "stop": "power", "restart": "power", "retry": "power", "eula": "power", "fix": "power",
+       "command": "console", "duplicate": "resources", "unlink": "resources", "backup": "backups"}
+
+
+@app.before_request
+def _allowed():
+    needed = NEEDS.get(request.endpoint, ())
+    if not needed or request.method == "GET" and request.endpoint in LOOKING or not (user := auth.current_user()):
+        return
+    if request.endpoint == "api_file" and MOD_FILE.fullmatch(request.args.get("path", "")) and auth.can("mods", user):
+        return
+    if auth.denied(user) & set(needed):
+        abort(403)
 
 
 @app.after_request
@@ -161,7 +194,8 @@ def _globals():
     may_update = may_update_all(user)
     return dict(update=updates.latest() if may_update and updates.pending() else None,
                 may_update=may_update, version=updates.VERSION, user=user, perms=auth.perms(user), is_admin=auth.is_admin(user),
-                limited=bool(user) and limits.of(user) is not None, limits_of=limits.of,
+                limited=auth.is_admin(user) and limits.of(user) is not None, limits_of=limits.of,
+                may=lambda action: bool(user) and auth.can(action, user), may_create=bool(user) and limits.may_create(user),
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
@@ -257,7 +291,7 @@ def form_name(default="") -> str:
     return name
 
 
-def new_account(role="user", perms=(), limited="") -> bool:
+def new_account(role="user", perms=(), limited="", denied=()) -> bool:
     """Create an account from the posted form. Flashes and returns None on error."""
     username, password = request.form.get("username", "").strip(), request.form.get("password", "")
     if not auth.USERNAME.fullmatch(username):
@@ -267,9 +301,10 @@ def new_account(role="user", perms=(), limited="") -> bool:
     elif db.one("SELECT 1 FROM users WHERE username=?", username):
         flash("That username is taken.", "error")
     else:
-        uid = db.run("INSERT INTO users (username, email, password_hash, role, perms, limits) "
-                     "VALUES (?,?,?,?,?,?)", username, request.form.get("email", "").strip()[:200],
-                     auth.hash_password(password), role, json.dumps(list(perms)), limited).lastrowid
+        uid = db.run("INSERT INTO users (username, email, password_hash, role, perms, limits, denied) "
+                     "VALUES (?,?,?,?,?,?,?)", username, request.form.get("email", "").strip()[:200],
+                     auth.hash_password(password), role, json.dumps(list(perms)), limited,
+                     json.dumps(list(denied))).lastrowid
         return db.one("SELECT * FROM users WHERE id=?", uid)
     return None
 
@@ -382,6 +417,9 @@ SERVER_SQL = ("SELECT s.*, u.username owner, h.name hoster, h.host hoster_host, 
 def decorate(row) -> dict:
     srv = dict(row)
     srv["live"] = subscriptions.overlay(row, backups.overlay(row, copies.overlay(row, fleet.describe(row))))
+    if user := auth.current_user():
+        taken = auth.denied(user)
+        srv["live"]["can"] = {k: v and CAN[k] not in taken for k, v in srv["live"]["can"].items()}
     srv["direct"] = f"{srv['public_host'] or srv['hoster_host']}:{srv['host_port']}" \
         if srv["host_port"] else None
     srv["address"] = routing.join_address(row) if srv["direct"] else None
@@ -415,9 +453,9 @@ def load_server(server_id):
 @app.get("/servers")
 @login_required
 def servers():
-    return render_template("servers.html", servers=visible_servers(),
-                           all=limits.sees_all(auth.current_user()),
-                           hosters=usable_hosters() if auth.is_admin(auth.current_user()) else [])
+    rows, me = visible_servers(), auth.current_user()
+    return render_template("servers.html", servers=rows, hosters=usable_hosters(),
+                           owners=limits.sees_all(me) or any(s["user_id"] != me["id"] for s in rows))
 
 
 @app.get("/api/servers")
@@ -655,23 +693,51 @@ def api_software(server_id):
 def server_settings(server_id):
     srv, remote = load_server(server_id)
     main, more = None, []
-    if srv["live"]["status"] not in ("missing", "unreachable", "provisioning", "error") \
+    if auth.can("settings") and srv["live"]["status"] not in ("missing", "unreachable", "provisioning", "error") \
             and not (srv["preset"] == "bedrock" and srv["live"]["status"] == "eula"):
         try:
             main, more = properties.fields(remote.properties(), srv["preset"])
         except HosterError as exc:
             flash(str(exc), "error")
     hosters = []
-    if has_perm("manage_servers") and srv["live"]["can"].get("duplicate") and not srv["copy_kind"]:
+    if has_perm("manage_servers") and auth.can("create") and srv["live"]["can"].get("duplicate") and not srv["copy_kind"]:
         hosters = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
     return render_template("server/settings.html", srv=srv, tab="settings", main=main, more=more,
                            hosters=hosters, plan=backups.settings(srv), every=backups.EVERY,
+                           may_delete=limits.may_delete(auth.current_user(), srv), resizing=resizing(srv, remote.hoster),
                            may_allow=has_perm("manage_servers"), may_allow_site=limits.sees_all(auth.current_user()),
                            may_choose_folders=may_choose_folders(),
                            usual_folder=site_cfg.get("backup_dir") or str(backups.standard_folder()),
                            backup_text=backups.describe(srv), able=backups.able(srv["hoster_id"]),
                            kept_here=len(backups.on_site(server_id)),
                            follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote))
+
+
+def resizing(srv, hoster) -> dict | None:
+    """What the form for another size needs to know, if this account may use it."""
+    if not limits.may_resize(auth.current_user(), srv) or srv["live"]["status"] in ("missing", "unreachable"):
+        return None
+    state = fleet.hoster_state(hoster["id"])
+    return {"free": room(hoster, state), "problem": None if state["capacity"].get("resize") else
+            f"{hoster['name']} runs an older version of mchoster that can't do this. Update it first."}
+
+
+@app.post("/servers/<int:server_id>/size")
+@login_required
+def server_size(server_id):
+    srv, remote = load_server(server_id)
+    if not limits.may_resize(auth.current_user(), srv):
+        abort(403)
+    try:
+        new = (form_int("vcpus", 1, 1024, "CPU threads"), form_int("ram_gb", 1, 4096, "RAM"),
+               form_int("disk_gb", 1, 100_000, "Disk"))
+        restarts = provisioning.resize(auth.current_user(), srv, remote.hoster, *new)
+        db.audit(actor(), "server.size", f"#{server_id} {srv['name']}: " + " -> ".join(
+            f"{c} threads, {r} GB RAM, {d} GB disk" for c, r, d in ((srv["vcpus"], srv["ram_gb"], srv["disk_gb"]), new)))
+        flash("Size changed. The server is restarting with it." if restarts else "Size changed.", "ok")
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_settings", server_id=server_id) + "#size")
 
 
 @app.post("/servers/<int:server_id>/page")
@@ -776,7 +842,7 @@ def server_properties(server_id):
     if changes:
         remote.set_properties(changes)
         db.audit(actor(), "server.settings", f"#{server_id} {', '.join(changes)}")
-    running = srv["live"]["can"]["stop"]
+    running = srv["live"]["status"] in ("starting", "running", "fixing")
     flash("Settings saved." + (" Restart the server to apply them." if changes and running else ""),
           "ok")
     return redirect(url_for("server_settings", server_id=server_id))
@@ -912,6 +978,8 @@ def relay(resp, name) -> Response:
 @login_required
 def server_delete(server_id):
     srv, remote = load_server(server_id)
+    if not limits.may_delete(auth.current_user(), srv):
+        abort(403)
     status = srv["live"]["status"]
     followers = copies.followers(server_id)
     if followers or srv["copy_step"] in ("switch", "start", "failover"):
@@ -983,6 +1051,31 @@ def api_folder(server_id):
     return jsonify(ok=True)
 
 
+@app.route("/api/servers/<int:server_id>/folder-zip", methods=["GET", "POST"])
+@login_required
+def api_folder_zip(server_id):
+    """A folder as a .zip: POST starts making it, GET says how far it is."""
+    srv, remote = load_server(server_id)
+    path = request.args.get("path", "")
+    if request.method == "GET":
+        return jsonify(remote.folder_zip(path))
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("folders"):
+        raise HosterError(f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first.", 409)
+    remote.folder_zip(path, start=True)
+    db.audit(actor(), "folder.download", f"#{server_id} {srv['name']}: {path}")
+    return jsonify(state="working")
+
+
+@app.get("/servers/<int:server_id>/folder-zip")
+@login_required
+def folder_zip(server_id):
+    srv, remote = load_server(server_id)
+    folder = request.args.get("path", "").rstrip("/").rpartition("/")[2]
+    if remote.folder_zip(request.args.get("path", ""))["state"] != "ready":
+        abort(409, "This download isn't there any more. Start it again under Files.")
+    return relay(remote.open_folder_zip(), f"{file_name(srv)}-{folder or 'files'}.zip")
+
+
 @app.post("/api/servers/<int:server_id>/file/<any(rename, copy):action>")
 @login_required
 def api_file_move(server_id, action):
@@ -997,8 +1090,10 @@ def api_file_move(server_id, action):
 # ----------------------------------------------------------- creating servers
 
 @app.route("/servers/new", methods=["GET", "POST"])
-@needs("manage_servers")
+@login_required
 def server_new():
+    if not limits.may_create(auth.current_user()):
+        abort(403)
     if request.method == "POST":
         try:
             hoster = db.one("SELECT * FROM hosters WHERE id=?", request.form.get("hoster_id"))
@@ -1049,7 +1144,7 @@ def api_import(import_id):
 
 
 def room(hoster, state) -> dict:
-    """What is free on a hoster for the signed-in admin, whichever runs out first."""
+    """What is free on a hoster for whoever is signed in, whichever runs out first."""
     c, mine = state["capacity"], limits.left(auth.current_user(), hoster["id"])
     free = {k: c.get(f"available_{k}", 0) if state["ok"] else 0 for k in mine}
     return {"limited": any(v is not None for v in mine.values()),
@@ -1542,6 +1637,7 @@ def admin_users():
         "admin/users.html", permissions=site_cfg.PERMISSIONS, manageable=may_manage,
         hosters=db.all("SELECT * FROM hosters ORDER BY name COLLATE NOCASE"),
         servers=db.all(SERVER_SQL + "ORDER BY s.name COLLATE NOCASE, s.id"),
+        actions=site_cfg.ACTIONS, denied=auth.denied, may_share=limits.sees_all(auth.current_user()), may_take_over=may_take_over,
         users=db.all(counted.format("'user'")) if has_perm("manage_users") else [],
         admins=db.all(counted.format("'admin','superadmin'")) if has_perm("manage_admins") else [])
 
@@ -1549,7 +1645,11 @@ def admin_users():
 @app.post("/admin/users/new")
 @needs("manage_users")
 def admin_user_new():
-    if user := new_account():
+    try:
+        user = new_account("user", (), read_limits("", "user"), read_denied(auth.denied(auth.current_user())))
+    except LimitError as exc:
+        user = flash(str(exc), "error")
+    if user:
         db.audit(actor(), "user.create", user["username"])
         flash(f"{user['username']} was created.", "ok")
     return redirect(url_for("admin_users"))
@@ -1561,20 +1661,28 @@ def grantable_perms() -> list[str]:
     return [p for p in site_cfg.ALL_PERMISSIONS if p in asked and has_perm(p)]
 
 
-def read_limits(current) -> str:
-    """Limits from the form. Only admins without any can hand out hosters and
-    servers, or an allowance could be passed on again and again."""
-    if limits.of(auth.current_user()) or not request.form.get("limits"):
+def read_limits(current, role="admin") -> str:
+    """Limits from the form. Only admins who control every server themselves can hand out
+    hosters and servers, or an allowance could be passed on again and again."""
+    if not limits.sees_all(auth.current_user()) or not request.form.get("limits"):
         return current
-    return limits.read(request.form)
+    return limits.read(request.form, role)
+
+
+def read_denied(current) -> list[str]:
+    """What the form takes away. Nobody can give what was taken from themselves."""
+    mine, left = auth.denied(auth.current_user()), request.form.getlist("action")
+    if not request.form.get("actions"):
+        return sorted(current)
+    return [a for a in site_cfg.ACTIONS if (a in current if a in mine else a not in left)]
 
 
 @app.post("/admin/admins/new")
 @needs("manage_admins")
 def admin_admin_new():
     try:
-        if user := new_account("admin", grantable_perms(), read_limits(limits.NOTHING)):
-            db.audit(actor(), "admin.create", f"{user['username']}: {user['perms']} {user['limits']}")
+        if user := new_account("admin", grantable_perms(), read_limits(limits.NOTHING), read_denied(auth.denied(auth.current_user()))):
+            db.audit(actor(), "admin.create", f"{user['username']}: {user['perms']} {user['limits']} without {user['denied']}")
             flash(f"{user['username']} was created.", "ok")
     except LimitError as exc:
         flash(str(exc), "error")
@@ -1588,6 +1696,13 @@ def may_manage(target) -> bool:
     return not (target["role"] == "superadmin" or target["id"] == me["id"] or not has_perm(needed)
                 or auth.perms(target) - auth.perms(me)
                 or (target["role"] == "admin" and limits.of(me) and limits.hands_out(target)))
+
+
+def may_take_over(target) -> bool:
+    """Setting someone's password is as good as being them."""
+    me = auth.current_user()
+    return may_manage(target) and not auth.denied(me) - auth.denied(target) and not (
+        target["role"] == "user" and limits.hands_out(target) and not limits.sees_all(me))
 
 
 def manageable(user_id):
@@ -1607,6 +1722,8 @@ def admin_user_action(user_id, action):
         db.run("UPDATE users SET disabled=1-disabled WHERE id=?", user_id)
         flash(f"{name} was {'enabled' if target['disabled'] else 'disabled'}.", "ok")
     elif action == "password":
+        if not may_take_over(target):
+            abort(403)
         password = request.form.get("password", "")
         if len(password) < 8:
             flash("Passwords need at least 8 characters.", "error")
@@ -1614,16 +1731,15 @@ def admin_user_action(user_id, action):
         db.run("UPDATE users SET password_hash=? WHERE id=?", auth.hash_password(password), user_id)
         flash(f"{name} has a new password and was signed out everywhere.", "ok")
     elif action == "perms":
-        if target["role"] != "admin":
-            abort(400)
         try:
-            limited = read_limits(target["limits"])
+            limited, without = read_limits(target["limits"], target["role"]), json.dumps(read_denied(auth.denied(target)))
         except LimitError as exc:
             flash(str(exc), "error")
             return redirect(url_for("admin_users"))
-        db.run("UPDATE users SET perms=?, limits=? WHERE id=?", json.dumps(grantable_perms()),
-               limited, user_id)
-        name_and = f"{name}: {limited}" if limited != target["limits"] else name
+        db.run("UPDATE users SET perms=?, limits=?, denied=? WHERE id=?",
+               json.dumps(grantable_perms() if target["role"] == "admin" else []), limited, without, user_id)
+        name_and = name + (f": {limited}" if limited != target["limits"] else "") + (
+            f" without {without}" if without != target["denied"] else "")
         flash(f"Saved for {name}.", "ok")
         db.audit(actor(), "user.perms", name_and)
         return redirect(url_for("admin_users"))

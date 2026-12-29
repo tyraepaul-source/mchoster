@@ -76,6 +76,10 @@ def poll(hoster) -> dict:
             if (pack := spec.get("modpack")) and row["preset"] == "modpack" and pack != json.loads(row["modpack"] or "null"):
                 db.run("UPDATE servers SET modpack=? WHERE id=? AND hoster_server_id=?", json.dumps(pack), row["id"],
                        row["hoster_server_id"])         # it was updated, see packs.py there
+            size = tuple(spec.get(k) or row[k] for k in ("vcpus", "ram_gb", "disk_gb"))
+            if size != (row["vcpus"], row["ram_gb"], row["disk_gb"]):
+                db.run("UPDATE servers SET vcpus=?, ram_gb=?, disk_gb=? WHERE id=? AND hoster_server_id=?", *size, row["id"],
+                       row["hoster_server_id"])
             new = (live["status"], live["error"], live["host_port"], spec.get("version") or "",
                    spec.get("loader") or "", spec.get("loader_version") or "")
             if new != tuple(row[k] for k in ("status", "error", "host_port", "version",

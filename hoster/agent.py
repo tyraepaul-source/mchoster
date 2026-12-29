@@ -77,6 +77,7 @@ STARTED_AT = time.time()
 SERVER_ID = re.compile(r"srv_[0-9a-f]{12}")
 SPEC_KEYS = ("preset", "version", "loader", "loader_version", "vcpus", "ram_gb",
              "disk_gb", "online_mode", "motd", "modpack", "autofix")
+SIZE = ("vcpus", "ram_gb", "disk_gb")
 BIG_BODY = 64 << 20              # lists of every file on a server
 FREEZE_LIMIT = 900               # saving never stays off longer than this, except for a backup
 BACKUP_LIMIT = 3600
@@ -142,7 +143,7 @@ def public(rec) -> dict:
     out = {k: rec.get(k) for k in ("id", "owner", "listing_id", "status", "error", "phase",
                                    "host_port", "created_at", "started_at", "installed")}
     out["standby"], out["map"] = bool(rec.get("standby")), bool(rec.get("map"))
-    out["spec"] = {k: rec["spec"].get(k) for k in SPEC_KEYS}
+    out["spec"] = {**{k: rec["spec"].get(k) for k in SPEC_KEYS}, **(rec.get("resize") or {})}
     out["live"] = LIVE.get(rec["id"], {})
     job, last = JOBS.get(rec["id"]), rec.get("backup") or {}
     out["job"] = job.public() if job else None
@@ -173,7 +174,7 @@ def set_holds(wanted):
     """Room for customers who deleted their server but paid for the whole month. The
     site sends the full list; creating a server with a hold's name uses it up."""
     try:
-        new = {str(name): {k: int(size[k]) for k in ("vcpus", "ram_gb", "disk_gb")}
+        new = {str(name): {k: int(size[k]) for k in SIZE}
                for name, size in wanted.items()}
         if any(n < 1 for size in new.values() for n in size.values()):
             raise ValueError
@@ -189,7 +190,9 @@ def capacity(excluding=None, hold=None) -> dict:
     with LOCK:
         recs = [r for r in SERVERS.values() if r["id"] != excluding]
         kept = [size for name, size in HOLDS.items() if name != hold]
-        held = [r["spec"] for r in recs if holds_capacity(r)] + kept
+        # While a server changes size, what it still has and what it will get both count.
+        held = [{k: max(int(r["spec"][k]), (r.get("resize") or {}).get(k, 0)) for k in SIZE}
+                for r in recs if holds_capacity(r)] + kept
         running = sum(r["status"] == "running" for r in recs)
         # Disk is promised to every server, including the part not yet used.
         promised = sum(max(0, int(r["spec"]["disk_gb"])
@@ -209,7 +212,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -425,6 +428,58 @@ def do_restart(rec):
     do_start(rec)
 
 
+def resize(rec, body):
+    """Other CPU, RAM or disk. CPU and RAM are fixed while a server runs, so changing those
+    restarts it."""
+    try:
+        new = {k: int(body[k]) for k in SIZE}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ApiError("vcpus, ram_gb and disk_gb must be whole numbers of 1 or more") from exc
+    if min(new.values()) < 1:
+        raise ApiError("vcpus, ram_gb and disk_gb must be whole numbers of 1 or more")
+    if rec.get("standby"):
+        raise ApiError("this is a live copy of another server - unlink it first", 409)
+    if job := JOBS.get(rec["id"]):
+        raise ApiError(f"the server is busy ({job.text.lower()}) - try again in a moment", 409)
+    used = safefs.usage_bytes(rec["datadir"]) if rec.get("installed") else 0
+    with LOCK:
+        if rec["status"] not in ("running", "stopped", "crashed", "eula") or bring.waiting(rec):
+            raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+        old = {k: int(rec["spec"][k]) for k in SIZE}
+        if new == old:
+            return
+        if new["disk_gb"] < old["disk_gb"] and used > new["disk_gb"] * 1024 ** 3:
+            raise ApiError(f"its files take {used / 1024 ** 3:.1f} GB, so the disk can't be smaller than that", 409)
+        cap = capacity(rec["id"])
+        for k, unit in (("vcpus", "threads"), ("ram_gb", "GB of RAM")):
+            whole = "threads" if k == "vcpus" else k
+            most = cap[f"available_{whole}"] if holds_capacity(rec) else cap[f"total_{whole}"] - cap[f"reserve_{whole}"]
+            if new[k] > old[k] and new[k] > most:
+                raise ApiError(f"not enough room: it can have at most {max(0, most)} {unit} on this machine right now", 409)
+        # What it already uses is not free any more, but it is its own.
+        most = cap["available_disk_gb"] + used // 1024 ** 3
+        if new["disk_gb"] > old["disk_gb"] and new["disk_gb"] > most:
+            raise ApiError(f"not enough room: it can have at most {most} GB of disk on this machine right now", 409)
+        if rec["status"] == "running" and any(new[k] != old[k] for k in ("vcpus", "ram_gb")):
+            in_background(rec, do_resize)
+            update(rec, status="stopping", resize=new)
+        else:
+            if not idle(rec):
+                raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+            rec["spec"].update(new)
+            save_state()
+
+
+def do_resize(rec):
+    try:
+        do_stop(rec)
+        with LOCK:
+            rec["spec"].update(rec["resize"])
+    finally:
+        update(rec, resize=None)
+    do_start(rec)
+
+
 def action(rec, name, body):
     status = rec["status"]
     if rec.get("standby"):
@@ -494,7 +549,7 @@ def create(body) -> dict:
     raw = body.get("spec") or {}
     spec = {k: raw.get(k) for k in SPEC_KEYS}
     try:
-        for k in ("vcpus", "ram_gb", "disk_gb"):
+        for k in SIZE:
             spec[k] = int(spec[k])
             if spec[k] < 1:
                 raise ValueError
@@ -743,8 +798,8 @@ def activity(rec) -> str:
 
 # --------------------------------------------------------------------- jobs
 
-def begin_job(rec, kind, text, fn):
-    """Run fn(job) in the background, one job per server."""
+def begin_job(rec, kind, text, fn, first=None):
+    """Run fn(job) in the background, one job per server. `first` runs once nothing is in the way."""
     still = ("running", "stopped", "crashed", *(["eula"] if kind == "server-pack" else []))
     if not rec.get("installed") or rec.get("standby") or rec["status"] not in still:
         raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
@@ -765,6 +820,8 @@ def begin_job(rec, kind, text, fn):
                 if kind == "backup":
                     update(rec, backup={**(rec.get("backup") or {}), "at": int(time.time()), "ok": False,
                                         "result": None, "error": text[:500]})
+                elif kind == "folder":                 # only the one who asked is waiting for it
+                    update(rec, folder_error=text[:300])
                 else:
                     what = {"export": "The export failed", "move": "Not moved", "pack": "Not updated",
                             "server-pack": "The modpack was not exported"}.get(kind, "Not restored")
@@ -780,6 +837,8 @@ def begin_job(rec, kind, text, fn):
             raise ApiError(f"the server is busy ({JOBS[rec['id']].text.lower()}) - try again in a moment", 409)
         if kind != "restore" and rec.get("frozen"):
             raise ApiError("the server is busy (it is being copied) - try again in a moment", 409)
+        if first:
+            first()
         job = JOBS[rec["id"]] = backup.Job(rec, kind, text, run)
     job.start()
 
@@ -855,6 +914,35 @@ def start_export(rec, body):
             if again and rec["status"] == "stopped" and rec["id"] in SERVERS:
                 holding(rec, do_start)
     begin_job(rec, "export", "Exporting the server", run)
+
+
+FOLDER_ZIP = "folder.zip"
+
+
+def start_folder(rec, path):
+    """One folder, such as a world, as a .zip to download. The game keeps running."""
+    parts = safefs.split(path)
+    if not parts:
+        raise ApiError("choose a folder")
+    safefs.listdir(rec["datadir"], path)                       # says so if it isn't there
+    inside, above = "/".join(parts) + "/", len("/".join(parts[:-1])) + bool(parts[:-1])
+
+    def run(job):
+        def use(found, lengths):
+            found = {"files": {p: m for p, m in found["files"].items() if p.startswith(inside)},
+                     "dirs": [d for d in found["dirs"] if f"{d}/".startswith(inside)]}
+            backup.export(rec, found, lengths, job.progress, job.stop.is_set, FOLDER_ZIP, called=lambda p: p[above:])
+        try:
+            snapshot(rec, job, (), use)
+        except BaseException:
+            (backup.outside(rec["id"]) / FOLDER_ZIP).unlink(missing_ok=True)
+            raise
+
+    def start():
+        # An old one must not look like the result if this fails.
+        (backup.outside(rec["id"]) / FOLDER_ZIP).unlink(missing_ok=True)
+        rec.update(folder_zip=path, folder_error=None)
+    begin_job(rec, "folder", f"Zipping {parts[-1]}", run, start)
 
 
 def start_server_pack(rec):
@@ -1033,8 +1121,6 @@ def settle(fixer, swaps, say) -> list:
             up, text = fixer.start_once(True)
             if up:
                 BACKEND.stop(fixer.rec)
-                if not any(s["old"] for s in left):
-                    raise ApiError("none of the updates work together with the rest of the mods, so nothing was changed")
                 return kept
             fixer._drop(packfix.SCRATCH)
             bad = packs.suspects(text, packfix.scan(fixer.dir), left)
@@ -1045,6 +1131,13 @@ def settle(fixer, swaps, say) -> list:
                 packs.put_back(fixer.rec, s)
                 left.remove(s)
                 kept.append((s, f"the server didn't start with {s['to'] or 'the new one'}"))
+            if not any(s["old"] for s in left):
+                break
+        if kept and not any(s["old"] for s in left):
+            one = kept[0][0]
+            raise ApiError("none of the updates work together with the rest of the mods, so nothing was changed" if len(kept) > 1 else
+                           f"{one['name']} {one['to']} doesn't work together with the other mods, so the old version is back. "
+                           "It may need newer versions of those too: try updating them together")
     finally:
         fixer._drop(packfix.SCRATCH)
     raise ApiError("the server didn't start with the new mods, and the crash doesn't show which one is to blame. "
@@ -1356,6 +1449,7 @@ def resume():
     picked up; servers that were up but whose container is gone start again."""
     states = BACKEND.states()
     for rec in list(SERVERS.values()):
+        rec.pop("resize", None)                    # cut short, so it still has its old size
         if rec.get("frozen"):                      # by something this restart has ended
             rec["frozen"] = min(rec["frozen"], time.time() + 30)
         if (backup._restoring(rec["id"]) / "swapping").exists():
@@ -1705,6 +1799,25 @@ class Handler(BaseHTTPRequestHandler):
             made = backup.exported(rec, packs.SERVER_PACK)
             return self.reply(200, {"state": "working" if job and job.kind == "server-pack" else "ready" if made else "none",
                                     "size": made["size"] if made else None})
+        elif rest == ["size"] and method == "POST":
+            body = self.body()
+            refuse_while_updating()
+            resize(rec, body)
+            return self.reply(202, public(rec))
+        elif rest == ["folder"] and method == "GET":           # one folder as a .zip
+            if q.get("get"):
+                return self.send_file(*safefs.open_read(backup.outside(rec["id"]), FOLDER_ZIP))
+            job, made = JOBS.get(rec["id"]), backup.exported(rec, FOLDER_ZIP)
+            if job and job.kind == "folder":
+                return self.reply(200, {"state": "working", "pct": job.pct})
+            if made and rec.get("folder_zip") == q.get("path", ""):
+                return self.reply(200, {"state": "ready", "size": made["size"]})
+            return self.reply(200, {"state": "none", "error": rec.get("folder_error")})
+        elif rest == ["folder-zip"] and method == "POST":
+            path = str(self.body().get("path", ""))
+            refuse_while_updating()
+            start_folder(rec, path)
+            return self.reply(202, {"ok": True})
         elif rest == ["incoming"]:                       # a server brought along, see bring.py
             if method == "PUT" and bring.waiting(rec):
                 n = bring.receive(rec, int(q["at"]) if q.get("at", "").isdigit() else -1, self.rfile, self.length(bring.PIECE), save_state)

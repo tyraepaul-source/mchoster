@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import config as site_cfg
 import db
 import fleet
+import limits
 import server_zip
 from auth import has_perm
 from hosters import HosterError, Remote
@@ -68,9 +69,10 @@ def allowance(user) -> int:
     """The largest file this account may bring, in bytes. 0: none."""
     if has_perm("manage_servers", user):
         return 1000 * GB
+    given = [h["disk_gb"] or 1000 for h in limits.of(user)["hosters"].values()] if limits.may_create(user) else []
     if site_cfg.homelab():
-        return 0
-    sizes = [r["disk_gb"] for r in db.all("SELECT disk_gb FROM listings WHERE enabled=1 AND archived=0 AND preset='any'")]
+        return max(given, default=0) * GB
+    sizes = given + [r["disk_gb"] for r in db.all("SELECT disk_gb FROM listings WHERE enabled=1 AND archived=0 AND preset='any'")]
     sizes += [json.loads(r["hold"])["disk_gb"] for r in db.all(
         "SELECT o.hold FROM orders o JOIN listings l ON l.id=o.listing_id WHERE o.user_id=? AND o.status='reserved' AND l.preset='any'", user["id"])]
     return max(sizes, default=0) * GB

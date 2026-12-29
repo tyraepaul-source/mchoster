@@ -66,6 +66,13 @@ def clean(text: str) -> list[str]:
     return [_ANSI.sub("", ln).rstrip("\r") for ln in text.splitlines()]
 
 
+START_HEAP_MB = 512
+QUIET_GC_MS = 60_000             # with 5 minutes, a quiet server's own few collections kept putting it off
+# Servers from before 0.15 still have these. The first claims all memory at once, the second
+# only makes sense together with it.
+OLD_FLAGS = ("-XX:+AlwaysPreTouch", "-XX:InitiatingHeapOccupancyPercent=15")
+
+
 def heap_mb(spec) -> int:
     """Java needs room beyond the heap, or the kernel kills it at the cap."""
     total = int(spec["ram_gb"]) * 1024
@@ -74,8 +81,13 @@ def heap_mb(spec) -> int:
 
 def java_args(spec, extra=()) -> list[str]:
     heap = heap_mb(spec)
-    # Without this, a server that is out of memory may hang instead of stopping.
-    return [f"-Xms{heap}M", f"-Xmx{heap}M", "-XX:+ExitOnOutOfMemoryError", *spec.get("flags", []),
+    # Java starts small, takes more when the game needs it, and gives back what it no longer
+    # does. It keeps about as much free as it uses, or it would be tidying up all the time.
+    flags = [f for f in spec.get("flags", []) if f not in OLD_FLAGS] + ["-XX:MinHeapFreeRatio=50", "-XX:MaxHeapFreeRatio=70"]
+    if int(spec.get("java") or 0) >= 12:           # look for unused memory on a quiet server, too
+        flags.append(f"-XX:G1PeriodicGCInterval={QUIET_GC_MS}")
+    # Without ExitOnOutOfMemoryError, a server that is out of memory may hang instead of stopping.
+    return [f"-Xms{min(heap, START_HEAP_MB)}M", f"-Xmx{heap}M", "-XX:+ExitOnOutOfMemoryError", *flags,
             *spec["launch"], "nogui", *extra]
 
 

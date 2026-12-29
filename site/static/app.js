@@ -327,8 +327,9 @@ if (files) {
         el("td", { class: "soft nowrap" }, new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
         el("td", { class: "end" }, el("div", { class: "row tight" },
           f.managed ?? f.protected ? el("span", { class: "badge", title: f.protected ? "Managed by mchoster. It can be unlocked in Settings" : "Unlocked in Settings. The server may not start without it" }, f.protected ? "Managed" : "Unlocked") : null,
-          f.dir ? null : el("a", { class: "btn ghost sm icon-only", href: url(path), "aria-label": `Download ${f.name}`, title: "Download" }, icon("download")),
-          f.protected && f.dir ? null : el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `More for ${f.name}`, "aria-haspopup": "menu", title: "More", onclick: (ev) => openMenu(ev.currentTarget, path, f) }, icon("ellipsis")))));
+          f.dir ? el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `Download ${f.name} as .zip`, title: "Download as .zip", onclick: () => getFolder(path, f) }, icon("download"))
+            : el("a", { class: "btn ghost sm icon-only", href: url(path), "aria-label": `Download ${f.name}`, title: "Download" }, icon("download")),
+          el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `More for ${f.name}`, "aria-haspopup": "menu", title: "More", onclick: (ev) => openMenu(ev.currentTarget, path, f) }, icon("ellipsis")))));
     }));
     $("#no-files").hidden = entries.length > 0;
   }
@@ -363,6 +364,27 @@ if (files) {
     } catch (e) { toast(e.message, true); }
   });
 
+  // a folder as a .zip: made on the hoster first, then downloaded
+  let zipping = false;
+  async function getFolder(path, f) {
+    if (zipping) return toast("Another folder is being zipped. Wait until its download starts.", true);
+    zipping = true;
+    try {
+      const at = url(path, "folder-zip");
+      await api(at, { method: "POST" });
+      toast(`Zipping ${f.name}. The download starts by itself, so keep this page open.`);
+      refresh();
+      for (let wait = 700; ; wait = 2000) {
+        await new Promise((r) => setTimeout(r, wait));
+        const s = await api(at);
+        if (s.state === "ready") break;
+        if (s.state !== "working") throw new Error(s.error ? `Not downloaded: ${s.error}` : "Another download took its place. Try again.");
+      }
+      location.href = `/servers/${SID}/folder-zip?path=${encodeURIComponent(path)}`;
+    } catch (e) { toast(e.message, true); }
+    zipping = false;
+  }
+
   // rename, copy, move, delete
   const menu = $("#file-menu");
   let menuFor = null, menuAt = 0;
@@ -374,7 +396,7 @@ if (files) {
   function openMenu(btn, path, f) {
     if (!menu.hidden && menuFor === btn) return closeMenu();
     const entry = (name, label, fn, cls) => el("button", { type: "button", role: "menuitem", class: cls, onclick: () => { closeMenu(); fn(path, f); } }, icon(name), label);
-    menu.replaceChildren(...[f.protected ? null : entry("pencil", "Rename", askRename), entry("copy", "Copy", askCopy),
+    menu.replaceChildren(...[f.dir ? entry("download", "Download as .zip", getFolder) : null, f.protected ? null : entry("pencil", "Rename", askRename), entry("copy", "Copy", askCopy),
       f.protected ? null : entry("folder-input", "Move", askMove), f.protected ? null : entry("trash-2", "Delete", askDelete, "bad")].filter(Boolean));
     menuFor = btn;
     menuAt = scrollY;
@@ -642,10 +664,19 @@ if (themeForm) {
 }
 
 /* ---- mods ---- */
+let drawMods = () => {}, newerMods = {}, askMod = () => {}, modsBusy = true;
+/** The button that updates one mod, or a link if only a person can download it. */
+function updateFor(m) {
+  const up = m.enabled && newerMods[m.file];
+  if (!up) return null;
+  if (up.manual) return up.page ? el("a", { class: "btn sm", href: up.page, target: "_blank", rel: "noreferrer", title: `${up.to} can only be downloaded by hand, from CurseForge` }, "Get update") : null;
+  return el("button", { type: "button", class: "btn sm", disabled: modsBusy, title: `${up.from} → ${up.to}`, onclick: () => askMod(m.file) }, icon("download"), "Update");
+}
 const modsCard = $("#mods");
 if (modsCard) {
   const list = $("#mods-list"), empty = $("#mods-empty"), find = $("#mods-search");
   let mods = [], seen = "";
+  drawMods = draw;
   function draw() {
     const q = find.value.trim().toLowerCase();
     const rows = mods.filter((m) => !q || `${m.name} ${m.file}`.toLowerCase().includes(q));
@@ -655,7 +686,8 @@ if (modsCard) {
       el("td", { class: "full" }, el("b", {}, m.name), el("small", {}, m.enabled ? m.file : `Off: ${m.reason || "switched off"}`)),
       el("td", { class: "soft" }, m.version.startsWith("$") ? "" : m.version.slice(0, 40)),
       el("td", { class: "num soft nowrap" }, bytes(m.size)),
-      el("td", { class: "end" }, el("div", { class: "row tight" }, el("button", { type: "button", class: "btn sm", onclick: (ev) => toggle(m, ev.currentTarget) }, m.enabled ? "Turn off" : "Turn on"),
+      el("td", { class: "end" }, el("div", { class: "row tight" }, updateFor(m),
+        el("button", { type: "button", class: "btn sm", onclick: (ev) => toggle(m, ev.currentTarget) }, m.enabled ? "Turn off" : "Turn on"),
         el("a", { class: "btn ghost sm icon-only", href: `/api/servers/${SID}/file?` + new URLSearchParams({ path: `${m.enabled ? "mods" : "mods-disabled"}/${m.file}` }), title: "Download", "aria-label": `Download ${m.name}` }, icon("download")))))));
     empty.hidden = rows.length > 0;
     empty.textContent = mods.length ? "No mods match." : "This server has no mods yet. Upload .jar files to the mods folder under Files.";
@@ -744,7 +776,10 @@ if (packCard) {
         can.last.notes.length ? el("ul", { style: "padding-left:18px;margin-top:4px" }, ...can.last.notes.map((n) => el("li", {}, n))) : null));
     }
     if (can.blocked) line.replaceChildren(can.blocked);
+    newerMods = can.blocked ? {} : Object.fromEntries(mods.map((m) => [m.replaces, m]));
+    drawMods();
   }
+  askMod = (file) => ask("mods", file);
   async function look() {
     const mine = ++round;
     let got;
@@ -762,16 +797,19 @@ if (packCard) {
     $("[data-all]", form).indeterminate = on > 0 && on < all.length;
     go.disabled = what === "mods" && !on;
   }
-  function ask(kind) {
+  function ask(kind, only) {
     what = kind;
-    $("h2", dialog).textContent = kind === "pack" ? "Update the modpack?" : "Update mods?";
+    const listed = can.mods.filter((m) => !m.manual && (!only || m.replaces === only));
+    $("h2", dialog).textContent = kind === "pack" ? "Update the modpack?" : only ? `Update ${listed[0].name}?` : "Update mods?";
+    $("[data-all]", form).closest("label").hidden = !!only;
     $("[data-version]", form).hidden = kind !== "pack";
     $("[data-mods]", form).hidden = kind !== "mods";
     $("[data-backup]", form).hidden = !can.backup;
+    form.backup.checked = !only;           // one by one, they would soon take every place for backups
     form.version.replaceChildren(...can.versions.map((v) => el("option", { value: v.id }, v.name + (v.steady ? "" : " (test version)"))));
     form.version.value = (can.versions.find((v) => v.steady) || can.versions[0])?.id ?? "";
-    $(".pick-mods", form).replaceChildren(...can.mods.filter((m) => !m.manual).map((m) => el("label", { class: "check" },
-      el("input", { type: "checkbox", name: "mod", value: m.replaces, checked: !m.refused }),
+    $(".pick-mods", form).replaceChildren(...listed.map((m) => el("label", { class: "check" },
+      el("input", { type: "checkbox", name: "mod", value: m.replaces, checked: !!only || !m.refused }),
       el("span", {}, m.name, el("small", {}, m.refused ? `Last time, ${m.refused}` : `${m.from} → ${m.to}`)))));
     sync();
     dialog.showModal();
@@ -818,6 +856,7 @@ if (packCard) {
   every(3000, async () => {
     const live = await api(`/api/servers/${SID}`), busy = !!live.job || !["running", "stopped", "crashed"].includes(live.status);
     $$("[data-busy]", packCard).forEach((b) => { b.disabled = busy || !can || !!can.blocked; });
+    if (modsBusy !== busy) { modsBusy = busy; drawMods(); }
     if (live.job?.kind === "pack") { updating = true; quiet = 0; }
     else if (updating && ++quiet > 1) { location.reload(); }       // name and version at the top change too
   });
@@ -1345,7 +1384,7 @@ $$("[data-limits]").forEach((box) => {
       return;
     }
     // Any other change means it is no longer simply everything.
-    all.checked = false;
+    if (all) all.checked = false;
     if (ev.target.type === "number" && ev.target.value > 0) {
       const row = ev.target.closest(".limit");
       if (row) $("input[type=checkbox]", row).checked = true;
