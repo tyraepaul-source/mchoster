@@ -655,7 +655,8 @@ if (modsCard) {
       el("td", { class: "full" }, el("b", {}, m.name), el("small", {}, m.enabled ? m.file : `Off: ${m.reason || "switched off"}`)),
       el("td", { class: "soft" }, m.version.startsWith("$") ? "" : m.version.slice(0, 40)),
       el("td", { class: "num soft nowrap" }, bytes(m.size)),
-      el("td", { class: "end" }, el("button", { type: "button", class: "btn sm", onclick: (ev) => toggle(m, ev.currentTarget) }, m.enabled ? "Turn off" : "Turn on")))));
+      el("td", { class: "end" }, el("div", { class: "row tight" }, el("button", { type: "button", class: "btn sm", onclick: (ev) => toggle(m, ev.currentTarget) }, m.enabled ? "Turn off" : "Turn on"),
+        el("a", { class: "btn ghost sm icon-only", href: `/api/servers/${SID}/file?` + new URLSearchParams({ path: `${m.enabled ? "mods" : "mods-disabled"}/${m.file}` }), title: "Download", "aria-label": `Download ${m.name}` }, icon("download")))))));
     empty.hidden = rows.length > 0;
     empty.textContent = mods.length ? "No mods match." : "This server has no mods yet. Upload .jar files to the mods folder under Files.";
   }
@@ -860,6 +861,15 @@ if (playersCard) {
   }).catch((e) => { how.textContent = e.message; });
 }
 
+$("#server-pack button")?.addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget, url = `/api/servers/${SID}/server-pack`;
+  btn.disabled = true;
+  try {
+    await api(url, { method: "POST" });
+    await playersPack(btn, url, `/servers/${SID}/server-pack`);
+  } catch (e) { toast(e.message, true); btn.disabled = false; }
+});
+
 /* ---- between Paper and Folia ---- */
 const software = $("#software");
 if (software) {
@@ -980,6 +990,7 @@ if (pluginsCard) {
       el("td", { class: "end" }, el("div", { class: "row tight" },
         p.update ? el("button", { type: "button", class: "btn sm primary", disabled: busy !== null, title: `Update to ${p.update}`, onclick: () => install(p.project, p.name) }, busy === p.project ? "Updating…" : "Update") : null,
         el("button", { type: "button", class: "btn sm", onclick: () => change(p, p.enabled ? "off" : "on") }, p.enabled ? "Turn off" : "Turn on"),
+        el("a", { class: "btn ghost sm icon-only", href: `/api/servers/${SID}/file?` + new URLSearchParams({ path: `${p.enabled ? "plugins" : "plugins-disabled"}/${p.file}` }), title: "Download", "aria-label": `Download ${p.name}` }, icon("download")),
         el("button", { type: "button", class: "btn ghost sm icon-only", title: "Remove", "aria-label": `Remove ${p.name}`, onclick: () => { doomed = p; $("h2", del).textContent = `Remove ${p.name}?`; del.showModal(); } }, icon("trash-2")))))));
     empty.hidden = have.length > 0;
     empty.textContent = "No plugins yet. Install one above.";

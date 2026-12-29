@@ -154,16 +154,19 @@ def _size(n) -> str:
     return f"{n / GB:.1f} GB" if n >= GB // 10 else f"{max(1, round(n / (1 << 20)))} MB"
 
 
-def write_zip(base, found, fh, limit, lengths, progress, cancelled) -> int:
-    """`lengths`: how much of a file counts, for files that may still be growing."""
+def write_zip(base, found, fh, limit, lengths, progress, cancelled, called=lambda path: path, first=()) -> int:
+    """`lengths`: how much of a file counts, for files that may still be growing.
+    `called`: the name a file gets in the .zip. `first`: (name, text) of files to begin with."""
     total, done = sum(size for size, _ in found["files"].values()) or 1, 0
     with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        for name, text in first:
+            zf.writestr(name, text)
         for d in found["dirs"]:
             zf.writestr(zipfile.ZipInfo(d + "/", (1980, 1, 1, 0, 0, 0)), b"")
         for path in sorted(found["files"]):
             try:
                 path.encode()
-                info = _entry(path, found["files"][path][1])
+                info = _entry(called(path), found["files"][path][1])
                 for part in _read(base, path, lengths.get(path)):
                     if isinstance(part, int):          # comes first: the size
                         info.file_size = part
@@ -269,19 +272,19 @@ def prune(rec, keep):
         pass
 
 
-def export(rec, found, lengths, progress, cancelled) -> int:
+def export(rec, found, lengths, progress, cancelled, name="export.zip", **more) -> int:
     folder = outside(rec["id"])
     folder.mkdir(parents=True, exist_ok=True)
     room = machine_room()
     if room < sum(size for size, _ in found["files"].values()):
         raise FsError("the hoster's disk is too full for it", 413)
-    with safefs.create(folder, "export.zip") as fh:
-        return write_zip(rec["datadir"], found, fh, room, lengths, progress, cancelled)
+    with safefs.create(folder, name) as fh:
+        return write_zip(rec["datadir"], found, fh, room, lengths, progress, cancelled, **more)
 
 
-def exported(rec) -> dict | None:
+def exported(rec, name="export.zip") -> dict | None:
     try:
-        st = (outside(rec["id"]) / "export.zip").stat()
+        st = (outside(rec["id"]) / name).stat()
         return {"size": st.st_size, "at": int(st.st_mtime)}
     except OSError:
         return None

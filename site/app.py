@@ -537,6 +537,34 @@ def send_players_pack(srv, remote):
     return relay(remote.open_players_pack(state["sign"], state["kind"]), packs.file_name(srv, state["kind"]))
 
 
+@app.route("/api/servers/<int:server_id>/server-pack", methods=["GET", "POST"])
+@login_required
+def api_server_pack(server_id):
+    """The mods and settings as a pack that can be uploaded to another server."""
+    srv, remote = modded_server(server_id)
+    try:
+        state = remote.server_pack(start=request.method == "POST")
+    except HosterError as exc:
+        if exc.status == 404:
+            raise HosterError(f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first.", 409) from exc
+        raise
+    if request.method == "POST":
+        fleet.poll(remote.hoster)
+        db.audit(actor(), "pack.export", f"#{server_id} {srv['name']}")
+        return jsonify(state="working")
+    if state["state"] == "none":
+        fleet.poll(remote.hoster)
+        return jsonify(state="error", error=load_server(server_id)[0]["live"]["error"])
+    return jsonify(state)
+
+
+@app.get("/servers/<int:server_id>/server-pack")
+@login_required
+def server_pack(server_id):
+    srv, remote = modded_server(server_id)
+    return relay(remote.open_server_pack(), f"{file_name(srv)}-server.mrpack")
+
+
 def paper_server(server_id):
     srv, remote = load_server(server_id)
     if srv["preset"] not in fleet.PLUGINS:

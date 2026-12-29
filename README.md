@@ -257,6 +257,9 @@ server's. **Settings > Public page** can offer it to everyone with the link. Mod
 itself are put in the file. Packs you uploaded as a server pack don't have extras for players in them,
 and a server moved to another hoster loses those of an uploaded pack.
 
+**Export the modpack** gives the server's mods and their settings as a `.mrpack`, which you can upload to
+another server, here or on another mchoster. The world isn't in it; **Settings > Export** has everything.
+
 ## Routing: domains without nginx
 
 **Routing** in the admin menu decides who handles incoming traffic:
@@ -268,7 +271,10 @@ and a server moved to another hoster loses those of an uploaded pack.
 **Add route** sends a domain to a website, a Minecraft server, or another address.
 Domains without a route get a 404 page saying so, unless a route is set to catch
 everything else. **Import from nginx** reads a configuration on this machine, or
-the pasted output of `sudo nginx -T` from another.
+the pasted output of `sudo nginx -T` from another. **Export to nginx** goes the other way: a
+complete `nginx.conf` that does what your routes do, with a list of what nginx can't do the same
+(telling Minecraft Java addresses apart, mostly) and of the certificates it needs. Your own
+certificates can be downloaded under **Routing > Settings**.
 
 **Server addresses** gives every server its own address from a pattern such as
 `{random_id}.mc.example.com`, and optionally a public page like
@@ -357,7 +363,7 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           theme.py, modpacks.py, packs.py (updates, players' pack), hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           theme.py, modpacks.py, packs.py (updates, players' pack), hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
            mirror.py (receiving copies), backup.py (making, exporting, restoring). Standard library only

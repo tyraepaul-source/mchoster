@@ -17,6 +17,10 @@
   <div class="body"><div class="row"><button type="button" class="btn" data-kind="">{{ icon('download') }}Download</button><button type="button" class="btn" data-kind="curseforge" hidden>{{ icon('download') }}For the CurseForge app</button>
     <span class="hint" style="flex:1 1 280px;margin:0" data-how></span></div></div>
 </section>
+<section class="card" id="server-pack">
+  <header><h2>Export the modpack</h2><p style="margin-top:0">This server's mods and their settings as a .mrpack, to upload on another server or keep. The world, players and mods that are turned off are not in it. Settings files can hold passwords, so look through them before you share it.</p></header>
+  <div class="body"><div><button type="button" class="btn">{{ icon('download') }}Export</button></div></div>
+</section>
 <dialog id="pack-update" class="mid"><form>
   <header><h2></h2><p>The new files are downloaded first. {% if srv.live.status in ('starting', 'running') %}Then the server stops, players are disconnected, and it is started again{% else %}Then the server is started once{% endif %} to test the new version. If it doesn't work, the old version is put back.</p></header>
   <label class="field" data-version><span>Version</span><select name="version"></select></label>

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -671,6 +672,30 @@ class PackUpdates(Capacity):
         for bad in ({"url": "https://example.com/a.jar"}, {"file": "../a.jar"}, {"hashes": {}}, {"replaces": ["other.jar"]}):
             with self.assertRaises(presets.InstallError, msg=bad):
                 packs.prepare_mods(self.rec, [{**good, **bad}], packs.stage(self.rec), lambda t: None, None)
+
+    def test_the_server_as_a_pack_and_back(self):
+        self.old_and_new()                               # leaves the first version in place, changed by its owner
+        shutil.rmtree(packs.home(self.rec["id"]) / "stage")
+        self.text("world/x", "w")
+        self.text("ops.json", "[]")
+        self.text(".fabric/cache", "c")
+        self.text("notes.txt", "not the pack's")
+        found, how = packs.server_pack(self.rec)
+        backup.export(self.rec, found, {}, lambda n: None, lambda: False, **how)
+        made = backup.outside(self.rec["id"]) / packs.SERVER_PACK
+        uploads, target = Path(self.tmp.name, "up"), Path(self.tmp.name, "other")
+        uploads.mkdir(), target.mkdir()
+        made.rename(uploads / f"{'a' * 24}.zip")
+        spec = {"preset": "modpack", "disk_gb": 1, "modpack": {"upload_id": "a" * 24}}
+        presets.modpack(spec, target, lambda _: None, None, uploads, None)
+        self.assertEqual((spec["version"], spec["loader"], spec["loader_version"]), ("1.21.1", "fabric", "1"))
+        got = {str(p.relative_to(target)): p.read_bytes() for p in target.rglob("*") if p.is_file()}
+        self.assertEqual(got, {p: b for p, b in self.snap().items() if p.startswith(("mods/", "config/"))})
+        self.assertIn("mods/mine-1.0.0.jar", got)
+        self.assertNotIn("mods/off-1.0.0.jar", got)
+        shutil.rmtree(self.base / "mods")
+        with self.assertRaises(safefs.FsError):
+            packs.server_pack(self.rec)
 
     def test_players_get_the_servers_versions_and_their_own_extras(self):
         self.jar(self.base / "mods", "grows", "2.0.0")

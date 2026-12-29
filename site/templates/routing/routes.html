@@ -11,7 +11,7 @@
   <div><button class="btn primary">Save</button></div>
 </form>
 {% endmacro %}
-{% block action %}{% if s.mode != 'external' %}<div class="row"><a class="btn" href="{{ url_for('routing.nginx') }}">Import from nginx</a><a class="btn primary" href="{{ url_for('routing.edit') }}">{{ icon('plus') }}Add route</a></div>{% endif %}{% endblock %}
+{% block action %}{% if s.mode != 'external' %}<div class="row"><a class="btn" href="{{ url_for('routing.nginx') }}">Import from nginx</a><a class="btn" href="{{ url_for('routing.nginx_conf') }}">Export to nginx</a><a class="btn primary" href="{{ url_for('routing.edit') }}">{{ icon('plus') }}Add route</a></div>{% elif routes %}<a class="btn" href="{{ url_for('routing.nginx_conf') }}">Export to nginx</a>{% endif %}{% endblock %}
 {% block tab %}
 {% if s.mode == 'external' %}
 <section class="card"><header><h2>Who handles incoming traffic?</h2></header><div class="body">{{ mode_form() }}</div></section>

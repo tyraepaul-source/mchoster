@@ -30,7 +30,7 @@
 </form>
 <section class="card">
   <header><h2>Your own certificates</h2><button type="button" class="btn sm push" data-open="add-cert">{{ icon('plus') }}Add certificate</button><p>Not needed for most people: certificates are fetched and renewed automatically. Add one if you have your own, such as a Cloudflare origin certificate.</p></header>
-  {% if certs %}<table class="table responsive" style="border-top:1px solid var(--line)"><tbody>{% for c in certs %}<tr><td class="full"><b>{{ c.names|join(', ') }}</b><small>Valid until {{ c.expires }}</small></td><td class="end"><button type="button" class="btn ghost sm icon-only" data-open="cert-{{ c.id }}" aria-label="Remove" title="Remove">{{ icon('trash-2') }}</button></td></tr>{% endfor %}</tbody></table>{% endif %}
+  {% if certs %}<table class="table responsive" style="border-top:1px solid var(--line)"><tbody>{% for c in certs %}<tr><td class="full"><b>{{ c.names|join(', ') }}</b><small>Valid until {{ c.expires }}</small></td><td class="end"><div class="row tight"><a class="btn ghost sm icon-only" href="{{ url_for('routing.certificate_export', cid=c.id) }}" aria-label="Export with its private key" title="Export with its private key">{{ icon('download') }}</a><button type="button" class="btn ghost sm icon-only" data-open="cert-{{ c.id }}" aria-label="Remove" title="Remove">{{ icon('trash-2') }}</button></div></td></tr>{% endfor %}</tbody></table>{% endif %}
 </section>
 <dialog id="add-cert"><form method="post" action="{{ url_for('routing.certificate_new') }}">{{ csrf_field() }}
   <header><h2>Add a certificate</h2><p>Paste both as text. It is used for every domain it covers.</p></header>

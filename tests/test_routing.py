@@ -1,11 +1,15 @@
 """Routing as the site sees it: input, server addresses, nginx import, access."""
 import html
+import io
 import json
+import subprocess
 import unittest
+import zipfile
 
 import test_site as t
 import config
 import db
+import nginx_export
 import nginx_import
 import routing
 
@@ -141,6 +145,65 @@ class Routing(t.Base):
         for bad in ("server {", "}"):
             with self.assertRaises(nginx_import.ImportProblem):
                 nginx_import.Reader(bad)
+
+    def put(self, host, target, path="", kind="http", port=None, **options):
+        routing.add({"kind": kind, "host": host, "path": path, "target": target, "port": port,
+                     "options": {"tls": "self", **options}})
+
+    def test_there_and_back(self):
+        first = nginx_import.Reader(NGINX)
+        for r in first.routes:
+            routing.add(r)
+        routing.save(max_upload_mb=first.upload)
+        made = nginx_export.current()
+        again = nginx_import.Reader(made.text)
+        plain = lambda r: {(x["host"], x["path"], x["target"], json.dumps(x["options"], sort_keys=True)) for x in r.routes}
+        mine = {x for x in plain(again) if x[0] != "site.com"}
+        self.assertEqual(mine, plain(first))
+        self.assertEqual((again.upload, again.notes), (first.upload, []))
+
+    def test_export(self):
+        self.put("a.com", "http://10.0.0.1:80", request_headers=[["X-A", 'q"$x\\']])
+        self.put("a.com", "https://app.lan/base", "/api", strip_path=True, home_only=True)
+        self.put("b.com", "http://10.0.0.2", "/only")
+        self.put("*", "http://10.0.0.9:1")
+        self.put("off.com", "http://10.0.0.3")
+        self.put("", "10.0.0.4:19132", kind="bedrock", port=19133)
+        self.put("one.mc", "10.0.0.5:25565", kind="java")
+        self.put("two.mc", "10.0.0.6:25565", kind="java")
+        db.run("UPDATE routes SET enabled=0 WHERE host='off.com'")
+        routing.save(blocked="6.6.6.0/24")
+        made = nginx_export.current()
+        text, notes = made.text, " ".join(made.notes)
+        for piece in ('proxy_set_header X-A "q\\"${dollar}x\\\\";', 'geo $dollar', "proxy_pass https://app.lan/base/;", "location = /api {",
+                      "listen 19133 udp;", "if ($blocked) { return 444; }", "6.6.6.0/24 1;", "/etc/letsencrypt/live/site.com/fullchain.pem"):
+            self.assertIn(piece, text)
+        self.assertNotIn("server_name off.com", text)
+        for piece in ("off.com", "one.mc", "two.mc", "app.lan"):
+            self.assertIn(piece, notes)
+        # b.com has one path; the rest of it is "everything else", like in the router
+        block = text.split("server_name b.com;")[1].split("server_name")[0]
+        self.assertIn("location / {\n            proxy_pass http://10.0.0.9:1;", block)
+        nginx_import.parse(text)                         # every brace has its other half
+
+    def test_who_may_export(self):
+        made = subprocess.run("openssl req -x509 -newkey rsa:2048 -nodes -days 9 -subj /CN=x -addext subjectAltName=DNS:*.c.com,DNS:c.com "
+                              "-keyout - -out -".split(), capture_output=True, text=True, check=True).stdout
+        cut = made.index("-----BEGIN CERTIFICATE")
+        routing.add_certificate(made[cut:], made[:cut])
+        cid = db.one("SELECT MAX(id) id FROM certificates")["id"]
+        self.addCleanup(routing.remove_certificate, cid)
+        self.put("x.c.com", "http://10.0.0.1")
+        self.assertIn("ssl_certificate_key /etc/nginx/certs/wildcard.c.com.key;", nginx_export.current().text)
+        self.user("adm", "admin", ["manage_settings"])
+        for name, code in (("adm", 403), ("root", 200)):
+            c = self.client(name)
+            for path in ("export", "export?download=1", f"certificates/{cid}/export"):
+                self.assertEqual(c.get(f"/admin/routing/{path}").status_code, code)
+        with zipfile.ZipFile(io.BytesIO(c.get(f"/admin/routing/certificates/{cid}/export").data)) as zf:
+            self.assertEqual(sorted(zf.namelist()), ["wildcard.c.com.key", "wildcard.c.com.pem"])
+            self.assertIn(b"PRIVATE KEY", zf.read("wildcard.c.com.key"))
+        self.assertEqual(c.get("/admin/routing/certificates/999/export").status_code, 404)
 
 
 if __name__ == "__main__":

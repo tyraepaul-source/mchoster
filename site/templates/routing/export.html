@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon with context %}
+{% block title %}Export to nginx{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Export to nginx</h1><p>Your routes as a complete nginx.conf, as close as nginx can get. Nothing changes in mchoster.</p></div><a class="btn primary" href="{{ url_for('routing.nginx_conf', download=1) }}">{{ icon('download') }}Download nginx.conf</a></div>
+<section class="card"><header><h2>Not quite the same</h2></header><div class="body"><ul class="steps">{% for n in made.notes %}<li>{{ n }}</li>{% endfor %}</ul></div></section>
+<section class="card"><header><h2>nginx.conf</h2><p>The top of the file says which certificates it needs before nginx can start. To let nginx take over, choose “Another program” under Routing first, so that ports 80 and 443 are free.</p></header>
+  <div class="body"><textarea class="mono" rows="24" readonly spellcheck="false" wrap="off" aria-label="nginx.conf">{{ made.text }}</textarea></div></section>
+<div><a class="btn ghost" href="{{ url_for('routing.routes') }}">Back</a></div>
+{% endblock %}

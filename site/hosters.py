@@ -147,6 +147,12 @@ class Remote:
         """An open response to stream from; the caller closes it."""
         return _open(self.hoster, "GET", self.base + "/players-pack", {"sign": sign, "kind": kind}, timeout=120)
 
+    def server_pack(self, start=False):
+        return self._call("POST" if start else "GET", "/server-pack")
+
+    def open_server_pack(self):
+        return _open(self.hoster, "GET", self.base + "/server-pack", {"get": 1}, timeout=120)
+
     # ---- between Paper and Folia
 
     def software(self):

@@ -158,8 +158,11 @@ class Reader:
         renewed = "letsencrypt" in " ".join(plain.get("ssl_certificate", []))
 
         places = []        # (path, settings)
+        whole = {w[-1].rstrip("/") for w, b in block if w[0] == "location" and b is not None and len(w) == 2}
         for words, sub in block:
             if words[0] == "location" and sub is not None:
+                if words[1] == "=" and words[-1] in whole:
+                    continue            # comes along with /path/
                 if words[1] in ("~", "~*", "=", "@") or words[1].startswith("@"):
                     self.notes.append(f"{hosts[0]}: location {' '.join(words[1:])} was left out.")
                     continue

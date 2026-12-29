@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import config as site_cfg
 import db
@@ -111,6 +112,15 @@ def clean_target(text: str, kind: str) -> str:
     if kind == "http":
         return f"{scheme}://{host}{':' + port if port else ''}{path}"
     return f"{host}:{port or (25565 if kind == 'java' else 19132)}"
+
+
+def split_target(target: str) -> tuple[str, str, str]:
+    """http://host/base/ -> (http, host:80, /base)"""
+    scheme, rest = target.split("://", 1)
+    dial, _, base = rest.partition("/")
+    if not re.search(r":\d+$", dial):
+        dial += ":443" if scheme == "https" else ":80"
+    return scheme, dial, "/" + base.rstrip("/") if base.rstrip("/") else ""
 
 
 def clean_ranges(text: str) -> list[str]:
@@ -387,14 +397,28 @@ def remove_certificate(cid: int):
         (CERTS / f"{cid}.{ext}").unlink(missing_ok=True)
 
 
-def _covered(host, names) -> bool:
+def certificate_files(certs) -> dict:
+    """{path here: what to call it elsewhere, without .pem or .key}"""
+    out = {}
+    for c in certs:
+        label = c["names"][0].replace("*", "wildcard")
+        out[c["cert"]] = label if label not in out.values() else f"{label}-{Path(c['cert']).stem}"
+    return out
+
+
+def certificates() -> list[dict]:
+    return [{"cert": str(CERTS / f"{c['id']}.pem"), "key": str(CERTS / f"{c['id']}.key"),
+             "names": json.loads(c["names"])} for c in db.all("SELECT * FROM certificates ORDER BY id")]
+
+
+def covered(host, names) -> bool:
     return host in names or ("." in host and "*." + host.split(".", 1)[1] in names)
 
 
 def _tls(host, wish, names) -> str:
     if wish == "off":
         return "off"
-    if _covered(host, names):
+    if covered(host, names):
         return "own"
     private = "." not in host or host.endswith(PRIVATE_NAMES) or re.fullmatch(r"[\d.]+", host)
     return "self" if wish == "self" or host.startswith("*") or private else "auto"
@@ -404,8 +428,7 @@ def _tls(host, wish, names) -> str:
 
 def build() -> dict:
     s = settings()
-    certs = [{"cert": str(CERTS / f"{c['id']}.pem"), "key": str(CERTS / f"{c['id']}.key"),
-              "names": json.loads(c["names"])} for c in db.all("SELECT * FROM certificates")]
+    certs = certificates()
     names = {n for c in certs for n in c["names"]}
     rows = [{**dict(r), "options": json.loads(r["options"])}
             for r in db.all("SELECT * FROM routes WHERE enabled=1 ORDER BY id")]

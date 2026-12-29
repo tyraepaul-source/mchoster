@@ -1,13 +1,17 @@
 """The Routing pages in the admin menu."""
+import io
 import json
 import re
+import zipfile
+from pathlib import Path
 
-from flask import (Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request,
-                   url_for)
+from flask import (Blueprint, Response, abort, current_app, flash, jsonify, redirect, render_template, request,
+                   send_file, url_for)
 
 import auth
 import config as site_cfg
 import db
+import nginx_export
 import nginx_import
 import routing
 from auth import needs
@@ -283,6 +287,25 @@ def certificate_new():
     return redirect(url_for("routing.settings"))
 
 
+@bp.get("/certificates/<int:cid>/export")
+@allowed
+def certificate_export(cid):
+    """Certificate and key, named the way an exported nginx.conf expects them."""
+    certs = routing.certificates()
+    cert = next((c for c in certs if Path(c["cert"]).stem == str(cid)), None) or abort(404)
+    label, out = routing.certificate_files(certs)[cert["cert"]], io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for path, ext in ((cert["cert"], "pem"), (cert["key"], "key")):
+            info = zipfile.ZipInfo(f"{label}.{ext}")
+            info.external_attr = 0o600 << 16
+            zf.writestr(info, Path(path).read_bytes())
+    audit("certificate.export", ", ".join(cert["names"])[:300])
+    out.seek(0)
+    resp = send_file(out, mimetype="application/zip", as_attachment=True, download_name=f"{label}.zip")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @bp.post("/certificates/<int:cid>/delete")
 @allowed
 def certificate_delete(cid):
@@ -292,7 +315,18 @@ def certificate_delete(cid):
     return redirect(url_for("routing.settings"))
 
 
-# ------------------------------------------------------------ nginx import
+# --------------------------------------------------- nginx, there and back
+
+@bp.get("/export")
+@allowed
+def nginx_conf():
+    made = nginx_export.current()
+    if not request.args.get("download"):
+        return render_template("routing/export.html", tab="routes", made=made)
+    audit("routing.export", f"{len(made.routes)} routes")
+    return Response(made.text, mimetype="text/plain", headers={
+        "Content-Disposition": "attachment; filename=nginx.conf", "Cache-Control": "no-store"})
+
 
 @bp.route("/import", methods=["GET", "POST"])
 @allowed

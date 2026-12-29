@@ -715,7 +715,8 @@ def activity(rec) -> str:
 
 def begin_job(rec, kind, text, fn):
     """Run fn(job) in the background, one job per server."""
-    if not rec.get("installed") or rec.get("standby") or rec["status"] not in ("running", "stopped", "crashed"):
+    still = ("running", "stopped", "crashed", *(["eula"] if kind == "server-pack" else []))
+    if not rec.get("installed") or rec.get("standby") or rec["status"] not in still:
         raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
 
     def run(job):
@@ -735,7 +736,8 @@ def begin_job(rec, kind, text, fn):
                     update(rec, backup={**(rec.get("backup") or {}), "at": int(time.time()), "ok": False,
                                         "result": None, "error": text[:500]})
                 else:
-                    what = {"export": "The export failed", "move": "Not moved", "pack": "Not updated"}.get(kind, "Not restored")
+                    what = {"export": "The export failed", "move": "Not moved", "pack": "Not updated",
+                            "server-pack": "The modpack was not exported"}.get(kind, "Not restored")
                     update(rec, error=f"{what}: {text}"[:800])
                     if kind == "move":
                         update(rec, move={"at": int(time.time()), "error": text[:500]})
@@ -823,6 +825,15 @@ def start_export(rec, body):
             if again and rec["status"] == "stopped" and rec["id"] in SERVERS:
                 holding(rec, do_start)
     begin_job(rec, "export", "Exporting the server", run)
+
+
+def start_server_pack(rec):
+    def run(job):
+        # An old one must not look like the result if this fails.
+        (backup.outside(rec["id"]) / packs.SERVER_PACK).unlink(missing_ok=True)
+        found, how = packs.server_pack(rec)
+        backup.export(rec, found, {}, job.progress, job.stop.is_set, **how)
+    begin_job(rec, "server-pack", "Exporting the modpack", run)
 
 
 def start_move(rec, body):
@@ -1651,6 +1662,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("the server's mods are being changed right now", 409)
                 return self.reply(200, packs.build_client(rec, self.body(BIG_BODY)))
             return self.reply(200, packs.client_state(rec))
+        elif rest == ["server-pack"] and rec["spec"]["preset"] not in presets.WITHOUT_MODS and rec.get("installed"):
+            if method == "GET" and q.get("get"):
+                return self.send_file(*safefs.open_read(backup.outside(rec["id"]), packs.SERVER_PACK))
+            if method == "POST":
+                refuse_while_updating()
+                start_server_pack(rec)
+                return self.reply(202, {"ok": True})
+            job = JOBS.get(rec["id"])
+            made = backup.exported(rec, packs.SERVER_PACK)
+            return self.reply(200, {"state": "working" if job and job.kind == "server-pack" else "ready" if made else "none",
+                                    "size": made["size"] if made else None})
         elif rest == ["software"]:
             if method == "GET":
                 return self.reply(200, software.options(rec))

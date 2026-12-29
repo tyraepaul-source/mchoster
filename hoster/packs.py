@@ -43,6 +43,10 @@ from safefs import FsError
 
 ASIDE, FRESH, SETTINGS = ".mchoster-old", ".mchoster-new", ".mchoster-config"     # in the server's folder
 THEIRS = "before-update"
+SERVER_PACK = "server-pack.mrpack"
+# What makes a pack, besides the folders that came with this one.
+PACK_FOLDERS = {MODS, "config", "defaultconfigs", "kubejs", "scripts", "resources", "resourcepacks", "datapacks", "global_packs",
+                "openloader", "paxi", "patchouli_books"}
 KEPT = 5                         # versions of a pack that are remembered, for going back to a backup
 MAX_JAR = 300 << 20
 JAR = re.compile(r"[^/\\\0]{1,200}\.jar", re.I)
@@ -547,6 +551,33 @@ def _count(base, path: Path, todo):
     if run.wait() == 0:                              # what could not be read isn't tried forever
         fresh.update({s: 0 for s in todo if s not in fresh})
     save()
+
+
+# --------------------------------------------------- the server's own pack, to upload elsewhere
+
+def server_pack(rec) -> tuple[dict, dict]:
+    """(what backup.export needs to know, its keyword arguments). A .mrpack that holds every file
+    itself, because only that also works for mods that can't be downloaded any more."""
+    base, spec = rec["datadir"], rec["spec"]
+    try:
+        came = json.loads((_current(rec) / "files.json").read_text())["other"]
+    except (OSError, ValueError, KeyError):
+        came = {}
+    level = presets.parse_properties(safefs.read_text(base, "server.properties")).get("level-name") or "world"
+    never = OWN | {OFF, level.split("/")[0]}
+    folders = (PACK_FOLDERS | {p.split("/")[0] for p in came if "/" in p}) - never
+    files = {p: m for p, m in mirror.listing(base)["files"].items() if not p.startswith(".")
+             and (p.split("/")[0] in folders if "/" in p else p in came and p not in never)}
+    if not any(is_mod(p) for p in files):
+        raise FsError("this server has no mods to export", 409)
+    pack, loader = spec.get("modpack") or {}, spec.get("loader") or spec["preset"]
+    index = {"formatVersion": 1, "game": "minecraft", "name": str(pack.get("name") or spec.get("motd") or "Modpack")[:80],
+             "versionId": str(pack.get("version_name") or spec["version"])[:40], "files": [], "dependencies": {
+                 "minecraft": spec["version"], {"fabric": "fabric-loader"}.get(loader, loader): spec["loader_version"]}}
+    # Mods are marked as the server's: players have a pack of their own.
+    return {"files": files, "dirs": []}, {
+        "name": SERVER_PACK, "first": [("modrinth.index.json", json.dumps(index, indent=1))],
+        "called": lambda path: ("server-overrides/" if path.startswith(MODS + "/") else "overrides/") + path}
 
 
 # -------------------------------------------------------------- the players' pack
