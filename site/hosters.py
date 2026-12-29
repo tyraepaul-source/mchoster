@@ -60,15 +60,16 @@ def overview(hoster, timeout=6) -> dict:
     except HosterError as exc:
         if exc.status == 404:
             raise HosterError("this hoster runs an older version of mchoster - update its files "
-                              "and run ./start-hoster restart", 404) from exc
+                              "and run ./mchoster-hoster restart", 404) from exc
         raise
 
 
 class Remote:
     """One server on its hoster."""
 
-    def __init__(self, hoster, sid):
+    def __init__(self, hoster, sid, unlocked=False):
         self.hoster, self.base = hoster, f"/servers/{quote(sid or '-', safe='')}"
+        self.unlocked = {"unlocked": 1} if unlocked else {}      # may change managed files
 
     def _call(self, method, path="", query=None, body=None, **kw):
         return call(self.hoster, method, self.base + path, query, body, **kw)
@@ -86,26 +87,26 @@ class Remote:
         return self._call("POST", "/console", body={"command": text})
 
     def files(self, path):
-        return self._call("GET", "/files", {"path": path})["entries"]
+        return self._call("GET", "/files", {"path": path, **self.unlocked})["entries"]
 
     def download(self, path):
         """An open response to stream from; the caller closes it."""
         return _open(self.hoster, "GET", self.base + "/file", {"path": path}, timeout=60)
 
     def upload(self, path, stream, length):
-        return self._call("PUT", "/file", {"path": path}, stream, length=length, timeout=600)
+        return self._call("PUT", "/file", {"path": path, **self.unlocked}, stream, length=length, timeout=600)
 
     def delete_file(self, path):
-        return self._call("DELETE", "/file", {"path": path})
+        return self._call("DELETE", "/file", {"path": path, **self.unlocked})
 
     def mkdir(self, path):
-        return self._call("POST", "/folder", {"path": path})
+        return self._call("POST", "/folder", {"path": path, **self.unlocked})
 
     def rename_file(self, path, to):
-        return self._call("POST", "/rename", body={"from": path, "to": to})
+        return self._call("POST", "/rename", self.unlocked, body={"from": path, "to": to})
 
     def copy_file(self, path, to):
-        return self._call("POST", "/copy", body={"from": path, "to": to}, timeout=600)
+        return self._call("POST", "/copy", self.unlocked, body={"from": path, "to": to}, timeout=600)
 
     def mods(self):
         return self._call("GET", "/mods", timeout=60)

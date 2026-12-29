@@ -29,6 +29,7 @@ import config as site_cfg
 import copies
 import db
 import fleet
+import holds
 import hosters as hoster_api
 import limits
 import modpacks
@@ -114,7 +115,7 @@ ORDER_LOCK = threading.Lock()
 ORDER_STATUS = {   # status: (label, tone)
     "pending_payment": ("Awaiting payment", "busy"), "paid": ("Paid, not placed yet", "bad"),
     "provisioning": ("Creating server", "busy"), "active": ("Active", "ok"),
-    "failed": ("Failed", "bad"), "cancelled": ("Cancelled", "off"), "ended": ("Server deleted", "off")}
+    "failed": ("Failed", "bad"), "cancelled": ("Cancelled", "off"), "reserved": ("Room kept", "busy"), "ended": ("Server deleted", "off")}
 HOSTER_STATUS = {
     "live": ("Live", "Customers and admins can create servers here"),
     "beta": ("Beta", "Only admins can create servers here"),
@@ -401,7 +402,7 @@ def load_server(server_id):
     if not row or not limits.may_control(auth.current_user(), row):
         abort(404)
     hoster = db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"])
-    return decorate(row), Remote(hoster, row["hoster_server_id"])
+    return decorate(row), Remote(hoster, row["hoster_server_id"], row["unlocked"])
 
 
 @app.get("/servers")
@@ -426,7 +427,16 @@ def api_server(server_id):
 
 @app.context_processor
 def _payment():
-    return dict(payment_note=subscriptions.note, paid_monthly=lambda srv: bool(subscriptions.of_server(srv["id"])))
+    def after_deleting(srv) -> str:
+        order = subscriptions.of_server(srv["id"])
+        if not order:
+            return ""
+        if not subscriptions.paid_for(order):
+            return "The monthly payments for it end. "
+        return "The plan isn't renewed. Its room stays reserved until " \
+               f"{subscriptions.day(order['paid_until'])}, for another server of the same size. "
+    return dict(payment_note=subscriptions.note, after_deleting=after_deleting,
+                kept_room=lambda: subscriptions.of_user(auth.current_user()["id"]))
 
 
 @app.get("/servers/<int:server_id>")
@@ -708,6 +718,17 @@ def server_rename(server_id):
     return redirect(url_for("server_settings", server_id=server_id))
 
 
+@app.post("/servers/<int:server_id>/managed-files")
+@login_required
+def server_managed_files(server_id):
+    srv, _ = load_server(server_id)
+    on = bool(request.form.get("unlocked"))
+    db.run("UPDATE servers SET unlocked=? WHERE id=?", int(on), server_id)
+    db.audit(actor(), "server.unlock" if on else "server.lock", f"#{server_id} {srv['name']}: managed files")
+    flash("Managed files are unlocked." if on else "Managed files are locked.", "ok")
+    return redirect(url_for("server_settings", server_id=server_id) + "#managed")
+
+
 @app.post("/servers/<int:server_id>/properties")
 @login_required
 def server_properties(server_id):
@@ -864,23 +885,20 @@ def server_delete(server_id):
                   "Unlink it first." if followers[0]["copy_kind"] == "live"
                   else "Wait until it is copied, or delete the copy."), "error")
         return redirect(url_for("server_settings", server_id=server_id))
+    # Gone already is fine. An unreachable hoster may still have the data,
+    # so only someone who manages servers may drop the entry regardless.
+    forced = bool(request.form.get("force")) and has_perm("manage_servers")
     try:
-        remote.delete()
+        order = subscriptions.delete(srv, remote, forced)
     except HosterError as exc:
-        # Gone already is fine. An unreachable hoster may still have the data,
-        # so only someone who manages servers may drop the entry regardless.
-        forced = exc.unreachable and request.form.get("force") and has_perm("manage_servers")
-        if exc.status != 404 and not forced:
-            flash(f"Not deleted: {exc}", "error")
-            return redirect(url_for("server_settings", server_id=server_id))
-    # Ends a subscription too, see subscriptions.tick.
-    db.run("UPDATE orders SET server_id=NULL, status='ended', sub_checked=0 WHERE server_id=?", server_id)
-    db.run("DELETE FROM servers WHERE id=?", server_id)
+        flash(f"Not deleted: {exc}", "error")
+        return redirect(url_for("server_settings", server_id=server_id))
     backups.remove_all(server_id)
     db.audit(actor(), "server.delete", f"#{server_id} {srv['name']} on {srv['hoster']} ({status})")
     fleet.poll(remote.hoster)
     routing.publish()
-    flash(f"{srv['name']} was deleted.", "ok")
+    flash(f"{srv['name']} was deleted." + (
+        f" Its room stays reserved until {subscriptions.day(order['paid_until'])}." if order else ""), "ok")
     return redirect(url_for("servers"))
 
 
@@ -986,7 +1004,7 @@ def uploaded_pack(hoster, upload) -> dict:
     if loader and loader not in provisioning.LOADERS:
         raise ProvisionError("Choose Fabric, Forge or NeoForge.")
     if version and not re.fullmatch(r"\d+(\.\d+)+", version):
-        raise ProvisionError("Enter the Minecraft version like 1.20.1, or leave it empty.")
+        raise ProvisionError("Choose a Minecraft version, or leave it to the pack.")
     return {"preset": "modpack", "version": version, "loader": loader, "loader_version": "",
             "modpack": send_pack(hoster, upload)}
 
@@ -1065,12 +1083,7 @@ def order_new(listing_id):
         abort(404)
     if request.method == "POST":
         try:
-            name = form_name()
-            if plan["preset"] == "any":
-                chosen = provisioning.read_type(request.form)
-            else:
-                chosen = {k: plan[k] for k in ("preset", "version", "loader", "loader_version")}
-                chosen["modpack"] = json.loads(plan["modpack"] or "null")
+            name, chosen = form_name(), chosen_for(plan)
             with ORDER_LOCK:
                 if provisioning.limit_reached(user, plan):
                     raise ProvisionError("You already have as many of this plan as it allows.")
@@ -1095,6 +1108,35 @@ def order_new(listing_id):
         except (ProvisionError, RuntimeError) as exc:
             flash(str(exc), "error")
     return render_template("order_new.html", plan=plan, form=request.form,
+                           curseforge=modpacks.curseforge_enabled())
+
+
+def chosen_for(plan) -> dict:
+    """What the server should run: up to the customer, or set by the plan."""
+    if plan["preset"] == "any":
+        return provisioning.read_type(request.form)
+    return {**{k: plan[k] for k in ("preset", "version", "loader", "loader_version")},
+            "modpack": json.loads(plan["modpack"] or "null")}
+
+
+@app.route("/orders/<int:order_id>/server", methods=["GET", "POST"])
+@login_required
+def order_server(order_id):
+    """Another server for a month that is paid already."""
+    public_only()
+    order = next((o for o in subscriptions.of_user(auth.current_user()["id"]) if o["id"] == order_id), None)
+    if not order:                                        # an old page
+        return redirect(url_for("orders"))
+    plan = {**dict(db.one("SELECT * FROM listings WHERE id=?", order["listing_id"])), **json.loads(order["hold"])}
+    if request.method == "POST":
+        try:
+            name, chosen = form_name(), chosen_for(plan)
+            sid = provisioning.recreate(order, name, chosen)
+            db.audit(actor(), "order.server", f"order {order_id}: #{sid} {name}")
+            return redirect(url_for("server_console", server_id=sid))
+        except (ProvisionError, HosterError) as exc:
+            flash(str(exc), "error")
+    return render_template("order_new.html", plan=plan, form=request.form, order=order,
                            curseforge=modpacks.curseforge_enabled())
 
 
@@ -1279,7 +1321,7 @@ def admin_hoster_save():
                 fleet.poll(hoster)
             except HosterError as exc:
                 flash("What starts with the machine was not changed: " + (
-                    "update this hoster's files and run ./start-hoster restart there first."
+                    "update this hoster's files and run ./mchoster-hoster restart there first."
                     if exc.status == 404 else str(exc)), "error")
         if state["ok"]:
             flash(f"{name} is connected.", "ok")

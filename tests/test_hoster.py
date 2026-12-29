@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hoster"))
 import agent
@@ -130,6 +131,7 @@ class Capacity(unittest.TestCase):
             self.addCleanup(setattr, obj, name, getattr(obj, name))
             setattr(obj, name, value)
         self.addCleanup(agent.SERVERS.clear)
+        self.addCleanup(agent.HOLDS.clear)
 
     def add(self, status, listing=None):
         sid = f"srv_{len(agent.SERVERS):012x}"
@@ -151,6 +153,24 @@ class Capacity(unittest.TestCase):
         self.assertEqual(agent.capacity()["available_ram_gb"], 16)
         self.add("running")
         self.assertEqual(agent.capacity()["available_ram_gb"], 8)
+
+    def test_kept_room_is_only_for_whom_it_is_kept(self):
+        free = agent.capacity()
+        agent.set_holds({"order-1": {"vcpus": 4, "ram_gb": 20, "disk_gb": 2}})
+        self.assertEqual((agent.capacity()["available_ram_gb"], agent.capacity()["available_disk_gb"]),
+                         (4, free["available_disk_gb"] - 2))
+        spec = {"preset": "bedrock", "vcpus": 4, "ram_gb": 20, "disk_gb": 2}
+        for hold in (None, "order-2", ["order-1"]):
+            with self.assertRaises(agent.ApiError):
+                agent.create({"spec": spec, "hold": hold})
+        agent.HOLDS.clear()
+        agent.load_state()                               # it survives a restart
+        self.assertIn("order-1", agent.capacity()["holds"])
+        agent.create({"spec": spec, "hold": "order-1", "listing_id": 1})
+        self.assertEqual((agent.capacity()["holds"], agent.capacity()["available_ram_gb"]), ({}, 4))
+        for wrong in (None, [], {"a": {}}, {"a": {"vcpus": 0, "ram_gb": 1, "disk_gb": 1}}):
+            with self.assertRaises(agent.ApiError):
+                agent.set_holds(wrong)
 
 
 class Copies(Capacity):
@@ -223,7 +243,7 @@ class Copies(Capacity):
         with self.assertRaises(agent.ApiError):
             agent.action(rec, "start", {})
         with self.assertRaises(agent.ApiError):
-            agent.Handler.writable(rec, "a")
+            agent.Handler.writable(SimpleNamespace(unlocked=False), rec, "a")
         agent.set_standby(rec, False)
         self.assertEqual(agent.capacity()["available_ram_gb"], 24)
         with self.assertRaises(agent.ApiError):
@@ -411,7 +431,7 @@ class Life(Capacity):
             with self.assertRaises(agent.ApiError):
                 agent.action(rec, name, {})
         with self.assertRaises(agent.ApiError):
-            agent.Handler.writable(rec, "eula.txt")
+            agent.Handler.writable(SimpleNamespace(unlocked=False), rec, "eula.txt")
         agent.action(rec, "eula", {})
         with agent.OP_LOCKS[rec["id"]]:
             self.assertEqual(started, [rec])

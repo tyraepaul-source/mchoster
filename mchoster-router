@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# mchoster router launcher. The site starts it for you when routing is turned on
+# (Routing, in the admin menu); this is for doing it by hand.
+#
+#   ./mchoster-router            start in a screen session
+#   ./mchoster-router restart    restart, e.g. after an update (disconnects players)
+#   ./mchoster-router stop       stop, and stay stopped until started again
+#   ./mchoster-router status     is it up?
+#   ./mchoster-router logs       follow the log
+#   ./mchoster-router takeover   replace nginx on this machine (asks for sudo)
+#   ./mchoster-router giveback   undo that
+set -euo pipefail
+
+NAME=router
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCREEN_NAME="${MCHOSTER_ROUTER_SCREEN:-mchoster-router}"
+LOG="$ROOT/logs/router.log"
+STATUS="$ROOT/site-data/router-status.json"
+STOPPED="$ROOT/site-data/router-stopped"
+mkdir -p "$ROOT/logs" "$ROOT/site-data"
+source "$ROOT/common.sh"
+find_python || PY=python3
+
+# web_state: ok, or what is in the way
+web_state() {
+  "$PY" - "$STATUS" <<'PY'
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+    w = d.get("web")
+    print("down" if time.time() - d["at"] > 15 else "off" if not w else "ok" if w["ok"] else w.get("error") or w.get("phase") or "starting")
+except (OSError, ValueError):
+    print("down")
+PY
+}
+
+do_start() {
+  rm -f "$STOPPED"
+  if is_running; then say "already running"; return 0; fi
+  need_python
+  need screen screen
+  screen -dmS "$SCREEN_NAME" bash -c 'cd "$1" && exec "$3" router.py >> "$2" 2>&1' _ "$ROOT/router" "$LOG" "$PY"
+  for _ in $(seq 20); do
+    [[ -f "$STATUS" ]] && { say "running"; return 0; }
+    sleep 0.5
+    is_running || break
+  done
+  is_running && { say "running, waiting for the site to say what to route"; return 0; }
+  tail -n 15 "$LOG" >&2
+  die "the router did not come up - see $LOG"
+}
+
+# The router gets a normal shutdown signal, so it can close Caddy as well.
+end_it() {
+  is_running || { rm -f "$STATUS"; return 0; }
+  local pid; pid="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$STATUS" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'router.py'; then kill -TERM "$pid" 2>/dev/null || true
+  else screen -S "$SCREEN_NAME" -X quit || true; fi
+  for _ in $(seq 60); do is_running || break; sleep 0.25; done
+  is_running && screen -S "$SCREEN_NAME" -X quit
+  rm -f "$STATUS"
+  say "stopped"
+}
+
+caddy_path() { "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import web; from pathlib import Path; p = Path(sys.argv[2], "router", "bin", f"caddy-{web.VERSION}"); p.exists() or web.download(p); print(p)' "$ROOT/router" "$ROOT"; }
+
+do_takeover() {
+  "$PY" - "$ROOT/site/config.json" <<'PY' || die "first choose \"mchoster, everything\" under Routing in the site"
+import json, sys
+sys.exit((json.load(open(sys.argv[1])).get("routing") or {}).get("mode") != "all")
+PY
+  say "letting mchoster use ports 80 and 443 ..."
+  local caddy had_nginx=no; caddy="$(caddy_path)" || die "could not download the web engine"
+  sudo setcap cap_net_bind_service=+ep "$caddy"
+  if systemctl is-active --quiet nginx; then
+    had_nginx=yes
+    say "stopping nginx ..."
+    sudo systemctl stop nginx
+  fi
+  do_start
+  local state=""
+  for _ in $(seq 60); do state="$(web_state)"; [[ "$state" == ok ]] && break; sleep 0.5; done
+  if [[ "$state" != ok ]]; then
+    warn "mchoster could not take over: $state"
+    [[ $had_nginx == yes ]] && { sudo systemctl start nginx; warn "nginx is running again, nothing has changed"; }
+    exit 1
+  fi
+  [[ $had_nginx == yes ]] && sudo systemctl disable --quiet nginx
+  # nginx came back by itself after a reboot, so this has to as well.
+  autostart on mchoster-site
+  say "done: mchoster now handles your websites, also after a reboot"
+  say "to go back to nginx: ./mchoster-router giveback"
+}
+
+do_giveback() {
+  end_it; touch "$STOPPED"
+  sudo systemctl enable --now nginx
+  say "nginx is handling your websites again. In the site, set Routing to \"Another program\"."
+}
+
+case "${1:-start}" in
+  start)    do_start ;;
+  restart)  end_it; do_start ;;
+  stop)     end_it; touch "$STOPPED" ;;
+  retire)   end_it ;;       # used by the site when routing is turned off
+  status)   is_running && say "running, websites: $(web_state)" || warn "not running" ;;
+  logs)     [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" "$ROOT/logs/caddy.log" ;;
+  takeover) do_takeover ;;
+  giveback) do_giveback ;;
+  *)        die "usage: $0 [start|restart|stop|status|logs|takeover|giveback]" ;;
+esac

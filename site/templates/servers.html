@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import icon, status, copy, power with context %}
+{% from "_ui.html" import icon, status, copy, power, kept_rooms with context %}
 {% block title %}Servers{% endblock %}
 {% block content %}
 {% set creates = 'manage_servers' in perms %}
@@ -8,6 +8,7 @@
   {% if creates and hosters %}<a class="btn primary" href="{{ url_for('server_new') }}">{{ icon('plus') }}New server</a>
   {% elif not homelab %}<a class="btn primary" href="{{ url_for('plans') }}">{{ icon('plus') }}Get a server</a>{% endif %}
 </div>
+{{ kept_rooms() }}
 {% if servers %}
 {% if servers|length > 3 %}
 <form id="filters" class="row">
@@ -41,7 +42,7 @@
 <div class="empty">{{ icon('server') }}<h2>No servers yet</h2><p>Your account can't use any hoster yet. Ask an admin to give you one.</p></div>
 {% elif creates and not hosters %}
 <div class="empty">{{ icon('hard-drive') }}<h2>Connect a hoster first</h2>
-  <p>A hoster is a machine that runs Minecraft servers. Run <code>./start-hoster</code> on it, then add it here with the token it prints.</p>
+  <p>A hoster is a machine that runs Minecraft servers. Run <code>./mchoster-hoster</code> on it, then add it here with the token it prints.</p>
   {% if 'manage_hosters' in perms %}<a class="btn primary" href="{{ url_for('admin_hosters') }}">Go to hosters</a>{% endif %}</div>
 {% else %}
 <div class="empty">{{ icon('server') }}<h2>No servers yet</h2>

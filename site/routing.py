@@ -24,9 +24,9 @@ import db
 
 STATE = site_cfg.DATA_DIR / "routing.json"
 STATUS = site_cfg.DATA_DIR / "router-status.json"
-STOPPED = site_cfg.DATA_DIR / "router-stopped"      # someone ran ./start-router stop
+STOPPED = site_cfg.DATA_DIR / "router-stopped"      # someone ran ./mchoster-router stop
 CERTS = site_cfg.DATA_DIR / "certs"
-LAUNCHER = site_cfg.PROJECT_DIR / "start-router"
+LAUNCHER = site_cfg.PROJECT_DIR / "mchoster-router"
 
 MODES = {
     "external": ("Another program", "nginx or something else sends traffic here. mchoster opens no "

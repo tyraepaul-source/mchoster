@@ -24,7 +24,7 @@ installs everything and starts it. (If it says `curl` is missing: `sudo apt inst
 **1. Start the site**
 
 ```sh
-curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/start-site && bash start-site
+curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/mchoster-site && bash mchoster-site
 ```
 
 It puts mchoster in a `mchoster` folder, asks for an admin name and password,
@@ -36,7 +36,7 @@ A *hoster* is a machine that runs Minecraft servers. It can be the same machine 
 site, if you run this in the same folder as before.
 
 ```sh
-curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/start-hoster && bash start-hoster
+curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/mchoster-hoster && bash mchoster-hoster
 ```
 
 It prints an address, a port and a token.
@@ -54,11 +54,11 @@ forward that port on your router, or see [Routing](#routing-domains-without-ngin
 
 ### Good to know
 
-- Prefer git? Clone this repository and run `./start-site` and `./start-hoster` in it.
+- Prefer git? Clone this repository and run `./mchoster-site` and `./mchoster-hoster` in it.
 - A hoster always keeps 2 threads and 8 GB of RAM for the machine itself, so it needs
   more than 8 GB to run anything.
 - Tried on bare Ubuntu 22.04 and 24.04, Debian 12 and Arch. The site also on Fedora.
-- Hosters use Docker, and `start-hoster` lets your user control it. That is as powerful as
+- Hosters use Docker, and `mchoster-hoster` lets your user control it. That is as powerful as
   administrator rights on that machine.
 - The site itself speaks plain HTTP. Before opening it to the internet, put HTTPS in front
   of it, for example with Routing.
@@ -69,10 +69,10 @@ Run these in the `mchoster` folder.
 
 | | |
 |---|---|
-| `./start-site restart` | also `stop`, `status`, `logs` |
-| `./start-hoster restart` | also `stop`, `status`, `logs`. Minecraft servers keep running |
-| `./start-hoster token` | a new token, if you lost the old one |
-| `./start-hoster configure` | port, isolation, and what stays free for the machine |
+| `./mchoster-site restart` | also `stop`, `status`, `logs` |
+| `./mchoster-hoster restart` | also `stop`, `status`, `logs`. Minecraft servers keep running |
+| `./mchoster-hoster token` | a new token, if you lost the old one |
+| `./mchoster-hoster configure` | port, isolation, and what stays free for the machine |
 
 **Updating**: when there is a new version, the site shows it to admins. Press **Update**
 and it updates every hoster and then itself. More in [Updates](#updates).
@@ -125,6 +125,11 @@ labelled in the site, and never gets customer orders.
 
 Files are opened one path component at a time without following links, so a
 server can't trick the hoster into reading or writing outside its directory.
+
+Files mchoster looks after itself (`server.jar`, `libraries/`, `versions/`, `eula.txt` and the
+like) are locked. **Settings > Managed files** on a server unlocks them for its owner. Backups
+don't contain them, but an export does.
+
 Disk use is measured every minute, and a server over its allowance is stopped.
 
 ## Capacity
@@ -282,12 +287,12 @@ so every Bedrock route needs its own UDP port. These routes are for servers that
 older UDP-only protocol, such as Geyser. Players reach Bedrock servers made by mchoster on
 the hoster's address and port.
 
-Ports 80 and 443 need permission from Linux. Either run `./start-router takeover`
+Ports 80 and 443 need permission from Linux. Either run `./mchoster-router takeover`
 once (uses sudo, stops nginx, puts it back if anything fails, starts mchoster after
 a reboot), or pick higher ports under Routing > Settings and forward 80 and 443 to
 them on your internet router.
 
-The router is its own program (`./start-router`, screen `mchoster-router`), so
+The router is its own program (`./mchoster-router`, screen `mchoster-router`), so
 restarting the site doesn't disconnect anyone. The site starts it when needed.
 Website traffic is handled by [Caddy](https://caddyserver.com), which it downloads
 in a fixed version and checks against a checksum.
@@ -316,8 +321,8 @@ they restart). On each machine it:
 
 The last three versions, with a copy of the site's database, are kept in `.update/`. Hosters
 that can't be reached are skipped and offered again later. In a git clone the update is a
-fast-forward, and refused if you changed files. Without the site: `./start-site update` or
-`./start-hoster update` does the same on one machine.
+fast-forward, and refused if you changed files. Without the site: `./mchoster-site update` or
+`./mchoster-hoster update` does the same on one machine.
 
 ## Payments
 
@@ -337,7 +342,13 @@ applies to new orders.
   there, and nothing stops until you press **Stop server**.
 
 A server that isn't paid for is stopped and can't be started, but its files are kept. It
-starts again when a payment arrives. Deleting a server ends its subscription.
+starts again when a payment arrives.
+
+If a customer deletes their server, its subscription is cancelled for the end of the month they
+paid for. Until then its threads, RAM and disk stay reserved, and they can create another server
+of the same size at any time from **Servers** or **My orders**. That one stops at the end of the
+month too, unless they press **Keep it after all**. Servers bought once, or that weren't paid for,
+leave nothing reserved.
 
 Under **Plans**, one plan can be marked as recommended.
 
@@ -351,13 +362,13 @@ hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
            mirror.py (receiving copies), backup.py (making, exporting, restoring). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
-common.sh  shared by the start scripts
+common.sh  shared by mchoster-site, mchoster-hoster and mchoster-router (start-* are their old names)
 updater.py installs a new version, or puts the old one back
 tests/run  automated tests
 ```
 
-To release: change `VERSION`, tag the commit `v` + that version, and attach `start-site`,
-`start-hoster` and `mchoster.tar.gz` (`git archive --prefix=mchoster/ -o mchoster.tar.gz HEAD`).
+To release: change `VERSION`, tag the commit `v` + that version, and attach `mchoster-site`,
+`mchoster-hoster` and `mchoster.tar.gz` (`git archive --prefix=mchoster/ -o mchoster.tar.gz HEAD`).
 
 `site-data/`, `hoster-data/`, `logs/`, `.update/` and both `config.json` files hold state and
 secrets and are not in git.
@@ -367,7 +378,6 @@ secrets and are not in git.
 - Without Routing, players join on the hoster's address and port. Set "Address players
   join on" for a hoster to show another name.
 - Site and hoster talk plain HTTP, so keep that traffic on a network you trust.
-- No subscriptions.
 
 ## License
 

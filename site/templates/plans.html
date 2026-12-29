@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% from "_ui.html" import icon, plan_card with context %}
+{% from "_ui.html" import icon, plan_card, kept_rooms with context %}
 {% block title %}Get a server{% endblock %}
 {% block content %}
 <div class="head"><div><h1>Get a server</h1><p>Pick a size, and your server is installed for you.</p></div></div>
+{{ kept_rooms() }}
 {% if plans %}<div class="plans">{% for p in plans %}{{ plan_card(p, url_for('order_new', listing_id=p.id), 'Choose plan') }}{% endfor %}</div>
 {% else %}<div class="empty">{{ icon('package') }}<h2>No plans on sale yet</h2><p>Please check back later.</p>{% if 'manage_listings' in perms %}<a class="btn primary" href="{{ url_for('admin_plan_edit') }}">Create a plan</a>{% endif %}</div>{% endif %}
 {% endblock %}

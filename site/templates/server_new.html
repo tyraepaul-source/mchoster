@@ -11,7 +11,7 @@
   <label class="field"><span>Name</span><input name="name" value="{{ form.get('name', '') }}" maxlength="60" required autofocus placeholder="Survival with friends"></label>
   <section class="stack"><h2>What should it run?</h2>{% set uploads = True %}{% include "_type_picker.html" %}</section>
   <section class="stack"><h2>Size</h2>
-    <div class="segments">{% for label, size in [('Small', '2,4,10'), ('Medium', '4,8,20'), ('Large', '4,12,40'), ('Huge', '8,24,80')] %}<button type="button" data-size="{{ size }}">{{ label }}</button>{% endfor %}</div>
+    <div class="segments">{% for label, size in [('Small', '2,4,10'), ('Medium', '4,8,20'), ('Large', '4,12,40'), ('Huge', '8,24,80'), ('Custom', '')] %}<button type="button" data-size="{{ size }}">{{ label }}</button>{% endfor %}</div>
     <div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
       <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ form.get('vcpus', 4) }}" required></label>
       <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ form.get('ram_gb', 12) }}" required></label>
@@ -30,7 +30,7 @@
     {% endfor %}
     </div>
   </section>
-  <label class="check"><input type="checkbox" name="online_mode" value="1" {{ 'checked' if not form or form.get('online_mode') }}><span>Check players' accounts<small>Leave this on unless you know you need it off. Without it, anyone can join under any name.</small></span></label>
+  <label class="check"><input type="checkbox" name="online_mode" value="1" {{ 'checked' if not form or form.get('online_mode') }}><span>Online mode<small>Leave this on unless you know you need it off. Without it, anyone can join under any name.</small></span></label>
   <div class="row"><button class="btn primary">Create server</button><a class="btn ghost" href="{{ url_for('servers') }}">Cancel</a></div>
 </form>
 {% endif %}

@@ -204,7 +204,7 @@ class DockerBackend(Backend):
     @classmethod
     def problem(cls):
         if not shutil.which("docker"):
-            return "docker is not installed (./start-hoster can install it)"
+            return "docker is not installed (./mchoster-hoster can install it)"
         try:
             _docker("info", timeout=15)
         except BackendError:

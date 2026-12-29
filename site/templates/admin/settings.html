@@ -29,7 +29,7 @@
   </div><footer><button class="btn primary">Save</button></footer></form>
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='startup') }}">{{ csrf_field() }}
   <header><h2>After a restart</h2><p>What each hoster starts by itself is set under Hosters, with Edit.</p></header>
-  <div class="body"><label class="check"><input type="checkbox" name="autostart" value="1" {{ 'checked' if autostart == 'on' }} {{ 'disabled' if autostart == 'unavailable' }}><span>Start this site when its machine is turned on<small>{% if autostart == 'unavailable' %}Run <code>./start-site restart</code> on the machine once to set this up{% else %}Includes the routing, if mchoster handles it{% endif %}</small></span></label></div>
+  <div class="body"><label class="check"><input type="checkbox" name="autostart" value="1" {{ 'checked' if autostart == 'on' }} {{ 'disabled' if autostart == 'unavailable' }}><span>Start this site when its machine is turned on<small>{% if autostart == 'unavailable' %}Run <code>./mchoster-site restart</code> on the machine once to set this up{% else %}Includes the routing, if mchoster handles it{% endif %}</small></span></label></div>
   <footer><button class="btn primary" {{ 'disabled' if autostart == 'unavailable' }}>Save</button></footer></form>
 {% if may_choose_folders %}
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='backups') }}">{{ csrf_field() }}

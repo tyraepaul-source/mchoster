@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS orders (
     listing_id INTEGER REFERENCES listings(id),
     status TEXT NOT NULL DEFAULT 'pending_payment',
     -- pending_payment | paid | provisioning | active | failed | cancelled | ended
+    -- reserved: the server was deleted, its room is kept until the month is over
     stripe_session_id TEXT,
     amount_cents INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -128,12 +129,14 @@ MIGRATIONS = [
     ("orders", "ending", "INTEGER NOT NULL DEFAULT 0"),       # cancelled, but paid until then
     ("orders", "paid_until", "REAL NOT NULL DEFAULT 0"),
     ("orders", "paused", "INTEGER NOT NULL DEFAULT 0"),       # 1, or 2 if the server was running
+    ("orders", "hold", "TEXT NOT NULL DEFAULT ''"),           # JSON, the room kept for it, see holds.py
     ("listings", "recommended", "INTEGER NOT NULL DEFAULT 0"),
     ("servers", "modpack", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "random_id", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "join_host", "TEXT NOT NULL DEFAULT ''"),     # its own address, if any
     ("servers", "web_page", "TEXT NOT NULL DEFAULT ''"),      # domain/path of its public page
     ("servers", "page_cfg", "TEXT NOT NULL DEFAULT ''"),      # JSON, what that page shows, see pages.py
+    ("servers", "unlocked", "INTEGER NOT NULL DEFAULT 0"),    # its owner may change managed files
     ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, admins only; '' = none
     # On a copy only, see copies.py:
     ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows

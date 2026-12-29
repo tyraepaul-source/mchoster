@@ -326,7 +326,7 @@ if (files) {
         el("td", { class: "num soft nowrap" }, f.dir ? "Folder" : bytes(f.size)),
         el("td", { class: "soft nowrap" }, new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
         el("td", { class: "end" }, el("div", { class: "row tight" },
-          f.protected ? el("span", { class: "badge", title: "Managed by mchoster" }, "Managed") : null,
+          f.managed ?? f.protected ? el("span", { class: "badge", title: f.protected ? "Managed by mchoster. It can be unlocked in Settings" : "Unlocked in Settings. The server may not start without it" }, f.protected ? "Managed" : "Unlocked") : null,
           f.dir ? null : el("a", { class: "btn ghost sm icon-only", href: url(path), "aria-label": `Download ${f.name}`, title: "Download" }, icon("download")),
           f.protected && f.dir ? null : el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `More for ${f.name}`, "aria-haspopup": "menu", title: "More", onclick: (ev) => openMenu(ev.currentTarget, path, f) }, icon("ellipsis")))));
     }));
@@ -1017,19 +1017,22 @@ if (pick) {
   const val = (name) => form.querySelector(`[name="${name}"]:checked`)?.value;
   const version = $("[name=version]", pick), loaderVersion = $("[name=loader_version]", pick);
   const wanted = version.dataset.value;
-  let latest = 0;
+  const latest = new Map();
 
+  // `first` is what an optional choice offers when nothing is picked
   async function fill(select, query, first) {
-    const mine = ++latest;
-    select.replaceChildren(el("option", { value: "" }, "Loading…"));
+    const mine = {}, before = select.value;
+    latest.set(select, mine);
+    select.replaceChildren(el("option", { value: "" }, first || "Loading…"));
     try {
       const { versions } = await api("/api/versions?" + new URLSearchParams(query));
-      if (mine !== latest) return;
+      if (mine !== latest.get(select)) return;
       select.replaceChildren(...(first ? [el("option", { value: "" }, first)] : []),
         ...versions.map((v) => el("option", { value: v }, v)));
-      if (!first && versions.includes(wanted)) select.value = wanted;
+      const back = first ? before : wanted;
+      if (versions.includes(back)) select.value = back;
     } catch (e) {
-      if (mine === latest) select.replaceChildren(el("option", { value: "" }, "Couldn't load versions"));
+      if (mine === latest.get(select) && !first) select.replaceChildren(el("option", { value: "" }, "Couldn't load versions"));
       toast(e.message, true);
     }
   }
@@ -1062,7 +1065,7 @@ if (pick) {
     const upload = source() === "upload";
     $("#pack-upload")?.toggleAttribute("hidden", !upload);
     $("#pack-browse").hidden = upload;
-    if (upload) return;
+    if (upload) return packVersions();
     q.placeholder = source() === "curseforge" ? "Name, Project ID or file link" : "Search modpacks";
     results.hidden = false;
     $("#pack-note").textContent = "";
@@ -1078,6 +1081,15 @@ if (pick) {
       if (mine === round) results.replaceChildren(el("div", { class: "pack soft" }, e.message));
     }
   }
+  // an uploaded pack: the versions its loader exists for
+  const packLoader = $("[name=upload_loader]", pick);
+  let listed = null;
+  function packVersions() {
+    const kind = packLoader.value || "vanilla";
+    if (listed !== kind) fill($("[name=upload_version]", pick), { kind }, "Read from the pack");
+    listed = kind;
+  }
+  packLoader?.addEventListener("change", packVersions);
   const face = (p) => [p.icon ? el("img", { src: p.icon, alt: "", loading: "lazy" }) : el("span", { class: "ph" }),
     el("div", {}, el("b", {}, p.name), el("small", {}, p.summary)),
     el("span", { class: "faint small nowrap" }, `${Intl.NumberFormat("en", { notation: "compact" }).format(p.downloads)} downloads`)];
@@ -1113,9 +1125,11 @@ if (pick) {
 
   // sizes: presets, which hosters fit, and the Paper hint
   const size = ["vcpus", "ram_gb", "disk_gb"].map((n) => form.querySelector(`[name="${n}"]`));
+  let custom = false;
   function fit() {
     const [cpu, ram, disk] = size.map((i) => Number(i.value));
-    $$("[data-size]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.size === `${cpu},${ram},${disk}`));
+    const presets = $$("[data-size]"), same = !custom && presets.find((b) => b.dataset.size === `${cpu},${ram},${disk}`);
+    presets.forEach((b) => b.setAttribute("aria-pressed", b === (same || presets.at(-1))));      // the last one is Custom
     $$("[data-free]").forEach((c) => {
       const [t, r, d] = c.dataset.free.split(",").map(Number), ok = cpu <= t && ram <= r && disk <= d;
       const input = $("input", c);
@@ -1128,9 +1142,11 @@ if (pick) {
     if (hint) hint.hidden = !(val("kind") === "paper" && (cpu < 4 || ram < 12));
   }
   if (size[0]) {
-    size.forEach((i) => i.addEventListener("input", fit));
+    size.forEach((i) => i.addEventListener("input", () => { custom = true; fit(); }));
     $$("[data-size]").forEach((b) => b.addEventListener("click", () => {
-      b.dataset.size.split(",").forEach((v, i) => { size[i].value = v; });
+      custom = !b.dataset.size;
+      if (custom) size[0].select();
+      else b.dataset.size.split(",").forEach((v, i) => { size[i].value = v; });
       fit();
     }));
     $$("[name=kind]", pick).forEach((r) => r.addEventListener("change", fit));
@@ -1247,7 +1263,7 @@ if (updating) {
       away = 0;
     } catch {                     // expected: the site itself restarts at the end
       text.textContent = ++away < 90 ? "The site is restarting. This page continues by itself."
-        : "The site hasn't come back yet. On its machine, run ./start-site status.";
+        : "The site hasn't come back yet. On its machine, run ./mchoster-site status.";
       return;
     }
     if (run.state !== "working") return location.reload();

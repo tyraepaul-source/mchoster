@@ -1,4 +1,4 @@
-# Shared by start-site, start-hoster and start-router. Sets up what a fresh
+# Shared by mchoster-site, mchoster-hoster and mchoster-router. Sets up what a fresh
 # machine lacks: Python, screen, cron and (hosters) Docker. Uses sudo only when
 # something has to be installed.
 # The script that sources this sets NAME, ROOT, SCREEN_NAME and LOG first.
@@ -131,7 +131,9 @@ update() {  # site|hoster
 undo_interrupted_update() {  # then goes on with the old version's script
   [[ -f "$ROOT/.update/installing.json" ]] || return 0
   "$PY" -B "$ROOT/updater.py" recover || return 0
-  exec "$ROOT/start-$NAME" "$1"
+  local script="$ROOT/mchoster-$NAME"
+  [[ -x "$script" ]] || script="$ROOT/start-$NAME"          # its name before 0.12
+  exec "$script" "$1"
 }
 
 end_screen() {
@@ -148,8 +150,8 @@ autostart() {  # on|off|status SCRIPT
   local script="$ROOT/$2" now rest
   command -v crontab >/dev/null || { [[ "$1" == status ]] && { echo unavailable; return 0; }; die "cron is not installed. Run ./$2 restart on this machine once."; }
   now="$(crontab -l 2>/dev/null || true)"
-  # The second pattern is how earlier versions wrote it.
-  rest="$(grep -vF -e "'$script' boot # mchoster" <<<"$now" | { [[ "$2" == start-site ]] && grep -vF -e "cd '$ROOT' && ./start-site" || cat; } || true)"
+  # The other patterns are how earlier versions wrote it.
+  rest="$(grep -vF -e "'$script' boot # mchoster" -e "'$ROOT/${2/mchoster/start}' boot # mchoster" <<<"$now" | { [[ "$2" == mchoster-site ]] && grep -vF -e "cd '$ROOT' && ./start-site" || cat; } || true)"
   case "$1" in
     status) [[ "$rest" == "$now" ]] && echo off || echo on ;;
     on)  { [[ -z "$rest" ]] || printf '%s\n' "$rest"; echo "@reboot '$script' boot # mchoster"; } | crontab - ;;

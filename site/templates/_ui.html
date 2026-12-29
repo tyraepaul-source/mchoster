@@ -58,6 +58,11 @@
 </fieldset>
 {% endmacro %}
 
+{# Room a customer has paid for but has no server in, see holds.py #}
+{% macro kept_rooms() %}{% if not homelab %}{% for o in kept_room() %}
+<div class="note"><span style="flex:1">Room for a server ({{ o.plan }}) is reserved for you until {{ o.until }}. It is already paid for.</span><a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a></div>
+{% endfor %}{% endif %}{% endmacro %}
+
 {% macro plan_card(p, href, button) %}
 <article class="card plan{{ ' recommended' if p.recommended }}">
   <div class="stack sm">

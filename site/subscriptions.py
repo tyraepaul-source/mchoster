@@ -9,8 +9,12 @@ unless the admin (or the customer, by cancelling) says so.
 A server that isn't paid for is paused: stopped, and it can't be started. Its
 files stay, and it starts again when a payment arrives. Nothing is ever deleted
 here. If Stripe can't be asked, nothing changes.
+
+Deleting a server cancels its order for the end of the month that was paid. Until
+then the order is `reserved`: its room is kept (holds.py) for another server.
 """
 import calendar
+import json
 import threading
 import time
 from datetime import datetime, timezone
@@ -19,6 +23,7 @@ import billing
 import config as site_cfg
 import db
 import fleet
+import holds
 import provisioning
 from billing import StripeError
 from hosters import HosterError, Remote
@@ -78,7 +83,7 @@ def settle(session: dict):
                 _set(order["id"], subscription=sub, monthly=1, sub_state="active", ending=0, sub_error="",
                      paid_until=month_after(time.time()), sub_checked=0,
                      status="pending_payment" if order["status"] == "cancelled" else order["status"])
-    if order["status"] not in ("active", "ended"):
+    if order["status"] not in ("active", "ended", "reserved"):
         provisioning.fulfil(order["id"], states, paid=True)
 
 
@@ -149,6 +154,71 @@ def got_paid(order):
         resume(_get(order["id"]))
 
 
+# --------------------------------------------------- deleting a paid server
+
+def paid_for(order) -> bool:
+    """Whether there is time left that the customer has paid."""
+    if order["paused"] or order["sub_state"] in UNPAID:
+        return False
+    return order["sub_state"] in LIVE or time.time() < order["paid_until"]
+
+
+def delete(server, remote, forced=False) -> dict | None:
+    """Delete the server on its hoster and here. What was paid for is kept: returns
+    the order if its room is reserved now. Raises HosterError if the hoster says no."""
+    order = of_server(server["id"])
+    if order and order["subscription"] and order["sub_state"] not in OVER:
+        order = refresh(order)                           # it may have been renewed a moment ago
+    keeps = bool(order) and paid_for(order)
+    hold = {"hoster_id": server["hoster_id"], **{k: server[k] for k in (
+        "vcpus", "ram_gb", "disk_gb", "backups", "site_backups")}}
+    with holds.changing:
+        if keeps:                                        # first, so nobody else gets in between
+            others = holds.wanted(server["hoster_id"])
+            holds.tell(remote.hoster, {**others, holds.name(order["id"]): {
+                k: hold[k] for k in ("vcpus", "ram_gb", "disk_gb")}})
+        try:
+            remote.delete()
+        except HosterError as exc:
+            if exc.status != 404 and not (exc.unreachable and forced):
+                if keeps:
+                    holds.tell(remote.hoster, others)
+                raise
+        # What isn't kept ends its subscription too, see tick().
+        db.together(
+            ("UPDATE orders SET server_id=NULL, status='ended', sub_checked=0 WHERE server_id=?", server["id"]),
+            *([("UPDATE orders SET status='reserved', hold=?, ending=(ending OR subscription='') WHERE id=?",
+                json.dumps(hold), order["id"])] if keeps else []),
+            ("DELETE FROM servers WHERE id=?", server["id"]))
+    if not keeps:
+        return None
+    db.audit("system", "order.reserve", f"order {order['id']}: room kept until {day(order['paid_until'])}")
+    try:
+        reserved(_get(order["id"]))
+    except StripeError as exc:                           # tick() tries again
+        _set(order["id"], sub_error=f"Stripe: {exc}"[:300])
+    return _get(order["id"])
+
+
+def reserved(order):
+    """Without a server the order isn't renewed, and its room goes when the month is over."""
+    if order["subscription"] and order["sub_state"] in LIVE and not order["ending"]:
+        billing.end_later(order["subscription"], True)
+        order = refresh(order)
+    over = time.time() > order["paid_until"] and order["sub_state"] not in LIVE
+    if (over or order["sub_state"] in UNPAID) and db.run(
+            "UPDATE orders SET status='ended', hold='', sub_checked=0 WHERE id=? AND status='reserved'",
+            order["id"]).rowcount:
+        db.audit("system", "order.release", f"order {order['id']}: its month is over")
+
+
+def of_user(user_id) -> list[dict]:
+    """The orders this customer can create another server for."""
+    return [{**dict(o), "until": day(o["paid_until"])} for o in db.all(
+        "SELECT o.*, l.name plan FROM orders o JOIN listings l ON l.id=o.listing_id "
+        "WHERE o.user_id=? AND o.status='reserved' ORDER BY o.id", user_id)]
+
+
 # -------------------------------------------------------- pausing and resuming
 
 def lapsed(order) -> bool:
@@ -208,15 +278,18 @@ def enforce(order):
 
 def tick():
     now = time.time()
-    for order in db.all("SELECT * FROM orders WHERE monthly=1 AND status IN ('active','ended','cancelled')"):
+    for order in db.all("SELECT * FROM orders WHERE monthly=1 AND "
+                        "status IN ('active','ended','cancelled','reserved')"):
         try:
             if order["subscription"] and order["sub_state"] not in OVER and site_cfg.get("stripe_secret"):
                 wait = 600 if order["sub_state"] in UNPAID or now > order["paid_until"] else 6 * 3600
-                if order["status"] != "active" and now - order["sub_checked"] > 60:
+                if order["status"] not in ("active", "reserved") and now - order["sub_checked"] > 60:
                     billing.cancel(order["subscription"])            # nothing left to pay for
                     order = refresh(order)
                 elif now - order["sub_checked"] > wait:
                     order = refresh(order)
+            if order["status"] == "reserved":
+                reserved(order)
             enforce(order)
         except StripeError as exc:
             _set(order["id"], sub_checked=now, sub_error=f"Stripe: {exc}"[:300])
@@ -234,6 +307,8 @@ def _loop():
 
 
 def start():
+    # The site was stopped while it was creating a server in kept room.
+    db.run("UPDATE orders SET status='reserved' WHERE status='provisioning' AND hold!=''")
     threading.Thread(target=_loop, daemon=True).start()
 
 
@@ -241,7 +316,9 @@ def start():
 
 def describe(order) -> dict:
     """What to say about a monthly order, and what can be done:
-    {"text", "tone", "can": {pay, end, keep, card, got, pause}}"""
+    {"text", "tone", "can": {pay, end, keep, card, got, pause, create}}"""
+    if order["status"] == "reserved":
+        return {"text": f"Room kept until {day(order['paid_until'])}", "tone": "busy", "can": {"create": True}}
     if not order["monthly"] or order["status"] != "active" or not order["server_id"]:
         return {"text": "", "tone": "ok", "can": {}}
     now, until, state = time.time(), order["paid_until"], order["sub_state"]
@@ -294,5 +371,5 @@ def note(server) -> str:
     if order["subscription"] and order["sub_state"] in UNPAID:
         return f"The last payment didn't go through. Without one, this server is stopped on {day(order['paid_until'] + GRACE)}. Its files are kept."
     if order["ending"] or order["sub_state"] in OVER:
-        return f"This server is cancelled and runs until {day(order['paid_until'])}. Its files are kept after that until someone deletes it, so export it if you want them."
+        return f"This server is cancelled and runs until {day(order['paid_until'])}. Until then you can still keep it. Its files are kept after that until someone deletes it, so export it if you want them."
     return ""

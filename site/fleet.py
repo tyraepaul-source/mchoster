@@ -12,6 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import db
+import holds
 import hosters as hoster_api
 import pages
 import properties
@@ -82,6 +83,7 @@ def poll(hoster) -> dict:
                 db.run("UPDATE servers SET status=?, error=?, host_port=?, version=?, loader=?, "
                        "loader_version=? WHERE id=? AND hoster_server_id=?", *new, row["id"],
                        row["hoster_server_id"])       # it may have moved while we asked
+        holds.sync(hoster, snap["capacity"])
     return snap
 
 

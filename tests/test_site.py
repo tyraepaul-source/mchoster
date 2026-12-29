@@ -696,16 +696,119 @@ class Monthly(Base):
         self.assertEqual((self.did(), self.row(oid)["subscription"], db.one("SELECT COUNT(*) c FROM servers")["c"]),
                          (["start"], "sub_2", 1))
 
-    def test_deleting_the_server_ends_the_payments(self):
+    def kept(self):
+        """What the hoster was last told to keep free."""
+        return self.told[-1] if self.told else None
+
+    def delete(self, srv, fails=None):
+        self.told = []
+
+        def call(h, method, path, *a, body=None, **k):
+            self.sent.append((method, path))
+            if path == "/holds":
+                self.told.append(body["holds"])
+            if path == "/servers":
+                self.created = body
+            if method == "DELETE" and fails:
+                raise fails
+            return {}
+        hosters.call = call
+        return self.post(self.c, f"/servers/{srv['id']}/delete")
+
+    def test_deleting_keeps_the_room_for_the_month(self):
+        oid, srv = self.started()
+        hosters.call = lambda *a, **k: {"properties": {}}
+        self.assertIn("stays reserved until", self.c.get(f"/servers/{srv['id']}/settings").text)
+        self.delete(srv)
+        size = {"vcpus": 2, "ram_gb": 4, "disk_gb": 10}
+        self.assertEqual((self.row(oid)["status"], self.kept()), ("reserved", {f"order-{oid}": size}))
+        self.assertEqual([p for _, p in self.sent if p in ("/holds", f"/servers/{srv['hoster_server_id']}")],
+                         ["/holds", f"/servers/{srv['hoster_server_id']}"], "kept first, deleted second")
+        sub = self.stripe.subs["sub_1"]
+        self.assertEqual((sub["status"], sub["cancel_at_period_end"]), ("active", True))
+        self.assertIsNone(db.one("SELECT 1 FROM servers"))
+        for page in ("/servers", "/plans", "/orders"):
+            self.assertIn(f"/orders/{oid}/server", self.c.get(page).text)
+        # The plan changed and everything is full, but this is theirs.
+        db.run("UPDATE listings SET ram_gb=64, archived=1, enabled=0")
+        fleet._snap[self.hid]["capacity"]["available_ram_gb"] = 0
+        self.user("b")
+        self.assertEqual(self.post(self.client("b"), f"/orders/{oid}/server", name="x").location, "/orders")
+        self.assertEqual(self.c.get(f"/orders/{oid}/server").status_code, 200)
+        self.post(self.c, f"/orders/{oid}/server", name="again")
+        new, row = db.one("SELECT * FROM servers"), self.row(oid)
+        self.assertEqual((new["name"], new["ram_gb"], row["status"], row["server_id"], row["hold"], row["ending"]),
+                         ("again", 4, "active", new["id"], "", 1))
+        self.assertEqual(self.created["hold"], f"order-{oid}")
+        self.post(self.c, f"/orders/{oid}/server", name="and again")
+        self.assertEqual(db.one("SELECT COUNT(*) c FROM servers")["c"], 1)
+        self.post(self.c, f"/orders/{oid}/keep")
+        self.assertFalse(sub["cancel_at_period_end"])
+
+    def test_kept_room_ends_with_the_month(self):
+        oid, srv = self.started()
+        self.delete(srv)
+        self.ahead = self.MONTH + 60
+        subscriptions.tick()
+        self.assertEqual(self.row(oid)["status"], "reserved", "Stripe decides when it is over")
+        self.stripe.subs["sub_1"]["status"] = "canceled"
+        self.ahead += 700
+        subscriptions.tick()
+        self.assertEqual((self.row(oid)["status"], self.row(oid)["hold"]), ("ended", ""))
+        self.assertEqual(site.holds.wanted(self.hid), {})
+
+    def test_kept_room_when_stripe_is_down(self):
         oid, srv = self.started()
         self.stripe.down = True
-        self.post(self.c, f"/servers/{srv['id']}/delete")
-        subscriptions.tick()
-        self.assertEqual((self.row(oid)["status"], self.stripe.subs["sub_1"]["status"]), ("ended", "active"))
+        self.delete(srv)
+        self.assertEqual((self.row(oid)["status"], self.stripe.subs["sub_1"]["cancel_at_period_end"]), ("reserved", False))
         self.stripe.down = False
-        self.ahead = 90
+        subscriptions.tick()
+        self.assertTrue(self.stripe.subs["sub_1"]["cancel_at_period_end"])
+
+    def test_nothing_is_kept_if_it_was_not_paid(self):
+        oid, srv = self.started()
+        self.ahead = self.MONTH + 60
+        self.renew(state="past_due")
+        self.c = self.client("a")
+        self.is_now("running")
+        self.delete(srv)
+        self.assertEqual((self.row(oid)["status"], self.kept()), ("ended", None))
+        self.ahead += 90
         subscriptions.tick()
         self.assertEqual(self.stripe.subs["sub_1"]["status"], "canceled")
+
+    def test_not_deleted_means_nothing_changed(self):
+        oid, srv = self.started()
+        self.delete(srv, fails=hosters.HosterError("busy", 409))
+        self.assertEqual((self.row(oid)["status"], self.row(oid)["server_id"], self.kept()), ("active", srv["id"], {}))
+        self.assertFalse(self.stripe.subs["sub_1"]["cancel_at_period_end"])
+
+    def test_creating_in_kept_room_can_fail(self):
+        oid, srv = self.started()
+        self.delete(srv)
+
+        def full(*a, **k):
+            raise hosters.HosterError("no", 500)
+        hosters.call = full
+        self.assertIn("could not be created", self.post(self.c, f"/orders/{oid}/server", name="x").text)
+        self.assertEqual((self.row(oid)["status"], db.one("SELECT 1 FROM servers")), ("reserved", None))
+        fleet._snap[self.hid]["ok"] = False              # its machine is away: use another
+        other = self.hoster()
+        db.run("UPDATE listings SET hoster_ids=?", json.dumps([self.hid, other]))
+        hosters.call = lambda *a, **k: {}
+        self.post(self.c, f"/orders/{oid}/server", name="x")
+        self.assertEqual(db.one("SELECT hoster_id FROM servers")["hoster_id"], other)
+
+    def test_hosters_are_told_again(self):
+        oid, srv = self.started()
+        self.delete(srv)
+        hoster, want = db.one("SELECT * FROM hosters"), self.kept()
+        self.told.clear()
+        for now in ({}, want, {**want, "order-999": want[f"order-{oid}"]}):
+            site.holds.sync(hoster, {"holds": now})
+        site.holds.sync(hoster, {})                      # an older hoster
+        self.assertEqual(self.told, [want, want])
 
     def test_nothing_stops_while_stripe_cannot_be_asked(self):
         oid, _ = self.started()
@@ -748,6 +851,11 @@ class Monthly(Base):
         self.post(admin, f"/admin/orders/{oid}/got")
         self.assertEqual((self.did(), self.row(oid)["paused"]), (["start"], 0))
         self.assertGreater(self.row(oid)["paid_until"], time.time() + 27 * 86400)
+        self.delete(srv)
+        self.assertEqual((self.row(oid)["status"], self.row(oid)["ending"]), ("reserved", 1))
+        self.ahead += 32 * 86400
+        subscriptions.tick()
+        self.assertEqual(self.row(oid)["status"], "ended")
 
     def test_one_time_orders_are_left_alone(self):
         config.update(billing="once")
@@ -760,6 +868,9 @@ class Monthly(Base):
         self.ahead = 400 * 86400
         subscriptions.tick()
         self.assertEqual((self.did(), subscriptions.describe(self.row(oid))["can"]), ([], {}))
+        self.c = self.client("a")
+        self.delete(self.is_now("running"))
+        self.assertEqual((self.row(oid)["status"], self.kept()), ("ended", None))
 
     def test_months(self):
         at = lambda *d: site.subscriptions.datetime(*d, tzinfo=subscriptions.timezone.utc).timestamp()
@@ -778,6 +889,29 @@ class Monthly(Base):
         self.assertEqual(self.post(self.c, f"/admin/plans/{other}/recommend").status_code, 403)
         self.post(admin, f"/admin/plans/{self.pid}/delete")
         self.assertEqual(flagged(), [])
+
+
+class ManagedFiles(Base):
+    def test_unlocking(self):
+        owner, other = self.user("a"), self.user("b")
+        sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, ram_gb, disk_gb) "
+                     "VALUES (?,?,'srv_1','n','vanilla','1.21.1',2,4,10)", owner, self.hoster()).lastrowid
+        asked = []
+        hosters.call = lambda h, m, p, query=None, body=None, **k: asked.append((p.rsplit("/", 1)[1], query)) or {"entries": []}
+        a, b = self.client("a"), self.client("b")
+
+        def touch():
+            asked.clear()
+            a.get(f"/api/servers/{sid}/files")
+            a.delete(f"/api/servers/{sid}/file?path=x", headers={"X-CSRF": a.token}, data={"csrf": a.token})
+            self.post(a, f"/api/servers/{sid}/file/rename?path=x", to="y")
+            return [(p, (q or {}).get("unlocked")) for p, q in asked]
+        self.assertEqual(touch(), [("files", None), ("file", None), ("rename", None)], "locked unless asked for")
+        self.assertEqual(self.post(b, f"/servers/{sid}/managed-files", unlocked=1).status_code, 404)
+        self.post(a, f"/servers/{sid}/managed-files", unlocked=1)
+        self.assertEqual(touch(), [("files", 1), ("file", 1), ("rename", 1)])
+        self.post(a, f"/servers/{sid}/managed-files")
+        self.assertEqual(touch()[0], ("files", None))
 
 
 class Access(Base):

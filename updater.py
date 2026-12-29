@@ -317,11 +317,14 @@ def status(part) -> dict | None:
 
 def restart(part) -> str | None:
     """What went wrong, or None if it came up."""
+    script = ROOT / f"mchoster-{part}"
+    if not script.exists():                              # an old version that was put back
+        script = ROOT / f"start-{part}"
     try:
-        r = subprocess.run([str(ROOT / f"start-{part}"), "restart"], capture_output=True, text=True,
+        r = subprocess.run([str(script), "restart"], capture_output=True, text=True,
                            timeout=420, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"start-{part}: {exc}"
+        return f"{script.name}: {exc}"
     print(r.stdout, r.stderr, flush=True)                # goes to logs/update.log
     if r.returncode:
         return re.sub(r"\x1b\[[\d;]*m", "", r.stderr).strip()[-300:] or "it did not start"

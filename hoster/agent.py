@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mchoster hoster agent - stdlib-only HTTP API.
 
-Run by ./start-hoster. The site is the only client; everything except
+Run by ./mchoster-hoster. The site is the only client; everything except
 GET /v1/health needs ``Authorization: Bearer <token>``.
 
 The agent is the authority on two things:
@@ -102,6 +102,7 @@ def now_iso() -> str:
 
 LOCK = threading.RLock()
 SERVERS: dict[str, dict] = {}
+HOLDS: dict[str, dict] = {}      # room the site wants kept free: {name: {vcpus, ram_gb, disk_gb}}
 LIVE: dict[str, dict] = {}       # volatile numbers: cpu, memory, players, disk
 OP_LOCKS: dict[str, threading.Lock] = {}
 OP_COUNT: dict[str, int] = {}     # bumped after each operation, see monitor()
@@ -114,7 +115,9 @@ def load_state():
     path = cfg.state_path()
     if path.exists():
         # A damaged file must stop the agent, not silently become "no servers".
-        SERVERS.update(json.loads(path.read_text())["servers"])
+        data = json.loads(path.read_text())
+        SERVERS.update(data["servers"])
+        HOLDS.update(data.get("holds", {}))
 
 
 def save_state():
@@ -122,7 +125,7 @@ def save_state():
     with LOCK:
         tmp = path.with_suffix(".tmp")
         with open(tmp, "w") as fh:
-            json.dump({"servers": SERVERS}, fh, indent=2)
+            json.dump({"servers": SERVERS, "holds": HOLDS}, fh, indent=2)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
@@ -165,15 +168,33 @@ def holds_capacity(rec) -> bool:
     return rec["status"] in ACTIVE or bool(rec.get("listing_id") or rec.get("standby"))
 
 
-def capacity(excluding=None) -> dict:
+def set_holds(wanted):
+    """Room for customers who deleted their server but paid for the whole month. The
+    site sends the full list; creating a server with a hold's name uses it up."""
+    try:
+        new = {str(name): {k: int(size[k]) for k in ("vcpus", "ram_gb", "disk_gb")}
+               for name, size in wanted.items()}
+        if any(n < 1 for size in new.values() for n in size.values()):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ApiError("invalid holds") from exc
+    with LOCK:
+        HOLDS.clear()
+        HOLDS.update(new)
+        save_state()
+
+
+def capacity(excluding=None, hold=None) -> dict:
     with LOCK:
         recs = [r for r in SERVERS.values() if r["id"] != excluding]
-        held = [r["spec"] for r in recs if holds_capacity(r)]
+        kept = [size for name, size in HOLDS.items() if name != hold]
+        held = [r["spec"] for r in recs if holds_capacity(r)] + kept
         running = sum(r["status"] == "running" for r in recs)
         # Disk is promised to every server, including the part not yet used.
         promised = sum(max(0, int(r["spec"]["disk_gb"])
                            - LIVE.get(r["id"], {}).get("disk_bytes", 0) // 1024 ** 3)
-                       for r in recs)
+                       for r in recs) + sum(size["disk_gb"] for size in kept)
+        holds = {name: dict(size) for name, size in HOLDS.items()}
     threads = sum(int(s["vcpus"]) for s in held)
     ram = sum(int(s["ram_gb"]) for s in held)
     tt, tr = os.cpu_count() or 1, total_ram_gb()
@@ -187,13 +208,13 @@ def capacity(excluding=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
 
-def require_room(spec, excluding=None, disk=True):
-    cap = capacity(excluding)
+def require_room(spec, excluding=None, disk=True, hold=None):
+    cap = capacity(excluding, hold)
     for need, have, unit in ((spec["vcpus"], cap["available_threads"], "threads"),
                              (spec["ram_gb"], cap["available_ram_gb"], "GiB of RAM"),
                              (spec["disk_gb"] if disk else 0, cap["available_disk_gb"],
@@ -465,7 +486,7 @@ def create(body) -> dict:
     with LOCK:
         if sid in SERVERS:
             return SERVERS[sid]     # the site retried a request we already took
-        require_room(spec)
+        require_room(spec, hold=body.get("hold"))
         rec = {"id": sid, "owner": body.get("owner"), "listing_id": body.get("listing_id"),
                "spec": spec, "status": "provisioning", "phase": "Preparing", "eula": False,
                "public_host": str(body.get("public_host") or "")[:253],
@@ -474,6 +495,7 @@ def create(body) -> dict:
         if spec["preset"] == "bedrock":
             rec.update(status="eula", phase=None)
         SERVERS[sid] = rec
+        HOLDS.pop(str(body.get("hold")), None)
         save_state()
     if rec["status"] == "provisioning":
         in_background(rec, do_install, body.get("curseforge_key"))
@@ -1376,10 +1398,10 @@ def set_startup(mode):
     if mode not in cfg.STARTUP:
         raise ApiError("unknown startup choice")
     try:
-        r = subprocess.run([str(cfg.PROJECT_DIR / "start-hoster"), "autostart", "off" if mode == "off" else "on"],
+        r = subprocess.run([str(cfg.PROJECT_DIR / "mchoster-hoster"), "autostart", "off" if mode == "off" else "on"],
                            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ApiError("start-hoster could not be run on this machine", 409) from exc
+        raise ApiError("mchoster-hoster could not be run on this machine", 409) from exc
     if r.returncode:
         raise ApiError(re.sub(r"\x1b\[[\d;]*m|^\[hoster\] ", "", r.stderr).strip()[-300:]
                        or "this could not be set up", 409)
@@ -1444,6 +1466,7 @@ class Handler(BaseHTTPRequestHandler):
         self.body_read = False
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        self.unlocked = q.get("unlocked") == "1"         # the owner wants to change managed files too
         parts = [p for p in url.path.split("/") if p]
         try:
             if (self.command, url.path) == ("GET", "/v1/health"):
@@ -1484,6 +1507,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(202, {"ok": True})
         if (method, parts) == ("POST", ["startup"]):
             set_startup(self.body().get("mode"))
+            return self.reply(200, {"ok": True})
+        if (method, parts) == ("POST", ["holds"]):
+            set_holds(self.body().get("holds"))
             return self.reply(200, {"ok": True})
         if (method, parts) == ("PUT", ["uploads"]):
             uploads = cfg.data_root() / ".uploads"
@@ -1526,8 +1552,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True})
         elif rest == ["files"] and method == "GET":
             return self.reply(200, {"entries": [
-                {**e, "protected": is_protected(f"{q.get('path', '')}/{e['name']}")}
-                for e in safefs.listdir(rec["datadir"], q.get("path", ""))]})
+                {**e, "managed": (ours := is_protected(f"{q.get('path', '')}/{e['name']}")),
+                 "protected": ours and not self.unlocked} for e in safefs.listdir(rec["datadir"], q.get("path", ""))]})
         elif rest == ["file"]:
             return self.file_route(method, rec, q.get("path", ""))
         elif rest == ["folder"] and method == "POST":
@@ -1723,13 +1749,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(202, public(rec))
         raise ApiError("unknown endpoint", 404)
 
-    @staticmethod
-    def writable(rec, path):
+    def writable(self, rec, path):
         if not rec.get("installed"):
             raise ApiError("the server is still being installed", 409)
         if rec.get("standby"):
             raise ApiError("this is a live copy, so changes belong on the original", 409)
-        if is_protected(path):
+        if is_protected(path) and not self.unlocked:
             raise ApiError("this file is managed by mchoster and can't be changed", 403)
         touch(rec)
 
@@ -1776,7 +1801,7 @@ def main():
     global BACKEND
     cfg.data_root().mkdir(parents=True, exist_ok=True)
     if not cfg.token_hash():
-        log("FATAL: no token configured. Run ./start-hoster first.")
+        log("FATAL: no token configured. Run ./mchoster-hoster first.")
         return 1
     try:
         load_state()

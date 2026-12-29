@@ -7,7 +7,7 @@ relays (console output, file listings, lifecycle actions) and the hoster
 enforces, server-side, that every file/console operation is confined to one
 server's data directory.
 
-Config file: <project>/hoster/config.json  (created by ./start-hoster)
+Config file: <project>/hoster/config.json  (created by ./mchoster-hoster)
 """
 import hashlib
 import hmac

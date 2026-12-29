@@ -2,8 +2,8 @@
 """Initialize the site database and create the initial superadmin.
 
 Credentials come from SITE_ADMIN_USER / SITE_ADMIN_PASS (set by
-./start-site after prompting). If the database already has users, this
-is a no-op, so re-running ./start-site never resets anything.
+./mchoster-site after prompting). If the database already has users, this
+is a no-op, so re-running ./mchoster-site never resets anything.
 """
 import os
 import sys

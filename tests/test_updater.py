@@ -1,6 +1,9 @@
 """Replacing files, and getting back to exactly what was there."""
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -105,6 +108,55 @@ class Files(unittest.TestCase):
         self.assertLess(up.number("0.9.0"), up.number("0.10.0"))
         for bad in ("", "1", "1.0", "v1.0.0", "1.0.0; rm -rf", None):
             self.assertEqual(up.number(bad), (0,))
+
+
+class Scripts(unittest.TestCase):
+    """The launchers were called start-* before 0.12."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name, "here")
+        self.root.mkdir()
+        self.addCleanup(setattr, up, "ROOT", up.ROOT)
+
+    def script(self, path, text):
+        path.write_text("#!/usr/bin/env bash\n" + text)
+        path.chmod(0o755)
+
+    def test_restart_finds_either_name(self):
+        up.ROOT = self.root
+        self.script(self.root / "start-site", "echo old >&2; exit 1")
+        self.assertEqual(up.restart("site"), "old")
+        self.script(self.root / "mchoster-site", "exit 0")
+        self.assertIsNone(up.restart("site"))
+
+    def test_the_old_names_still_work(self):
+        source = Path(__file__).resolve().parent.parent
+        for part in ("site", "hoster", "router"):
+            shutil.copy2(source / f"start-{part}", self.root)
+            self.script(self.root / f"mchoster-{part}", 'echo "$0|$*"')
+            r = subprocess.run([str(self.root / f"start-{part}"), "a b", "c"], capture_output=True, text=True, cwd="/")
+            self.assertEqual(r.stdout.strip(), f"{self.root}/mchoster-{part}|a b c")
+
+    def test_autostart_knows_lines_of_older_versions(self):
+        source, table = Path(__file__).resolve().parent.parent, self.root / "table"
+        self.script(self.root / "crontab", f'[[ "$1" == -l ]] && exec cat {table}; cat > {table}.new; mv {table}.new {table}')
+
+        def cron(wish, part):
+            return subprocess.run(["bash", "-c", f'NAME=x ROOT=/m SCREEN_NAME=x LOG=x; source "{source}/common.sh"; '
+                                   f'autostart {wish} mchoster-{part}'], capture_output=True, text=True, check=True,
+                                  env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}"}).stdout.strip()
+        table.write_text("@daily mine\n@reboot '/m/start-site' boot # mchoster\n@reboot '/m/start-hoster' boot # mchoster\n")
+        self.assertEqual((cron("status", "site"), cron("status", "hoster")), ("on", "on"))
+        cron("on", "site")
+        self.assertEqual(table.read_text(), "@daily mine\n@reboot '/m/start-hoster' boot # mchoster\n"
+                                            "@reboot '/m/mchoster-site' boot # mchoster\n")
+        cron("off", "hoster")
+        cron("off", "site")
+        self.assertEqual((table.read_text(), cron("status", "site")), ("@daily mine\n", "off"))
+        table.write_text("@reboot cd '/m' && ./start-site\n")
+        self.assertEqual(cron("status", "site"), "on")
 
 
 if __name__ == "__main__":

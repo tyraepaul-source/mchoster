@@ -14,6 +14,7 @@ import config as site_cfg
 import copies
 import db
 import fleet
+import holds
 import hosters as hoster_api
 import limits
 import modpacks
@@ -79,7 +80,7 @@ def public_host(hoster) -> str:
 
 
 def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
-          online_mode=True, **more) -> int:
+          online_mode=True, hold=None, **more) -> int:
     pack = chosen.get("modpack")
     if chosen["preset"] == "bedrock" and not backups.able(hoster["id"]):
         raise ProvisionError(f"{hoster['name']} runs an older version of mchoster that can't run Bedrock "
@@ -90,7 +91,7 @@ def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
         loader=chosen["loader"], loader_version=chosen["loader_version"],
         modpack=json.dumps(pack) if pack else "", vcpus=vcpus, ram_gb=ram_gb, disk_gb=disk_gb,
         online_mode=int(online_mode), status="provisioning"), {
-            "public_host": public_host(hoster), "listing_id": listing_id, "curseforge_key": site_cfg.get("curseforge_key") or None,
+            "public_host": public_host(hoster), "listing_id": listing_id, "hold": hold, "curseforge_key": site_cfg.get("curseforge_key") or None,
             "spec": {"autofix": True, **chosen, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb,
                      "online_mode": online_mode, "motd": name}})
 
@@ -152,7 +153,7 @@ def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:
             raise ProvisionError(f"{h['name']} can't be reached.")
         if not copies.able(h["id"]):
             raise ProvisionError(f"{h['name']} runs an older version of mchoster that can't copy "
-                                 "servers. Update its files and run ./start-hoster restart there.")
+                                 "servers. Update its files and run ./mchoster-hoster restart there.")
     if server["listing_id"] and not state["capacity"].get("isolated"):
         raise ProvisionError(f"{hoster['name']} doesn't isolate servers, so customers' servers can't "
                              "be put there.")
@@ -191,7 +192,7 @@ def limit_reached(user, listing) -> bool:
     have = db.one("SELECT COUNT(*) c FROM servers WHERE user_id=? AND listing_id=?",
                   user["id"], listing["id"])["c"]
     waiting = db.one("SELECT COUNT(*) c FROM orders WHERE user_id=? AND listing_id=? AND "
-                     "status IN ('pending_payment','paid','provisioning')",
+                     "status IN ('pending_payment','paid','provisioning','reserved')",
                      user["id"], listing["id"])["c"]
     return have + waiting >= listing["per_user"]
 
@@ -220,3 +221,42 @@ def fulfil(order_id: int, from_states: tuple, paid: bool) -> int:
     db.run("UPDATE orders SET status='active', note='', server_id=?, updated_at=datetime('now') "
            "WHERE id=?", server_id, order_id)
     return server_id
+
+
+def recreate(order, name, chosen) -> int:
+    """Another server in the room kept for a customer who deleted theirs."""
+    order_id = order["id"]
+    if not db.run("UPDATE orders SET status='provisioning', updated_at=datetime('now') "
+                  "WHERE id=? AND status='reserved'", order_id).rowcount:
+        raise ProvisionError("This order has already been handled.")
+    try:
+        with holds.changing:
+            server_id = _into_hold(order, name, chosen)
+            db.run("UPDATE orders SET status='active', hold='', server_id=?, config=?, updated_at=datetime('now') "
+                   "WHERE id=?", server_id, json.dumps({"name": name, "chosen": chosen}), order_id)
+    except BaseException:
+        db.run("UPDATE orders SET status='reserved' WHERE id=?", order_id)
+        raise
+    return server_id
+
+
+def _into_hold(order, name, chosen) -> int:
+    user = db.one("SELECT * FROM users WHERE id=?", order["user_id"])
+    listing = db.one("SELECT * FROM listings WHERE id=?", order["listing_id"])
+    hold = json.loads(order["hold"])
+    plan = {**dict(listing), **{k: v for k, v in hold.items() if k != "hoster_id"}}
+    kept = db.one("SELECT * FROM hosters WHERE id=? AND status!='offline'", hold["hoster_id"])
+    if kept and (state := fleet.poll(kept))["ok"] and state["capacity"].get("isolated"):
+        try:
+            return _send(user, kept, name, chosen, plan["vcpus"], plan["ram_gb"], plan["disk_gb"],
+                         listing_id=listing["id"], backups=plan["backups"], site_backups=plan["site_backups"],
+                         hold=holds.name(order["id"]))
+        except HosterError as exc:
+            if exc.status != 409:
+                raise ProvisionError(f"The server could not be created: {exc}") from exc
+    # That machine is away. Any other this plan may use will do.
+    try:
+        return create_from_listing(user, plan, name, chosen)
+    except ProvisionError as exc:
+        raise ProvisionError("The machine your server's room is kept on can't take servers right now. "
+                             "Please try again later." if str(exc) == FULL else str(exc)) from exc

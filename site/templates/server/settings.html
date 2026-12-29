@@ -133,13 +133,18 @@
 </form></dialog>
 {% endif %}
 {% set gone = srv.live.status == 'missing' %}
+{% if not gone %}<form class="card" id="managed" method="post" action="{{ url_for('server_managed_files', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Managed files</h2><p>What the server needs to start, such as {{ 'bedrock_server' if srv.preset == 'bedrock' else 'server.jar and the libraries folder' }}. mchoster looks after these, so normally they are locked.</p></header>
+  <div class="body"><label class="check"><input type="checkbox" name="unlocked" value="1" {{ 'checked' if srv.unlocked }}><span>Unlock managed files<small>You can then change, replace and delete them under Files. If you break them, the server may not start any more, and backups don't contain them. Export the server first to be safe. Locking them again doesn't undo your changes.</small></span></label></div>
+  <footer><button class="btn primary">Save</button></footer>
+</form>{% endif %}
 <section class="card danger">
   <header><h2>{{ 'Remove entry' if gone else 'Delete server' }}</h2>
     <p>{{ 'The hoster no longer has this server. Removing the entry only cleans up this list.' if gone else 'Deletes the world, plugins, backups and every other file. This cannot be undone.' }}</p>
     <button type="button" class="btn danger" data-open="delete">{{ icon('trash-2') }}{{ 'Remove entry' if gone else 'Delete server' }}</button></header>
 </section>
 {% if gone %}{{ confirm('delete', url_for('server_delete', server_id=srv.id), 'Remove ' ~ srv.name ~ '?', 'Nothing on ' ~ srv.hoster ~ ' is changed.', 'Remove entry') }}
-{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world, all files and ' ~ ('all backups, also the ' ~ kept_here ~ ' on the site\'s machine,' if kept_here else 'all backups') ~ ' are deleted for good. ' ~ ('The monthly payments for it end. ' if paid_monthly(srv) else '') ~ 'Export the server first if you may want it back.', 'Delete server', match=srv.name) %}
+{% else %}{% call confirm('delete', url_for('server_delete', server_id=srv.id), 'Delete ' ~ srv.name ~ '?', 'The world, all files and ' ~ ('all backups, also the ' ~ kept_here ~ ' on the site\'s machine,' if kept_here else 'all backups') ~ ' are deleted for good. ' ~ after_deleting(srv) ~ 'Export the server first if you may want it back.', 'Delete server', match=srv.name) %}
 {% if srv.live.status == 'unreachable' and 'manage_servers' in perms %}<label class="check"><input type="checkbox" name="force" value="1"><span>Remove it from this site even though the hoster can't be reached<small>Its files and container stay on {{ srv.hoster }} until you clean them up there.</small></span></label>{% endif %}
 {% endcall %}{% endif %}
 {% endblock %}

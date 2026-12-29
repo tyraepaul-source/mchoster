@@ -88,6 +88,13 @@ textarea { height: auto; padding: 10px 12px; }
 input::placeholder { color: var(--faint); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 0; border-color: var(--faint); }
 input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; accent-color: var(--solid); flex: none; }
+input[type=checkbox] { appearance: none; display: grid; place-content: center; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--raised); cursor: pointer; transition: background .12s, border-color .12s; }
+input[type=checkbox]:checked { background: var(--solid); border-color: var(--solid); }
+input[type=checkbox]:checked::before { content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--on-solid); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+input[type=checkbox]:disabled { opacity: .5; cursor: not-allowed; }
+input[type=file] { width: 100%; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); color: var(--soft); font: inherit; box-shadow: var(--shadow); cursor: pointer; }
+input[type=file]::file-selector-button { height: 28px; margin: 0 12px 0 0; padding: 0 12px; border: 0; border-radius: 6px; background: var(--hover); color: var(--text); font: 500 13px/1 Geist, sans-serif; cursor: pointer; transition: background .12s; }
+input[type=file]:hover::file-selector-button { background: var(--line); }
 .check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .check input { margin-top: 3px; }
 .check small { display: block; color: var(--faint); font-size: 13px; }

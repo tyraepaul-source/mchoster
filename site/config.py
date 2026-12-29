@@ -1,4 +1,4 @@
-"""Site configuration: <project>/site/config.json (created by ./start-site)."""
+"""Site configuration: <project>/site/config.json (created by ./mchoster-site)."""
 import json
 import os
 import re
@@ -60,12 +60,12 @@ def autostart(wish="status") -> str:
     """Whether the site starts with this machine: on, off or unavailable. With
     "on" or "off" as the wish, change it; raises RuntimeError if that fails."""
     try:
-        r = subprocess.run([str(PROJECT_DIR / "start-site"), "autostart", wish], capture_output=True,
+        r = subprocess.run([str(PROJECT_DIR / "mchoster-site"), "autostart", wish], capture_output=True,
                            text=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         if wish == "status":
             return "unavailable"
-        raise RuntimeError("start-site could not be run.") from exc
+        raise RuntimeError("mchoster-site could not be run.") from exc
     if wish == "status":
         return r.stdout.strip() if r.returncode == 0 else "unavailable"
     if r.returncode:

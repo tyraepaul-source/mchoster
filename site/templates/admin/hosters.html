@@ -2,7 +2,7 @@
 {% from "_ui.html" import icon, status, meter, ago, confirm, csrf_field with context %}
 {% macro editor(id, h=None, startup=None) %}
 <dialog id="{{ id }}"><form method="post" action="{{ url_for('admin_hoster_save') }}">{{ csrf_field() }}
-  <header><h2>{{ 'Edit ' ~ h.name if h else 'Add a hoster' }}</h2>{% if not h %}<p>Run <code>./start-hoster</code> on the machine first. It prints the token you need here.</p>{% endif %}</header>
+  <header><h2>{{ 'Edit ' ~ h.name if h else 'Add a hoster' }}</h2>{% if not h %}<p>Run <code>./mchoster-hoster</code> on the machine first. It prints the token you need here.</p>{% endif %}</header>
   <input type="hidden" name="id" value="{{ h.id if h else '' }}">
   <label class="field"><span>Name</span><input name="name" value="{{ h.name if h else '' }}" maxlength="60" required></label>
   <div class="cols" style="grid-template-columns:2fr 1fr"><label class="field"><span>IP address or hostname</span><input name="host" value="{{ h.host if h else '' }}" placeholder="192.168.1.20" required></label>
@@ -20,7 +20,7 @@
 <div class="head"><div><h1>Hosters</h1><p>The machines your servers run on, and what is running on each.</p></div>
   {% if not limited %}<button type="button" class="btn primary" data-open="add-hoster">{{ icon('plus') }}Add hoster</button>{% endif %}</div>
 {% if not limited %}{{ editor('add-hoster') }}{% endif %}
-{% if not hosters %}<div class="empty">{{ icon('hard-drive') }}<h2>No hosters yet</h2><p>{% if limited %}Your account can't use any hoster yet.{% else %}Run <code>./start-hoster</code> on a machine, then add it here with the token it prints.{% endif %}</p></div>{% endif %}
+{% if not hosters %}<div class="empty">{{ icon('hard-drive') }}<h2>No hosters yet</h2><p>{% if limited %}Your account can't use any hoster yet.{% else %}Run <code>./mchoster-hoster</code> on a machine, then add it here with the token it prints.{% endif %}</p></div>{% endif %}
 <div class="stack" data-hosters>
 {% for x in hosters %}{% set h, state, c = x.row, x.state, x.state.capacity %}
 <section class="card" id="hoster-{{ h.id }}">

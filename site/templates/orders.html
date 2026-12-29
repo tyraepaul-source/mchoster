@@ -11,6 +11,7 @@
   <td data-label="Price" class="num">{{ o.amount_cents|money }}{% if o.monthly %}<small>a month</small>{% endif %}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
   <td class="end"><div class="row">
   {% if o.server_id %}<a class="btn sm" href="{{ url_for('server_console', server_id=o.server_id) }}">Open server</a>{% endif %}
+  {% if o.sub.can.create %}<a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a>{% endif %}
   {% for name, label in [('pay', 'Pay now'), ('keep', 'Keep it after all'), ('card', 'Card and receipts')] if o.sub.can[name] %}<form method="post" action="{{ url_for('order_action', order_id=o.id, action=name) }}">{{ csrf_field() }}<button class="btn sm {{ 'primary' if name == 'pay' }}">{{ label }}</button></form>{% endfor %}
   {% if o.sub.can.end %}<button type="button" class="btn sm" data-open="end-{{ o.id }}">Cancel</button>{% endif %}
   {% if o.status == 'pending_payment' %}
