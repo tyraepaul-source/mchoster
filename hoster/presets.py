@@ -411,7 +411,8 @@ def _pack_path(datadir: Path, rel: str) -> Path:
     return datadir.joinpath(*p.parts)
 
 
-def _extract(zf: zipfile.ZipFile, datadir: Path, prefix: str, skip=()):
+def _extract(zf: zipfile.ZipFile, datadir: Path, prefix: str, skip=()) -> list[Path]:
+    placed = []
     for info in zf.infolist():
         if info.is_dir() or not info.filename.startswith(prefix):
             continue
@@ -422,6 +423,8 @@ def _extract(zf: zipfile.ZipFile, datadir: Path, prefix: str, skip=()):
         dest.parent.mkdir(parents=True, exist_ok=True)
         with zf.open(info) as src, open(dest, "wb") as out:
             shutil.copyfileobj(src, out)
+        placed.append(dest)
+    return placed
 
 
 def _check_size(zf, spec):
@@ -446,22 +449,34 @@ def _fetch_all(jobs, log, what="mods"):
             done += 1
             if done % 10 == 0 or done == len(jobs):
                 log(f"Downloaded {done}/{len(jobs)} {what}")
+    return [dest for _, dest, *_ in jobs]
+
+
+def loader_of(index) -> tuple[str | None, str | None, str | None]:
+    """(Minecraft version, loader, its version) a .mrpack asks for."""
+    deps = index.get("dependencies") or {}
+    loader = next((l for l in ("neoforge", "forge") if l in deps), None) \
+        or ("fabric" if "fabric-loader" in deps else None)
+    return deps.get("minecraft"), loader, deps.get("fabric-loader") or deps.get(loader)
+
+
+def put_loader(spec, datadir, log, run_java):
+    if run_java:                  # None: only the pack's own files are wanted
+        _INSTALL[spec["loader"]](spec, spec["version"], datadir, log, run_java)
 
 
 def _install_mrpack(zf, spec, datadir, log, run_java):
     index = json.loads(zf.read("modrinth.index.json"))
     deps = index.get("dependencies") or {}
-    mc = deps.get("minecraft") or spec.get("version")
-    loader = next((l for l in ("neoforge", "forge") if l in deps), None) \
-        or ("fabric" if "fabric-loader" in deps else None)
+    mc, loader, build = loader_of(index)
+    mc = mc or spec.get("version")
     if not loader:
         raise InstallError("this modpack needs a loader mchoster does not support "
                            f"({', '.join(k for k in deps if k != 'minecraft') or 'none listed'})")
-    spec.update(version=mc, loader=loader,
-                loader_version=deps.get("fabric-loader") or deps.get(loader))
+    spec.update(version=mc, loader=loader, loader_version=build)
     log(f"{index.get('name', 'Modpack')} {index.get('versionId', '')}: "
         f"Minecraft {mc}, {loader} {spec['loader_version']}")
-    _INSTALL[loader](spec, mc, datadir, log, run_java)
+    put_loader(spec, datadir, log, run_java)
     jobs = []
     for f in index.get("files", []):
         if (f.get("env") or {}).get("server") == "unsupported":
@@ -469,9 +484,7 @@ def _install_mrpack(zf, spec, datadir, log, run_java):
         if not f.get("hashes"):
             raise InstallError(f"modpack file has no checksum: {f.get('path')}")
         jobs.append((_pack_url(f["downloads"][0]), _pack_path(datadir, f["path"]), f["hashes"]))
-    _fetch_all(jobs, log)
-    _extract(zf, datadir, "overrides/")
-    _extract(zf, datadir, "server-overrides/")
+    return _fetch_all(jobs, log) + _extract(zf, datadir, "overrides/") + _extract(zf, datadir, "server-overrides/")
 
 
 def _read_cf_manifest(zf) -> dict | None:
@@ -511,7 +524,7 @@ def _cf_download_mods(manifest, datadir, log, key):
         folder = "mods" if f["fileName"].endswith(".jar") else "resourcepacks"
         jobs.append((_pack_url(f["downloadUrl"]), _pack_path(datadir, f"{folder}/{f['fileName']}"),
                      {"sha1": sha1}, key))
-    _fetch_all(jobs, log)
+    return _fetch_all(jobs, log)
 
 
 def _install_zip(zf, spec, datadir, log, run_java, key, manifest=None):
@@ -524,11 +537,10 @@ def _install_zip(zf, spec, datadir, log, run_java, key, manifest=None):
         raise InstallError("this zip does not say which loader it needs - pick the loader and "
                            "Minecraft version when creating the server")
     log(f"Modpack: Minecraft {mc}, {loader} {spec.get('loader_version') or '(latest)'}")
-    _INSTALL[loader](spec, mc, datadir, log, run_java)
+    put_loader(spec, datadir, log, run_java)
     if own and not manifest:
-        _cf_download_mods(own, datadir, log, key)
-        _extract(zf, datadir, (own.get("overrides") or "overrides").rstrip("/") + "/")
-        return
+        return _cf_download_mods(own, datadir, log, key) \
+            + _extract(zf, datadir, (own.get("overrides") or "overrides").rstrip("/") + "/")
     names = [n for n in zf.namelist() if not n.startswith("__MACOSX/")]
     tops = {n.split("/")[0] for n in names}
     prefix = ""
@@ -537,10 +549,20 @@ def _install_zip(zf, spec, datadir, log, run_java, key, manifest=None):
         if prefix == "mods/":
             prefix = ""
     log("Unpacking server files")
-    _extract(zf, datadir, prefix, skip={"server.jar", "eula.txt", "fabric-server-launch.jar"})
+    return _extract(zf, datadir, prefix, skip={"server.jar", "eula.txt", "fabric-server-launch.jar"})
 
 
-def _modpack(spec, datadir, log, run_java, uploads: Path, key):
+def is_client_pack(path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return bool({"modrinth.index.json", "manifest.json"} & set(zf.namelist()))
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
+def modpack(spec, datadir, log, run_java, uploads: Path, key, client_to: Path | None = None) -> list[Path]:
+    """Install a pack. Returns the files that came with it. What players install, where
+    the pack has that, is kept as `client_to`."""
     pack = spec.get("modpack") or {}
     work = datadir / ".mchoster-pack.zip"
     manifest = None
@@ -563,14 +585,19 @@ def _modpack(spec, datadir, log, run_java, uploads: Path, key):
                 _download(_pack_url(pack["manifest_url"]), client, None, key)
                 with zipfile.ZipFile(client) as cz:
                     manifest = _read_cf_manifest(cz)
+                if client_to and manifest:
+                    shutil.copyfile(client, client_to)
             finally:
                 client.unlink(missing_ok=True)
         with zipfile.ZipFile(work) as zf:
             _check_size(zf, spec)
             if "modrinth.index.json" in zf.namelist():
-                _install_mrpack(zf, spec, datadir, log, run_java)
+                placed = _install_mrpack(zf, spec, datadir, log, run_java)
             else:
-                _install_zip(zf, spec, datadir, log, run_java, key, manifest)
+                placed = _install_zip(zf, spec, datadir, log, run_java, key, manifest)
+        if client_to and not manifest and is_client_pack(work):
+            shutil.copyfile(work, client_to)
+        return placed
     except zipfile.BadZipFile as exc:
         raise InstallError("that file is not a valid .zip or .mrpack") from exc
     finally:
@@ -628,11 +655,12 @@ def set_eula(datadir: Path, accepted: bool):
 
 # ------------------------------------------------------------------- public
 
-def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_key=None):
+def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_key=None, client_to=None) -> list[Path]:
+    """Returns the files that came with a modpack."""
     datadir.mkdir(parents=True, exist_ok=True)
-    preset = spec["preset"]
+    preset, placed = spec["preset"], []
     if preset == "modpack":
-        _modpack(spec, datadir, log, run_java, uploads, curseforge_key)
+        placed = modpack(spec, datadir, log, run_java, uploads, curseforge_key, client_to)
     else:
         _INSTALL[preset](spec, spec["version"], datadir, log, run_java)
     if preset == "bedrock":
@@ -640,7 +668,7 @@ def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_
             "server-name": (spec.get("motd") or "A Minecraft Server").replace(";", " "), "allow-list": "false",
             "online-mode": "true" if spec.get("online_mode", True) else "false"}, plain=True)
         log("Installation complete")
-        return
+        return placed
     set_eula(datadir, False)
     # A modpack may ship its own server.properties: keep it, set only ours.
     set_properties(datadir, {
@@ -648,3 +676,4 @@ def install(spec: dict, datadir: Path, log, run_java, uploads: Path, curseforge_
         "online-mode": "true" if spec.get("online_mode", True) else "false",
     })
     log("Installation complete")
+    return placed

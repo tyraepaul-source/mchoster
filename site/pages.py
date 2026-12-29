@@ -10,9 +10,9 @@ import time
 import db
 from hosters import HosterError
 
-USUAL = {"show": "info", "address": True, "players": True, "type": True, "text": ""}
+USUAL = {"show": "info", "address": True, "players": True, "type": True, "pack": False, "text": ""}
 SHOW = ("info", "map", "off")
-PART = re.compile(r"(.+)/(?:(map\.json)|tiles/([0-5]/-?\d{1,6}_-?\d{1,6})\.png)")
+PART = re.compile(r"(.+)/(?:(map\.json|modpack\.json|modpack)|tiles/([0-5]/-?\d{1,6}_-?\d{1,6})\.png)")
 KEEP = 5                         # seconds an answer about a map is good for, however many ask
 
 _worlds: dict[int, tuple] = {}
@@ -23,7 +23,7 @@ def settings(row) -> dict:
 
 
 def split(path) -> tuple[str, str | None]:
-    """The address of the page, and which part of the map is wanted."""
+    """The address of the page, and which part of it is wanted."""
     if m := PART.fullmatch(path):
         return m[1], m[2] or m[3]
     return path, None
@@ -38,7 +38,7 @@ def save(srv, remote, form) -> dict:
     if show == "off":                               # the rest isn't on screen then: keep it
         new = {**old, "show": show}
     else:
-        new = {"show": show, **{k: k in form for k in ("address", "players", "type")},
+        new = {"show": show, **{k: k in form for k in ("address", "players", "type", "pack")},
                "text": form.get("text", "").replace("\r\n", "\n").strip()[:500]}
     db.run("UPDATE servers SET page_cfg=? WHERE id=?", json.dumps(new), srv["id"])
     _worlds.pop(srv["id"], None)
@@ -77,7 +77,8 @@ def now(srv) -> dict:
     if not srv["page"]["players"]:
         return {}
     up = srv["live"]["status"] == "running"
-    return {"online": up, "players": srv["live"]["players"] if up else None}
+    who = srv["live"]["players"] if up else None
+    return {"online": up, "players": who and {k: who[k] for k in ("online", "max")}}      # never their names
 
 
 def progress(srv, remote) -> str:

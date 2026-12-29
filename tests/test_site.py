@@ -28,6 +28,7 @@ import fleet
 import hosters
 import modpacks
 import billing
+import packs
 import pages
 import plugins
 import properties
@@ -128,6 +129,22 @@ class PublicPage(Base):
             self.assertIn(part, text)
         self.assertEqual(self.anyone.get("/server/abc/map.json").status_code, 404)
         self.assertEqual(self.anyone.get("/server/abc/tiles/0/0_0.png").status_code, 404)
+        self.assertEqual(self.anyone.get("/server/abc/modpack.json").status_code, 404)
+
+    def test_the_modpack_is_only_there_if_wanted(self):
+        db.run("UPDATE servers SET preset='fabric' WHERE id=?", self.sid)
+        self.assertEqual(self.anyone.get("/server/abc/modpack").status_code, 404)
+        self.set(show="info", pack="1")
+        self.assertIn("Download the modpack", self.anyone.get("/server/abc").text)
+        self.addCleanup(setattr, packs, "players", packs.players)
+        packs.players = lambda srv, remote, kind=None: {"state": "working", "size": None, "kind": "modrinth", "sign": "secret"}
+        self.assertEqual(self.anyone.get("/server/abc/modpack.json").json, {"state": "working", "size": None, "kind": "modrinth"})
+        self.assertEqual(self.anyone.get("/server/abc/modpack").status_code, 502)
+
+    def test_nobodys_name_is_given_away(self):
+        fleet._snap[self.hid]["servers"]["srv_x"]["live"]["players"]["names"] = ["Alex"]
+        self.set(show="map", players="1")
+        self.assertNotIn("Alex", self.anyone.get("/server/abc/map.json").text)
 
     def test_shows_only_what_was_chosen(self):
         self.set(show="info", text="<b>Hello</b>\r\nthere")
@@ -211,6 +228,66 @@ class Software(Base):
         self.user("b")
         self.assertEqual(self.client("b").get(self.url).status_code, 404)
         self.assertEqual(self.moved(), [])
+
+
+class ModUpdates(Base):
+    """Two mods: one known to both places, one only to CurseForge."""
+    def setUp(self):
+        super().setUp()
+        self.srv = {"id": 1, "name": "S", "version": "1.21.1", "loader": "fabric", "preset": "modpack", "hoster": "h",
+                    "modpack": json.dumps({"source": "curseforge", "project": "7", "version": "10"})}
+        self.files = [{"file": f"{n}-1.jar", "on": True, "sha1": n, "name": n, "version": "1"} for n in ("a", "b", "nobody")]
+        self.addCleanup(setattr, packs, "_get", packs._get)
+        self.addCleanup(setattr, packs, "_cf", packs._cf)
+        config.update(curseforge_key="k")
+        self.addCleanup(config.update, curseforge_key="")
+        mr = lambda i, file, kind, date, needs=(): {"id": i, "project_id": "MA", "version_number": i, "version_type": kind, "date_published": date,
+            "files": [{"filename": file, "primary": True, "url": f"https://cdn.modrinth.com/{file}", "size": 1, "hashes": {"sha1": file[0]}}],
+            "dependencies": [{"dependency_type": "required", "project_id": p} for p in needs]}
+        cf = lambda i, mod, name, url=True, needs=(): {"id": i, "modId": mod, "fileName": name, "displayName": name, "fileFingerprint": mod, "releaseType": 1,
+            "fileDate": f"2026-01-{i:02}", "downloadUrl": f"https://edge.forgecdn.net/{name}" if url else None, "hashes": [{"algo": 1, "value": f"n{i}"}],
+            "dependencies": [{"relationType": 3, "modId": n} for n in needs]}
+        self.url = True
+
+        def get(url, headers=None, body=None, ttl=0):
+            if url.endswith("/version_files"):
+                return {"a": mr("1", "a-1.jar", "release", "2026-01-01")}
+            if url.endswith("/update"):
+                self.assertEqual(body["version_types"], ["release"])
+                return {"a": mr("2", "a-2.jar", "release", "2026-02-01")}
+            return [{"id": "MA", "slug": "a", "client_side": "required"}]
+
+        def ask(path, body=None, **q):
+            index = lambda i, loader=4, mc="1.21.1", kind=1: {"gameVersion": mc, "fileId": i, "releaseType": kind, "modLoader": loader}
+            if path == "/fingerprints/432":
+                return {"exactMatches": [{"file": cf(1, 21, "a-1.jar")}, {"file": cf(2, 22, "b-1.jar")}]}
+            if path == "/mods":
+                return [{"id": 21, "latestFilesIndexes": [index(5), index(9, 6), index(8, mc="1.21.4"), index(7, kind=2)]},
+                        {"id": 22, "latestFilesIndexes": [index(2)]}]
+            if path == "/mods/files":
+                self.assertEqual(body, {"fileIds": [5]})
+                return [cf(5, 21, "a-5.jar", self.url, [22, 33])]
+            if path == "/mods/33":
+                return {"name": "Lib", "latestFilesIndexes": [index(6)]}
+            if path == "/mods/33/files/6":
+                return cf(6, 33, "lib.jar")
+            if path == "/mods/7/files":
+                return [{"id": i, "displayName": f"v{i}", "releaseType": 1, "gameVersions": [mc, "Fabric"], "isServerPack": i == 13}
+                        for i, mc in ((9, "1.21.1"), (11, "1.21.1"), (12, "1.21.4"), (13, "1.21.1"))]
+            raise AssertionError(path)
+        packs._get, packs._cf = get, ask
+
+    def test_the_newest_that_fits(self):
+        known = packs.recognise(self.files, {"a": 21, "b": 22})
+        rows = packs.newer_mods(self.srv, self.files, known)
+        self.assertEqual([(r["name"], r["file"], r["on"]) for r in rows], [("a", "a-5.jar", "curseforge")])
+        self.assertEqual([n["name"] for n in packs.needed(self.srv, rows, known)], ["Lib"])      # 22 is there already
+        self.assertEqual(known["nobody"], {})
+        self.url = False                          # its author only allows curseforge.com
+        self.assertEqual(packs.newer_mods(self.srv, self.files, known)[0]["file"], "a-2.jar")
+
+    def test_versions_of_the_pack(self):
+        self.assertEqual(packs.newer_packs(self.srv), {"versions": [{"id": "11", "name": "v11", "steady": True}], "other": ["1.21.4"]})
 
 
 class Backups(Base):

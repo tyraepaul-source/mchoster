@@ -226,6 +226,32 @@ has a world is tested with a scratch world. An author's own CurseForge server pa
 is only changed if it fails to start. It can't repair a mod's code, broken scripts
 or configs, or problems that only show up while playing.
 
+## Updating modpacks and mods
+
+**Mods > Updates** shows when there is a newer version of the pack, or of single mods, on Modrinth or
+CurseForge (which needs an API key). Nothing is ever updated until someone presses the button, because
+players can't join with other versions than the server's.
+
+- **Update modpack** moves to a newer version from the pack's authors. This is the safest way.
+- **Update mods** gets the newest version of the mods you tick, for the same Minecraft version. Mods that
+  weren't made to go together may not work together.
+- **Upload a new version** does the same with a `.mrpack` or `.zip` of your own.
+
+The files are downloaded while the server runs. Then it is stopped, a backup is made if you want one, and it is
+test-started with a scratch world. If a mod's new version keeps it from starting, that mod goes back to the
+old one. If nothing helps, everything goes back. A test start can't find problems that only show up while
+playing, or a new version that no longer has some of its blocks. For that, there is the backup.
+
+Mods you added stay, and ones you turned off or deleted stay that way. If you and the pack both changed a settings
+file, the pack's is used and yours is put in the `before-update` folder. A version for another Minecraft
+version, or another loader, needs a new server.
+
+**Modpack for players** is a file they import in the CurseForge app, the Modrinth App or Prism Launcher to get
+exactly the server's mods. It is the pack's own version for players, with its mods brought in line with the
+server's. **Settings > Public page** can offer it to everyone with the link. Mods that the launcher can't download
+itself are put in the file. Packs you uploaded as a server pack don't have extras for players in them,
+and a server moved to another hoster loses those of an uploaded pack.
+
 ## Routing: domains without nginx
 
 **Routing** in the admin menu decides who handles incoming traffic:
@@ -320,9 +346,9 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           theme.py, modpacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           theme.py, modpacks.py, packs.py (updates, players' pack), hosters.py (client), routing.py and routing_views.py, nginx_import.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
-           (installers), packfix.py (modpack repair), safefs.py (confined file access),
+           (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
            mirror.py (receiving copies), backup.py (making, exporting, restoring). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by the start scripts

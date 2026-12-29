@@ -32,6 +32,7 @@ import fleet
 import hosters as hoster_api
 import limits
 import modpacks
+import packs
 import pages
 import properties
 import plugins
@@ -459,6 +460,71 @@ def api_mods(server_id):
     remote.set_mod(file, on)
     db.audit(actor(), "mod.on" if on else "mod.off", f"#{server_id} {srv['name']}: {file}")
     return jsonify(ok=True)
+
+
+def modded_server(server_id):
+    srv, remote = load_server(server_id)
+    if srv["preset"] in fleet.WITHOUT_MODS:
+        abort(404)
+    return srv, remote
+
+
+@app.route("/api/servers/<int:server_id>/pack", methods=["GET", "POST"])
+@login_required
+def api_pack(server_id):
+    """Newer versions of the modpack and its mods. Installing one takes a person's click."""
+    srv, remote = modded_server(server_id)
+    blocked = "It has a live copy. Unlink that first." if copies.live_copy(server_id) else \
+        "This is a copy that isn't finished or unlinked yet." if srv["copy_kind"] else None
+    if request.method == "GET":
+        return jsonify(**packs.overview(srv, remote), blocked=blocked, backup=srv["backups"] != 0)
+    if blocked:
+        return jsonify(error=blocked), 409
+    if srv["live"]["job"] or srv["live"]["status"] not in ("running", "stopped", "crashed"):
+        return jsonify(error="The server is busy. Try again in a moment."), 409
+    key = site_cfg.get("curseforge_key") or None
+    wishes = {"keep": srv["backups"], "backup": bool(request.form.get("backup")) and srv["backups"] != 0, "curseforge_key": key}
+    upload, version = request.files.get("pack_file"), request.form.get("version", "")
+    if upload and upload.filename or version:
+        if srv["preset"] != "modpack":
+            abort(404)
+        if version:
+            now = json.loads(srv["modpack"] or "{}")
+            if version not in {v["id"] for v in packs.newer_packs(srv)["versions"]}:
+                return jsonify(error="That version can't be used on this server."), 409
+            pack = modpacks.resolve(now["source"], now["project"], version)
+        else:
+            pack = send_pack(remote.hoster, upload)
+        remote.update_pack(modpack=pack, **wishes)
+        fleet.poll(remote.hoster)
+        db.audit(actor(), "pack.update", f"#{server_id} {srv['name']}: {pack['name']} {pack.get('version_name', '')}".strip())
+        return jsonify(ok=True)
+    changes = packs.chosen_mods(srv, remote, set(request.form.getlist("mod")))
+    if not changes:
+        return jsonify(error="Choose at least one mod."), 409
+    remote.update_pack(mods=changes, **wishes)
+    fleet.poll(remote.hoster)
+    db.audit(actor(), "mods.update", f"#{server_id} {srv['name']}: " + ", ".join(f"{c['name']} {c['to']}" for c in changes)[:2000])
+    return jsonify(ok=True)
+
+
+@app.get("/api/servers/<int:server_id>/players-pack")
+@login_required
+def api_players_pack(server_id):
+    return jsonify(packs.players(*modded_server(server_id), request.args.get("kind")))
+
+
+@app.get("/servers/<int:server_id>/players-pack")
+@login_required
+def players_pack(server_id):
+    return send_players_pack(*modded_server(server_id))
+
+
+def send_players_pack(srv, remote):
+    state = packs.players(srv, remote, request.args.get("kind"))
+    if state["state"] != "ready":
+        raise HosterError("the pack isn't ready yet, try again in a moment", 409)
+    return relay(remote.open_players_pack(state["sign"], state["kind"]), packs.file_name(srv, state["kind"]))
 
 
 def paper_server(server_id):
@@ -921,12 +987,16 @@ def uploaded_pack(hoster, upload) -> dict:
         raise ProvisionError("Choose Fabric, Forge or NeoForge.")
     if version and not re.fullmatch(r"\d+(\.\d+)+", version):
         raise ProvisionError("Enter the Minecraft version like 1.20.1, or leave it empty.")
+    return {"preset": "modpack", "version": version, "loader": loader, "loader_version": "",
+            "modpack": send_pack(hoster, upload)}
+
+
+def send_pack(hoster, upload) -> dict:
     size = upload.stream.seek(0, 2)
     upload.stream.seek(0)
     sent = hoster_api.call(hoster, "PUT", "/uploads", body=upload.stream, length=size, timeout=900)
     name = re.sub(r"\.(zip|mrpack)$", "", upload.filename.rsplit("/", 1)[-1], flags=re.I)[:80]
-    return {"preset": "modpack", "version": version, "loader": loader, "loader_version": "",
-            "modpack": {"source": "upload", "name": name, "upload_id": sent["upload_id"]}}
+    return {"source": "upload", "name": name, "upload_id": sent["upload_id"]}
 
 
 @app.get("/api/versions")
@@ -1585,6 +1655,10 @@ def admin_audit():
 
 # ------------------------------------------------------ public server pages
 
+def has_pack(row) -> bool:
+    return pages.settings(row)["pack"] and row["preset"] not in fleet.WITHOUT_MODS
+
+
 @app.get("/<path:path>")
 def server_page(path):
     """The page a server gets under Routing > Server addresses, and the parts of its map.
@@ -1593,13 +1667,19 @@ def server_page(path):
     row = db.one(SERVER_SQL + "WHERE s.web_page!='' AND s.web_page=?",
                  f"{re.sub(r':[0-9]+$', '', request.host).lower()}/{path}")
     show = pages.settings(row)["show"] if row else "off"
-    if show == "off" or part and show != "map":
+    players_pack = part in ("modpack", "modpack.json")
+    if show == "off" or part and (not has_pack(row) if players_pack else show != "map"):
         abort(404)
     if not part:
         return render_template("server_map.html" if show == "map" else "server_page.html",
-                               srv=decorate(row), path="/" + path)
+                               srv=decorate(row), path="/" + path, has_pack=has_pack(row))
     remote = Remote(db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"]), row["hoster_server_id"])
     try:
+        if part == "modpack":
+            return send_players_pack(decorate(row), remote)
+        if players_pack:
+            state = packs.players(decorate(row), remote)
+            return jsonify(state=state["state"], size=state["size"], kind=state["kind"])
         if part == "map.json":
             return jsonify(**pages.world(row["id"], remote), **pages.now(decorate(row)))
         with remote.tile(part) as resp:

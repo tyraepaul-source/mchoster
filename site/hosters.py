@@ -128,6 +128,24 @@ class Remote:
     def set_properties(self, changes):
         return self._call("POST", "/properties", body=changes)
 
+    # ---- newer versions of modpacks and mods, see packs.py
+
+    def mod_files(self, prints):
+        return self._call("GET", "/mods", {"files": 1, **({"prints": 1} if prints else {})}, timeout=120)
+
+    def update_pack(self, **wishes):
+        return self._call("POST", "/pack-update", body=wishes, timeout=60)
+
+    def players_pack(self):
+        return self._call("GET", "/players-pack", timeout=60)
+
+    def build_players_pack(self, **details):
+        return self._call("POST", "/players-pack", body=details, timeout=900)
+
+    def open_players_pack(self, sign, kind):
+        """An open response to stream from; the caller closes it."""
+        return _open(self.hoster, "GET", self.base + "/players-pack", {"sign": sign, "kind": kind}, timeout=120)
+
     # ---- between Paper and Folia
 
     def software(self):

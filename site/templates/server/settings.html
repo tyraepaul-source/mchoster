@@ -61,6 +61,7 @@
       <div class="stack sm"><span class="label">Also show</span>
         <label class="check"><input type="checkbox" name="address" value="1" {{ 'checked' if srv.page.address }}><span>Server address</span></label>
         <label class="check"><input type="checkbox" name="players" value="1" {{ 'checked' if srv.page.players }}><span>Whether it is online, and how many are playing</span></label>
+        {% if srv.preset not in WITHOUT_MODS %}<label class="check"><input type="checkbox" name="pack" value="1" {{ 'checked' if srv.page.pack }}><span>Modpack to download<small>So players always have the same mods as the server</small></span></label>{% endif %}
         <label class="check"><input type="checkbox" name="type" value="1" {{ 'checked' if srv.page.type }}><span>Minecraft version and type</span></label></div>
     </fieldset>
   </div>

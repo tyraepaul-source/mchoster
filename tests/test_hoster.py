@@ -12,7 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hoster"))
 import agent
 import backends
 import backup
+import fingerprint
 import mirror
+import packfix
+import packs
 import paper
 import presets
 import safefs
@@ -481,6 +484,203 @@ class Life(Capacity):
         rec["crashes"], rec["status"] = None, "starting"
         agent.crash(rec, "x")                       # never came up: another try won't help
         self.assertFalse(rec["again"])
+
+
+class PackUpdates(Capacity):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, packfix, "_ask", packfix._ask)
+        packfix._ask = lambda *a: None
+        self.base = Path(self.tmp.name, "srv_00000000aaaa")
+        (self.base / "mods").mkdir(parents=True)
+        self.rec = {"id": "srv_00000000aaaa", "datadir": str(self.base), "status": "stopped", "installed": True, "host_port": 1,
+                    "spec": {"preset": "modpack", "loader": "fabric", "version": "1.21.1", "loader_version": "1", "disk_gb": 5, "ram_gb": 1,
+                             "vcpus": 1, "modpack": {"source": "upload", "name": "P"}}}
+        agent.SERVERS[self.rec["id"]] = self.rec
+
+    @staticmethod
+    def jar(folder, mid, version="1.0.0", file=None, **more):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (file or f"{mid}-{version}.jar")
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("fabric.mod.json", json.dumps({"id": mid, "name": mid.title(), "version": version, **more}))
+        return path
+
+    def text(self, path, text, root=None):
+        path = (root or self.base) / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def snap(self):
+        return {str(p.relative_to(self.base)): p.read_bytes() for p in self.base.rglob("*") if p.is_file()}
+
+    def old_and_new(self):
+        """An installed pack that its owner changed, and a new version of it."""
+        for m in ("same", "grows", "goes", "off", "deleted"):
+            self.jar(self.base / "mods", m)
+        for f in ("a", "b", "c", "gone"):
+            self.text(f"config/{f}.txt", "old")
+        placed = [p for p in self.base.rglob("*") if p.is_file()]
+        packs.remember(self.rec, packs.tree(self.base, placed))
+        self.jar(self.base / "mods", "mine")
+        (self.base / "mods-disabled").mkdir()
+        (self.base / "mods/off-1.0.0.jar").rename(self.base / "mods-disabled/off-1.0.0.jar")
+        (self.base / "mods/deleted-1.0.0.jar").unlink()
+        self.text("config/b.txt", "my own")
+        self.text("config/c.txt", "my own")
+        self.text("server.properties", "motd=hi\n")
+        self.text("world/level.dat", "world")
+        work = packs.stage(self.rec)
+        new = work / "pack"
+        for m, v in (("same", "1.0.0"), ("grows", "2.0.0"), ("off", "2.0.0"), ("deleted", "2.0.0"), ("extra", "1.0.0")):
+            self.jar(new / "mods", m, v)
+        for f, t in (("a", "new"), ("b", "old"), ("c", "new")):
+            self.text(f"config/{f}.txt", t, new)
+        self.text("server.properties", "motd=pack\n", new)
+        self.text("world/level.dat", "pack", new)
+        found = packs.tree(new, [p for p in new.rglob("*") if p.is_file()])
+        plan = packs.compare(self.rec, new, found, packs.known_files(self.rec, None, None, None))
+        return work, {**plan, "found": found, "spec": {"modpack": {"name": "P", "version_name": "2"}, "loader_version": "2"}}
+
+    def names(self, folder):
+        return sorted(p.stem for p in (self.base / folder).glob("*.jar"))
+
+    def test_a_new_version_leaves_the_owners_things_alone(self):
+        work, plan = self.old_and_new()
+        packs.apply(self.rec, plan, work, agent.update)
+        packs.commit(self.rec, plan, agent.update)
+        self.assertEqual(self.names("mods"), ["extra-1.0.0", "grows-2.0.0", "mine-1.0.0", "same-1.0.0"])
+        self.assertEqual(self.names("mods-disabled"), ["off-2.0.0"])
+        self.assertEqual([(self.base / f"config/{f}.txt").read_text() for f in "abc"], ["new", "my own", "new"])
+        self.assertFalse((self.base / "config/gone.txt").exists())
+        self.assertEqual((self.base / "before-update/config/c.txt").read_text(), "my own")
+        self.assertEqual((self.base / "server.properties").read_text(), "motd=hi\n")
+        self.assertEqual((self.base / "world/level.dat").read_text(), "world")
+        self.assertEqual(plan["count"], {"added": 1, "updated": 1, "removed": 1})
+        self.assertEqual(plan["notes"], ["Left out, because they were deleted from this server: Deleted"])
+        self.assertEqual([p for p in os.listdir(self.base) if p.startswith(".mchoster")], [])
+        self.assertEqual([p["loader_version"] for p in self.rec["packs"]], ["1", "2"])
+        self.assertEqual(packs.at_time(self.rec, 5)["loader_version"], "1")
+
+    def test_a_library_that_does_not_say_what_it_is(self):
+        same = lambda a, b: bool(packs.ids({"mods": []}, a) & packs.ids({"mods": []}, b))
+        self.assertTrue(same("kotlinforforge-4.12.0-all.jar", "kotlinforforge-4.13.0-all.jar"))
+        self.assertTrue(same("lib_v2.jar", "lib-3.jar"))
+        self.assertFalse(same("kotlinforforge-4.12.0-all.jar", "kotlin-4.12.0.jar"))
+
+    def test_undone_wherever_it_was_cut_short(self):
+        work, plan = self.old_and_new()
+        before, spec = self.snap(), json.dumps(self.rec["spec"])
+        keep = work.with_name("keep")
+        import shutil
+        shutil.copytree(work, keep)
+        for stop in range(60):
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.copytree(keep, work)
+            real, left = safefs.move, [stop]
+
+            def move(*a, **k):
+                if not left[0]:
+                    raise KeyboardInterrupt
+                left[0] -= 1
+                return real(*a, **k)
+            safefs.move = move
+            try:
+                packs.apply(self.rec, plan, work, agent.update)
+                cut = False
+                self.text("config/a.txt", "rewritten by the new mod")
+                safefs.move(self.base, "mods/extra-1.0.0.jar", "mods-disabled/extra-1.0.0.jar")
+            except KeyboardInterrupt:
+                cut = True
+            finally:
+                safefs.move = real
+            for again in range(20):               # and undoing it is cut short as well
+                left = [again]
+                safefs.move = move
+                try:
+                    packs.roll_back(self.rec, agent.update)
+                    break
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    safefs.move = real
+            after = {k: v for k, v in self.snap().items() if not k.startswith("before-update/")}
+            self.assertEqual(after, before, stop)
+            self.assertEqual(json.dumps(self.rec["spec"]), spec)
+            if not cut:
+                return
+        self.fail("never got through")
+
+    def test_unknown_origin_removes_nothing(self):
+        work, plan = self.old_and_new()
+        plan = packs.compare(self.rec, work / "pack", plan["found"], None)
+        self.assertEqual(plan["count"]["removed"], 0)
+        self.assertNotIn("mods/goes-1.0.0.jar", plan["drop"])
+
+    def update(self, crashes):
+        """Update a, b and c. `crashes`: what the console says at each start, None = it's up."""
+        for m in "abcd":
+            self.jar(self.base / "mods", m, depends={"b": "*"} if m == "d" else {})
+        work = packs.stage(self.rec)
+        swaps = []
+        for m in "abc":
+            self.jar(work / "pack/mods", m, "2.0.0")
+            swaps.append({"new": f"{m}-2.0.0.jar", "old": [f"{m}-1.0.0.jar"], "name": m, "ids": [m], "from": "1", "to": "2"})
+        plan = {"put": [[f"pack/mods/{s['new']}", f"mods/{s['new']}"] for s in swaps], "drop": [f"mods/{s['old'][0]}" for s in swaps],
+                "theirs": [], "notes": [], "reasons": {}, "fresh": [], "swaps": swaps, "count": {"added": 0, "updated": 3, "removed": 0}}
+        said = iter(crashes)
+        self.addCleanup(setattr, packfix.Fixer, "start_once", packfix.Fixer.start_once)
+        packfix.Fixer.start_once = lambda self, scratch: (True, "") if (t := next(said)) is None else (False, t)
+        agent.trade_pack(self.rec, plan, work, False, False)
+
+    def test_only_the_mod_to_blame_goes_back(self):
+        self.update(["Mod ID: 'b', Requested by: 'd', Expected range: '[1,2)', Actual version: '2.0.0'", None])
+        self.assertEqual(self.names("mods"), ["a-2.0.0", "b-1.0.0", "c-2.0.0", "d-1.0.0"])
+        self.assertTrue(self.rec["packupdate"]["text"].startswith("2 mods updated"))
+        self.assertIn("b-2.0.0.jar", self.rec["refused"])
+
+    def test_all_go_back_when_nobody_knows(self):
+        with self.assertRaises(agent.ApiError):
+            self.update(["java.lang.Error: something"])
+        self.assertEqual(self.names("mods"), ["a-1.0.0", "b-1.0.0", "c-1.0.0", "d-1.0.0"])
+        self.assertEqual((self.rec["status"], self.rec["trade"]), ("stopped", None))
+
+    def test_mods_only_come_from_where_mods_are(self):
+        self.jar(self.base / "mods", "a")
+        good = {"url": "https://cdn.modrinth.com/a.jar", "file": "a.jar", "hashes": {"sha1": "0"}, "replaces": ["a-1.0.0.jar"], "name": "a"}
+        for bad in ({"url": "https://example.com/a.jar"}, {"file": "../a.jar"}, {"hashes": {}}, {"replaces": ["other.jar"]}):
+            with self.assertRaises(presets.InstallError, msg=bad):
+                packs.prepare_mods(self.rec, [{**good, **bad}], packs.stage(self.rec), lambda t: None, None)
+
+    def test_players_get_the_servers_versions_and_their_own_extras(self):
+        self.jar(self.base / "mods", "grows", "2.0.0")
+        self.jar(self.base / "mods", "mine")
+        self.jar(self.base / "mods", "admin", environment="server")
+        self.jar(self.base / "mods-disabled", "broken")
+        hud = self.jar(self.base / "mods-disabled", "hud", environment="client")
+        old = self.jar(Path(self.tmp.name, "x"), "grows")
+        sha = lambda p: packfix.hashlib.sha1(p.read_bytes()).hexdigest()
+        packs.remember(self.rec, {"mods": {old.name: {"sha1": sha(old), "ids": ["grows"]}, "wiped.jar": {"sha1": "w", "ids": ["wiped"]}}, "other": {}})
+        entry = lambda file, sha1: {"path": f"mods/{file}", "hashes": {"sha1": sha1, "sha512": "x"}, "downloads": ["https://cdn.modrinth.com/data/P/versions/1/x"], "fileSize": 1}
+        with zipfile.ZipFile(packs.client_file(self.rec), "w") as z:
+            z.writestr("modrinth.index.json", json.dumps({"name": "P", "versionId": "1", "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0"}, "files": [
+                entry(old.name, sha(old)), entry("wiped.jar", "w"), entry("minimap.jar", "m"), entry(hud.name, sha(hud)), entry("broken-1.0.0.jar", "other")]}))
+            z.writestr("overrides/config/x.txt", "x")
+            z.writestr("server-overrides/secret.txt", "x")
+        known = {sha(self.base / "mods/grows-2.0.0.jar"): {"modrinth": {"project": "Q", "url": "https://cdn.modrinth.com/data/Q/2", "hashes": {"sha1": "a", "sha512": "b"}, "size": 5}}}
+        state = packs.build_client(self.rec, {"known": known, "name": "S", "version": "2"})
+        fh, _ = packs.open_client(self.rec, state["sign"], "modrinth")
+        with fh, zipfile.ZipFile(fh) as z:
+            index, names = json.loads(z.read("modrinth.index.json")), z.namelist()
+        self.assertEqual(sorted(f["path"] for f in index["files"]), ["mods/grows-2.0.0.jar", "mods/hud-1.0.0.jar", "mods/minimap.jar"])
+        self.assertEqual(sorted(names), ["modrinth.index.json", "overrides/config/x.txt", "overrides/mods/mine-1.0.0.jar"])
+        self.assertEqual(index["dependencies"], {"minecraft": "1.21.1", "fabric-loader": "1"})
+        self.jar(self.base / "mods", "more")
+        self.assertEqual(packs.client_state(self.rec)["ready"], {})
+
+    def test_curseforges_number(self):
+        self.assertEqual(fingerprint.murmur2(b"hello world"), fingerprint.murmur2(b"hel lo\r\n\two rld"))
+        self.assertEqual(fingerprint.murmur2(b""), 1540447798)
 
 
 class Folia(unittest.TestCase):

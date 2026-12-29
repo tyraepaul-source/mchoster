@@ -1,4 +1,4 @@
-"""Find modpacks on Modrinth (no key needed) and CurseForge (API key needed).
+"""Find modpacks (and, for packs.py, mods) on Modrinth (no key needed) and CurseForge (API key needed).
 
 The browser only ever sends back ids; download links are looked up here, so a
 visitor can't point a hoster at a file of their own.

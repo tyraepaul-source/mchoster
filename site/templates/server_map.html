@@ -12,6 +12,7 @@
     {% if page.address and srv.address %}<div>{{ copy(srv.address, 34) }}</div>{% endif %}
     {% if page.type %}<div class="soft">{{ type_label(srv) }}</div>{% endif %}
     {% if page.text %}<p class="said">{{ page.text }}</p>{% endif %}
+    {% if has_pack %}<div class="stack sm" data-players-pack="{{ path }}/modpack"><button type="button" class="btn">{{ icon('download') }}Download the modpack</button><small class="faint">Import the file in {{ 'the CurseForge app' if (srv.modpack or '').find('"source": "curseforge"') >= 0 else 'the Modrinth App or Prism Launcher' }} to get the mods this server uses.</small></div>{% endif %}
     <div class="faint small" data-progress hidden></div></div></details></div>
   <div class="panel where num" aria-live="off" hidden></div>
   <div class="panel zoom">

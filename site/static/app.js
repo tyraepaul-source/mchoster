@@ -702,6 +702,164 @@ if (modsCard) {
   });
 }
 
+/* ---- newer versions of the pack and its mods ---- */
+const packCard = $("#pack");
+if (packCard) {
+  const url = `/api/servers/${SID}/pack`, dialog = $("#pack-update"), form = $("form", dialog), go = $(".btn.primary", form);
+  const rows = { pack: $("[data-row=pack]", packCard), mods: $("[data-row=mods]", packCard) }, line = $("[data-status]", packCard);
+  const some = (names, n = 5) => names.slice(0, n).join(", ") + (names.length > n ? ` and ${names.length - n} more` : "");
+  const count = (n) => `${n} mod${n === 1 ? "" : "s"}`;
+  let can = null, what = "mods", round = 0, updating = false;
+
+  function draw() {
+    const { versions = [], mods = [] } = can, ready = mods.filter((m) => !m.manual), byHand = mods.filter((m) => m.manual);
+    rows.pack.hidden = !versions.length;
+    if (versions.length) {
+      $("b", rows.pack).textContent = `${versions[0].name} is available`;
+      $("span", rows.pack).textContent = "The pack's authors chose these mods to work together, so this is the safest way to update.";
+    }
+    rows.mods.hidden = !ready.length;
+    $("b", rows.mods).textContent = `${count(ready.length)} ${ready.length === 1 ? "has" : "have"} a newer version`;
+    $("span", rows.mods).textContent = some(ready.map((m) => m.name));
+    const text = [];
+    if (can.left) text.push(`Checking which mods these are, ${can.left} to go. This is only slow the first time.`);
+    else if (can.problem) text.push(can.problem);
+    else if (!versions.length && !mods.length) text.push("Everything is up to date.");
+    if (!can.left && !versions.length && can.other?.length) text.push(`Newer versions of the pack are for Minecraft ${some(can.other.slice(-3))}. Those need a new server.`);
+    const nodes = [text.join(" ")];
+    if (byHand.length) {
+      nodes.push(nodes[0] ? " " : "", "Only on CurseForge's own site: ");
+      byHand.slice(0, 15).forEach((m, i) => nodes.push(i ? ", " : "", m.page ? el("a", { class: "link", href: m.page, target: "_blank", rel: "noreferrer" }, m.name) : m.name));
+      nodes.push(byHand.length > 15 ? ` and ${byHand.length - 15} more.` : ".");
+    }
+    if (can.unknown?.length) nodes.push(` Not found on Modrinth${can.curseforge ? " or CurseForge" : ""}, so never updated: ${some(can.unknown)}.`);
+    line.replaceChildren(...nodes);
+    line.hidden = !line.textContent.trim();
+    const last = $("[data-last]", packCard);
+    last.hidden = !can.last;
+    if (can.last) {
+      last.className = "note" + (can.last.ok ? "" : " bad");
+      last.replaceChildren(icon(can.last.ok ? "circle-check" : "circle-alert"), el("div", {}, `${can.last.ok ? "" : "Not updated: "}${can.last.text}`,
+        can.last.notes.length ? el("ul", { style: "padding-left:18px;margin-top:4px" }, ...can.last.notes.map((n) => el("li", {}, n))) : null));
+    }
+    if (can.blocked) line.replaceChildren(can.blocked);
+  }
+  async function look() {
+    const mine = ++round;
+    let got;
+    try { got = await api(url); } catch (e) { if (mine === round) { line.hidden = false; line.textContent = e.message; } return; }
+    if (mine !== round) return;
+    can = got;
+    draw();
+    if (can.left) setTimeout(look, 3000);
+  }
+  const boxes = () => $$("[name=mod]", form);
+  function sync() {
+    const all = boxes(), on = all.filter((b) => b.checked).length;
+    $("[data-count]", form).textContent = `${on} of ${count(all.length)}`;
+    $("[data-all]", form).checked = on === all.length;
+    $("[data-all]", form).indeterminate = on > 0 && on < all.length;
+    go.disabled = what === "mods" && !on;
+  }
+  function ask(kind) {
+    what = kind;
+    $("h2", dialog).textContent = kind === "pack" ? "Update the modpack?" : "Update mods?";
+    $("[data-version]", form).hidden = kind !== "pack";
+    $("[data-mods]", form).hidden = kind !== "mods";
+    $("[data-backup]", form).hidden = !can.backup;
+    form.version.replaceChildren(...can.versions.map((v) => el("option", { value: v.id }, v.name + (v.steady ? "" : " (test version)"))));
+    form.version.value = (can.versions.find((v) => v.steady) || can.versions[0])?.id ?? "";
+    $(".pick-mods", form).replaceChildren(...can.mods.filter((m) => !m.manual).map((m) => el("label", { class: "check" },
+      el("input", { type: "checkbox", name: "mod", value: m.replaces, checked: !m.refused }),
+      el("span", {}, m.name, el("small", {}, m.refused ? `Last time, ${m.refused}` : `${m.from} → ${m.to}`)))));
+    sync();
+    dialog.showModal();
+  }
+  $("button", rows.pack).addEventListener("click", () => ask("pack"));
+  $("button", rows.mods).addEventListener("click", () => ask("mods"));
+  form.addEventListener("change", (ev) => {
+    if ("all" in ev.target.dataset) boxes().forEach((b) => { b.checked = ev.target.checked; });
+    sync();
+  });
+  async function send(form, dialog, body, btn, text) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = text;
+    try {
+      await api(url, { method: "POST", body });
+      dialog.close();
+      updating = true;
+      toast("Updating. This can take several minutes, and you can leave this page.");
+      refresh();
+    } catch (e) { toast(e.message, true); }
+    btn.textContent = label;
+    btn.disabled = false;
+  }
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const body = new FormData(form);
+    body.delete(what === "pack" ? "mod" : "version");
+    send(form, dialog, body, go, "Looking them up…");
+  });
+  const upload = $("#pack-upload");
+  if (upload) {
+    const f = $("form", upload);
+    f.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      send(f, upload, new FormData(f), $(".btn.primary", f), "Uploading…");
+    });
+    $("[data-open=pack-upload]", packCard).addEventListener("click", () => {
+      $("[data-backup]", f).hidden = !can?.backup;
+      $("[data-source]", f).hidden = !["curseforge", "modrinth"].includes(can?.source);
+    });
+  }
+  let quiet = 0;
+  every(3000, async () => {
+    const live = await api(`/api/servers/${SID}`), busy = !!live.job || !["running", "stopped", "crashed"].includes(live.status);
+    $$("[data-busy]", packCard).forEach((b) => { b.disabled = busy || !can || !!can.blocked; });
+    if (live.job?.kind === "pack") { updating = true; quiet = 0; }
+    else if (updating && ++quiet > 1) { location.reload(); }       // name and version at the top change too
+  });
+  look();
+}
+
+/* ---- the pack players install: on the Mods tab, and on a server's public page ---- */
+async function playersPack(btn, info, get) {
+  const label = [...btn.childNodes];
+  btn.disabled = true;
+  try {
+    for (;;) {
+      const s = await api(info);
+      if (s.state === "ready") break;
+      if (s.state === "error") throw new Error(s.error || "The modpack can't be made right now. Try again later.");
+      btn.replaceChildren(icon("package"), "Preparing it…");
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    location.href = get;
+  } catch (e) { toast(e.message, true); }
+  btn.replaceChildren(...label);
+  btn.disabled = false;
+}
+$$("[data-players-pack]").forEach((box) => {
+  const at = box.dataset.playersPack;
+  $("button", box).addEventListener("click", (ev) => playersPack(ev.currentTarget, `${at}.json`, at));
+});
+const playersCard = $("#players-pack");
+if (playersCard) {
+  const url = `/api/servers/${SID}/players-pack`, how = $("[data-how]", playersCard), [usual, other] = $$("button", playersCard);
+  const about = { modrinth: "Import the file in the Modrinth App, Prism Launcher or ATLauncher.", curseforge: "In the CurseForge app, choose Create Custom Profile, then Import. Prism Launcher and ATLauncher can import it too." };
+  $$("button", playersCard).forEach((b) => b.addEventListener("click", () => {
+    const q = b.dataset.kind ? `?kind=${b.dataset.kind}` : "";
+    playersPack(b, url + q, `/servers/${SID}/players-pack${q}`);
+  }));
+  api(url).then((s) => {
+    other.hidden = s.full;
+    if (!s.full) usual.dataset.kind = "modrinth";
+    how.textContent = s.full ? `${about[s.kind]} Settings files you changed on the server are not in it.`
+      : "Made from the mods on the server, so extras only players use, such as a minimap, are not in it. The first one is for the Modrinth App and Prism Launcher.";
+  }).catch((e) => { how.textContent = e.message; });
+}
+
 /* ---- between Paper and Folia ---- */
 const software = $("#software");
 if (software) {

@@ -20,6 +20,7 @@ return at once and the caller watches ``status``:
   eula: waits for a person to accept Minecraft's EULA. Nothing else accepts it.
   crashed: a server that had been running is started again, see crash().
   fixing: test starts of a modpack, removing what breaks it (packfix.py)
+          or test starts of an updated pack (packs.py)
   copying: files are arriving from another server (mirror.py)
 
 Backups, exports and restoring are *jobs* (backup.py): the game keeps running and
@@ -55,6 +56,7 @@ import backup
 import config as cfg
 import mirror
 import packfix
+import packs
 import paper
 import presets
 import safefs
@@ -252,9 +254,15 @@ def do_install(rec, curseforge_key=None):
 
     try:
         shutil.rmtree(datadir, ignore_errors=True)
-        presets.install(rec["spec"], datadir, say,
-                        lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
-                        cfg.data_root() / ".uploads", curseforge_key)
+        packs.discard(rec["id"])
+        pack = rec["spec"]["preset"] == "modpack"
+        if pack:
+            packs.client_file(rec).parent.mkdir(parents=True)
+        placed = presets.install(rec["spec"], datadir, say,
+                                 lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
+                                 cfg.data_root() / ".uploads", curseforge_key, packs.client_file(rec) if pack else None)
+        if pack:
+            packs.remember(rec, packs.tree(datadir, placed))
     except Exception as exc:
         say(f"Installation failed: {exc}")
         raise
@@ -705,10 +713,12 @@ def begin_job(rec, kind, text, fn):
                     update(rec, backup={**(rec.get("backup") or {}), "at": int(time.time()), "ok": False,
                                         "result": None, "error": text[:500]})
                 else:
-                    what = {"export": "The export failed", "move": "Not moved"}.get(kind, "Not restored")
+                    what = {"export": "The export failed", "move": "Not moved", "pack": "Not updated"}.get(kind, "Not restored")
                     update(rec, error=f"{what}: {text}"[:800])
                     if kind == "move":
                         update(rec, move={"at": int(time.time()), "error": text[:500]})
+                    if kind == "pack":
+                        update(rec, packupdate={"at": int(time.time()), "ok": False, "text": text[:500], "notes": []})
         finally:
             JOBS.pop(rec["id"], None)
     with LOCK:
@@ -818,11 +828,7 @@ def start_move(rec, body):
                 holding(rec, do_stop)
             try:
                 if wanted:
-                    job.text = "Making a backup before the move"
-                    ratio = (rec.get("backup") or {}).get("ratio", 1)
-                    snapshot(rec, job, backup.LEFT_OUT, lambda found, lengths: backup.make(
-                        rec, found, "manual", True, False, keep, ratio, lengths, job.progress, job.stop.is_set))
-                    backup.prune(rec, keep)
+                    safety_backup(rec, job, keep)
 
                 def trade(rec):
                     if rec["status"] not in ("stopped", "crashed"):
@@ -838,12 +844,162 @@ def start_move(rec, body):
     begin_job(rec, "move", f"Moving to {software.NAMES[to]}", run)
 
 
+def safety_backup(rec, job, keep):
+    job.text = "Making a backup first"
+    ratio = (rec.get("backup") or {}).get("ratio", 1)
+    snapshot(rec, job, backup.LEFT_OUT, lambda found, lengths: backup.make(
+        rec, found, "manual", True, False, keep, ratio, lengths, job.progress, job.stop.is_set))
+    backup.prune(rec, keep)
+
+
+def start_pack(rec, body):
+    """A newer version of the pack ("modpack"), or of single mods ("mods"). Everything is
+    downloaded while the server runs. It is down while the files are traded and tested."""
+    pack, changes = body.get("modpack"), body.get("mods")
+    if rec["spec"]["preset"] in presets.WITHOUT_MODS or pack and rec["spec"]["preset"] != "modpack":
+        raise ApiError("this server has no modpack" if pack else "this server has no mods", 409)
+    if not (isinstance(pack, dict) or isinstance(changes, list) and changes):
+        raise ApiError("nothing to update")
+    keep, wanted, key = int(body.get("keep", 2)), bool(body.get("backup")), body.get("curseforge_key")
+    if wanted:
+        backup.require_place(rec, keep)
+    uploads, upload = cfg.data_root() / ".uploads", str((pack or {}).get("upload_id") or "")
+
+    def run(job):
+        def say(text):
+            if job.stop.is_set():
+                raise backup.Cancelled
+            job.text = text
+            log(f"{rec['id']}: update: {text}")
+        update(rec, error=None)                      # of an earlier try
+        work = packs.stage(rec)
+        try:
+            if pack:
+                plan = packs.prepare_pack(rec, pack, work, say, lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
+                                          uploads, key)
+            else:
+                plan = packs.prepare_mods(rec, changes, work, say, key)
+                if not plan["put"]:
+                    raise ApiError("there was nothing to update. " + " ".join(f"{n}." for n in plan["notes"]))
+            packs.require_room(rec, work)
+            again = rec["status"] in ("starting", "running")
+            if not again:
+                with LOCK:
+                    require_room(rec["spec"], excluding=rec["id"], disk=False)       # for the test start
+            say("Stopping the server" if again else "Getting ready")
+            if again:
+                holding(rec, do_stop)
+            try:
+                if wanted:
+                    safety_backup(rec, job, keep)
+                job.text = "Updating the mods" if not pack else "Updating the modpack"
+                holding(rec, lambda rec: trade_pack(rec, plan, work, bool(pack), again))
+            finally:
+                if again and rec["status"] == "stopped" and rec["id"] in SERVERS and not job.stop.is_set() \
+                        and rec["id"] not in CANCEL:
+                    holding(rec, do_start)
+        finally:
+            CANCEL.discard(rec["id"])
+            shutil.rmtree(work, ignore_errors=True)
+            if re.fullmatch(r"[0-9a-f]{24}", upload):
+                (uploads / f"{upload}.zip").unlink(missing_ok=True)
+    begin_job(rec, "pack", "Downloading the new version", run)
+
+
+def trade_pack(rec, plan, work, whole, again):
+    """Put an update in place and see if the server starts with it. If not, undo it."""
+    if rec["status"] not in ("stopped", "crashed"):
+        raise ApiError("the server was started in the middle of it", 409)
+    CANCEL.discard(rec["id"])
+    path = backends.log_path(rec["id"])
+    path.write_text("")
+
+    def say(msg):
+        rec["phase"] = msg
+        with open(path, "a") as fh:
+            fh.write(f"[mchoster] {msg}\n")
+        log(f"{rec['id']}: update: {msg}")
+    save = lambda rec, **changes: update(rec, **changes)
+    kept = []
+    try:
+        update(rec, status="fixing", error=None, phase="Putting the new files in place", started_at=now_iso())
+        packs.apply(rec, plan, work, save, again)
+        fixer = packfix.Fixer(rec, BACKEND, ping, say, save_state, lambda: rec["id"] in CANCEL)
+        if whole:
+            pack = rec["spec"].get("modpack") or {}
+            if rec["spec"].get("autofix") and not pack.get("manifest_url"):
+                fixer.remove_client_only(set(plan["fresh"]))
+            if not fixer.repair(leave_running=False):
+                raise ApiError(f"the server didn't start with the new version, so the old one is back. {rec['packfix']['summary']}")
+        else:
+            kept = settle(fixer, plan["swaps"], say)
+        packs.commit(rec, plan, save)
+    except BaseException as exc:
+        BACKEND.kill(rec)
+        update(rec, phase="Putting the old version back")
+        packs.roll_back(rec, save)
+        update(rec, status="stopped", phase=None)
+        if isinstance(exc, packfix.Stopped):
+            raise ApiError("it was stopped before it was done, so the old version is back") from exc
+        raise
+    n = plan["count"]
+    n["updated"] -= len(kept)
+    if whole:
+        name = rec["spec"]["modpack"]
+        text = f"Now on {name.get('name', 'the new version')} {name.get('version_name', '')}".strip()
+        text += f": {n['updated']} mods updated, {n['added']} added, {n['removed']} removed."
+        if plan["theirs"]:
+            text += (f" {len(plan['theirs'])} files you had changed were replaced by the pack's. "
+                     f"Yours are in the {packs.THEIRS} folder.")
+    else:
+        text = f"{n['updated']} {'mod' if n['updated'] == 1 else 'mods'} updated" + (f", {n['added']} added because they need it" if n["added"] else "") + "."
+    refused = {s["new"]: why for s, why in kept}
+    update(rec, status="stopped", phase=None, error=None, crash=None, crashes=[],
+           refused={**({} if whole else rec.get("refused") or {}), **refused},
+           packupdate={"at": int(time.time()), "ok": True, "text": text, "notes": plan["notes"] + [
+               f"{s['name']} stays on {s['from'] or 'its old version'}: {why}" for s, why in kept]})
+
+
+def settle(fixer, swaps, say) -> list:
+    """Test-start with the updated mods. One that breaks the start goes back to its old
+    version. Returns those, or raises if the rest can't be told apart."""
+    kept, left = [], list(swaps)
+    try:
+        for n in range(1, 13):
+            say(f"Test start {n}" + (" (this can take several minutes)" if n == 1 else ""))
+            up, text = fixer.start_once(True)
+            if up:
+                BACKEND.stop(fixer.rec)
+                if not any(s["old"] for s in left):
+                    raise ApiError("none of the updates work together with the rest of the mods, so nothing was changed")
+                return kept
+            fixer._drop(packfix.SCRATCH)
+            bad = packs.suspects(text, packfix.scan(fixer.dir), left)
+            if not bad:
+                break
+            for s in bad:
+                say(f"{s['name']} {s['to']} keeps the server from starting, going back to {s['from'] or 'the old version'}")
+                packs.put_back(fixer.rec, s)
+                left.remove(s)
+                kept.append((s, f"the server didn't start with {s['to'] or 'the new one'}"))
+    finally:
+        fixer._drop(packfix.SCRATCH)
+    raise ApiError("the server didn't start with the new mods, and the crash doesn't show which one is to blame. "
+                   "All the old ones are back. Try updating a few at a time")
+
+
 def start_restore(rec, body):
     name, out = str(body.get("name")), bool(body.get("outside"))
     backup.open_backup(rec, name, out)[0].close()
 
     def run(job):
         backup.unpack(rec, name, out, job.progress, job.stop.is_set)
+        # The mods in the backup may belong to an earlier version of the pack.
+        then = packs.at_time(rec, backup.made_at(name))
+        work, loader = packs.stage(rec), []
+        if then and then["at"] != rec["packs"][-1]["at"] and then["loader_version"] != rec["spec"]["loader_version"]:
+            loader = packs.stage_loader({**rec["spec"], "loader_version": then["loader_version"]}, work, lambda _: None,
+                                        lambda java, args, cwd: BACKEND.run_java(java, args, cwd, lambda _: None))
 
         def trade(rec):
             again = rec["status"] in ("starting", "running")
@@ -851,10 +1007,19 @@ def start_restore(rec, body):
                 do_stop(rec)
             backup.swap(rec)
             touch(rec)
+            for src, to in loader:
+                packs._gone(rec["datadir"], to)
+                os.rename(work / src, Path(rec["datadir"], to))
+            if then:
+                rec["spec"].update({k: v for k, v in then.items() if k != "at"})
+                rec["packs"] = [p for p in rec["packs"] if p["at"] <= then["at"]]
             update(rec, error=None, crash=None)
             if again:
                 do_start(rec)
-        holding(rec, trade)
+        try:
+            holding(rec, trade)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
         if out:
             backup.remove(rec, name, True)
     begin_job(rec, "restore", "Restoring a backup", run)
@@ -903,6 +1068,7 @@ def delete(rec):
         mirror.discard(rec["id"])
         backup.discard(rec["id"])
         worldmap.discard(rec["id"])
+        packs.discard(rec["id"])
         with LOCK:
             SERVERS.pop(rec["id"], None)
             LIVE.pop(rec["id"], None)
@@ -1113,6 +1279,7 @@ def check_disks():
                 pass
     mirror.leftovers(SERVERS)
     backup.tidy(SERVERS)
+    packs.tidy(SERVERS)
     uploads = cfg.data_root() / ".uploads"
     for f in uploads.glob("*") if uploads.exists() else ():
         if time.time() - f.stat().st_mtime > UPLOAD_TTL:
@@ -1129,6 +1296,15 @@ def resume():
         if (backup._restoring(rec["id"]) / "swapping").exists():
             log(f"{rec['id']}: a restore was cut short, putting the files back")
             backup.swap_back(rec)
+        if rec.get("trade"):
+            log(f"{rec['id']}: an update was cut short, putting the old version back")
+            BACKEND.kill(rec)
+            again = rec["trade"]["again"]
+            packs.roll_back(rec, update)
+            update(rec, status="stopped", phase=None, error="The hoster restarted during an update, so the old version is back.")
+            if again:
+                in_background(rec, do_start)
+            continue
         if rec["status"] == "provisioning":
             update(rec, status="error", phase=None,
                    error="The hoster restarted during installation. Use Retry to run it again.")
@@ -1372,6 +1548,12 @@ class Handler(BaseHTTPRequestHandler):
         elif rest == ["mods"]:
             if method == "GET":
                 report = rec.get("packfix") or {}
+                if q.get("files"):                    # for the site, which looks them up
+                    return self.reply(200, {"mods": [{
+                        "file": f, "on": folder == packfix.MODS, "sha1": d["sha1"], "name": packfix.title(f, d),
+                        "version": d["mods"][0]["version"] if d["mods"] else ""} for folder, f, d in packs.jars(rec)],
+                        "refused": rec.get("refused") or {}, "last": rec.get("packupdate"),
+                        **(packs.prints(rec) if q.get("prints") else {})})
                 return self.reply(200, {"mods": packfix.listing(rec), "report": {
                     k: report.get(k) for k in ("state", "steps", "summary")} if report else None})
             if method == "POST":
@@ -1430,6 +1612,19 @@ class Handler(BaseHTTPRequestHandler):
                         rec["throttle"] = str(wait)
                     presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
+        elif rest == ["pack-update"] and method == "POST":
+            body = self.body(BIG_BODY)
+            refuse_while_updating()
+            start_pack(rec, body)
+            return self.reply(202, {"ok": True})
+        elif rest == ["players-pack"] and rec["spec"]["preset"] not in presets.WITHOUT_MODS and rec.get("installed"):
+            if method == "GET" and q.get("sign"):
+                return self.send_file(*packs.open_client(rec, q["sign"], q.get("kind", "")))
+            if method == "POST":
+                if rec["id"] in JOBS or rec["status"] == "fixing":
+                    raise ApiError("the server's mods are being changed right now", 409)
+                return self.reply(200, packs.build_client(rec, self.body(BIG_BODY)))
+            return self.reply(200, packs.client_state(rec))
         elif rest == ["software"]:
             if method == "GET":
                 return self.reply(200, software.options(rec))

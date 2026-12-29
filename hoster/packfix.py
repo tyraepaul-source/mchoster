@@ -59,7 +59,7 @@ def _read(zf, name, limit=1 << 20) -> str:
 
 def _describe(data, depth=0) -> dict:
     """What one jar is: {mods: [{id,name,version}], requires, client, packages, mixins}"""
-    out = {"mods": [], "requires": {}, "client": False, "loaders": [], "packages": set(),
+    out = {"mods": [], "requires": {}, "client": False, "server": False, "loaders": [], "packages": set(),
            "mixins": set(), "provides": set()}
     with zipfile.ZipFile(data) as zf:
         names = zf.namelist()
@@ -78,6 +78,7 @@ def _describe(data, depth=0) -> dict:
                 out["provides"] |= {str(x) for x in d.get("provides") or []}
                 out["requires"].update({k: d["id"] for k in d.get("depends") or {}})
                 out["client"] = d.get("environment") == "client"
+                out["server"] = d.get("environment") == "server"
             except (ValueError, KeyError, TypeError, AttributeError):
                 pass
         for toml, loader in (("META-INF/neoforge.mods.toml", "neoforge"),
@@ -149,7 +150,7 @@ def scan(datadir, folder=MODS) -> dict:
             continue
         key = (str(datadir), e["name"], e["size"], e["mtime"])
         if key not in _jars:
-            d = {"mods": [], "requires": {}, "client": False, "loaders": [], "packages": set(),
+            d = {"mods": [], "requires": {}, "client": False, "server": False, "loaders": [], "packages": set(),
                  "mixins": set(), "provides": set(), "broken": True}
             try:
                 fh, _ = safefs.open_read(datadir, f"{folder}/{e['name']}")
@@ -415,7 +416,8 @@ class Fixer:
 
     # -- step 1
 
-    def remove_client_only(self):
+    def remove_client_only(self, among=None):
+        """`among`: only these files, the rest was looked at before."""
         self.say("Looking for client-only mods")
         mods = scan(self.dir)
         if not mods:
@@ -432,6 +434,8 @@ class Fixer:
                 self.disable(f, f"a second copy ({files[-1]} is kept)", mods, cascade=False)
         flagged = {}
         for f, d in mods.items():
+            if among is not None and f not in among:
+                continue
             v = self.known.get(f)
             if d["client"]:
                 flagged[f] = "client-only, according to the mod itself"
@@ -501,8 +505,8 @@ class Fixer:
         text = safefs.read_text(self.dir, f"crash-reports/{newest}", 4 << 20)
         return text.split("\n-- System Details --")[0]  # after this every mod is listed
 
-    def repair(self) -> bool:
-        """Leaves the server running and returns True, or returns False."""
+    def repair(self, leave_running=True) -> bool:
+        """Whether the server starts. Leaves it running then, if asked to."""
         level = presets.parse_properties(
             safefs.read_text(self.dir, "server.properties")).get("level-name") or "world"
         try:
@@ -516,10 +520,11 @@ class Fixer:
                 self.say(f"Test start {n}" + (" (this can take several minutes)" if n == 1 else ""))
                 up, text = self.start_once(scratch)
                 if up:
-                    if scratch:
+                    if scratch or not leave_running:
                         self.backend.stop(self.rec)
                         self._drop(SCRATCH)
-                        self.backend.launch(self.rec)
+                        if leave_running:
+                            self.backend.launch(self.rec)
                     self.finish(True, self._result(n))
                     return True
                 # Half-made by a failed start of ours: nothing was here before.
