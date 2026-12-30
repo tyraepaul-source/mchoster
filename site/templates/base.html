@@ -14,6 +14,7 @@
       {% if may('create') %}{{ item('plans', 'Get a server', 'package', ('order_new',)) }}{% endif %}
       {{ item('orders', 'My orders', 'receipt') }}
       {% endif %}
+      {% if group %}{{ item('group', 'My group', 'users') }}{% endif %}
       {% if perms %}
       <span class="group">Admin</span>
       {% if 'manage_hosters' in perms %}{{ item('admin_hosters', 'Hosters', 'hard-drive') }}{% endif %}
@@ -31,6 +32,8 @@
       <form method="post" action="{{ url_for('logout') }}">{{ csrf_field() }}<button type="submit">{{ icon('log-out') }}Log out</button></form>
     </div>
   </aside>
-  <main class="page"><div class="inner {% block width %}{% endblock %}">{% block content %}{% endblock %}</div></main>
+  <main class="page"><div class="inner {% block width %}{% endblock %}">
+{% if real %}<form class="note acting" method="post" action="{{ url_for('become_self') }}">{{ csrf_field() }}{{ icon('user') }}<span style="flex:1">You are using the site as <b>{{ user.username }}</b>. What you do here is real, and in their name. Orders and payments are locked.</span><button class="btn sm">Back to {{ real.username }}</button></form>{% endif %}
+{% block content %}{% endblock %}</div></main>
 </div>
 {% endblock %}

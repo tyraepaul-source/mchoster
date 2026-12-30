@@ -24,13 +24,14 @@
       <label class="choice" data-free="{{ r.threads }},{{ r.ram_gb }},{{ r.disk_gb }}">
         <input type="radio" name="hoster_id" value="{{ h.id }}" required {{ 'checked' if form.get('hoster_id') == h.id|string }}>
         <span class="row"><b>{{ h.name }}</b>{% if h.status == 'beta' %}<span class="badge">Beta</span>{% endif %}</span>
-        {% if state.ok %}<small>{{ r.threads|threads }}, {{ r.ram_gb }} GB RAM, {{ r.disk_gb }} GB disk {{ 'left for you' if r.limited else 'free' }}</small>{% if not c.isolated %}<small>No network isolation</small>{% endif %}<small data-fit></small>
+        {% if state.ok %}<small>{{ r.threads|threads }}, {{ r.ram_gb }} GB RAM, {{ r.disk_gb }} GB disk {{ ('left for your group' if group else 'left for you') if r.limited else 'free' }}</small>{% if not c.isolated %}<small>No network isolation</small>{% endif %}<small data-fit></small>
         {% else %}<small>Can't be reached</small><small data-fit hidden></small>{% endif %}
       </label>
     {% endfor %}
     </div>
   </section>
   <label class="check" id="online-mode"><input type="checkbox" name="online_mode" value="1" {{ 'checked' if not form or form.get('online_mode') }}><span>Online mode<small>Leave this on unless you know you need it off. Without it, anyone can join under any name.</small></span></label>
+  {% if group and group.sharing and may('share') %}<label class="check"><input type="checkbox" name="shared" value="1" {{ 'checked' if not form or form.get('shared') }}><span>Share with {{ group.name }}<small>Everyone in your group can use it. They can't delete it, change its size or give it away.</small></span></label>{% endif %}
   <div class="row"><button class="btn primary">Create server</button><a class="btn ghost" href="{{ url_for('servers') }}">Cancel</a></div>
 </form>
 {% endif %}

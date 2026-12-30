@@ -34,7 +34,7 @@ def options(choices, current, label):
 
 
 def audit(action, detail=""):
-    db.audit(auth.current_user()["username"], action, detail)
+    db.audit(auth.named(auth.current_user()["username"]), action, detail)
 
 
 def saved(message):

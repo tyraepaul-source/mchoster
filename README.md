@@ -90,7 +90,7 @@ A **site** (Flask and SQLite) manages servers and, if you want, sells them. **Ho
 run them, controlled only by the site through a token. Both run in screen
 (`mchoster-site`, `mchoster-hoster`).
 
-- **Homelab mode** (default): only admins, and users you gave a hoster or a server, can sign in. No plans, orders or registration.
+- **Homelab mode** (default): only admins, and users with a hoster, a server or a group, can sign in. No plans, orders or registration.
 - **Public mode**: people register and order the **plans** you create. A plan only ever
   uses the hosters you select for it. Switch under **Settings**. If bots create
   accounts, tick the captcha there: people then type the letters from a picture.
@@ -163,6 +163,25 @@ Under **Advanced**, take away single things from anyone: creating, deleting, sta
 files, mods, plugins and data packs, backups, settings, or size and copies. Nobody can give others what they can't do themselves.
 Files reach almost everything else, so take that away too if you want to keep someone from changing settings or mods.
 
+**Groups** (also under **Users**) let users share hosters and limits. Give "Friends" 8 threads and 16 GB of RAM on a
+hoster, and if one member creates a server with 4 threads and 8 GB, all of them together have the other half left. The group also
+decides what its members can do. Their own hosters and limits don't apply while they are in it, but existing servers you
+gave them and actions you took from them do. A user is in one group at most, and admins in none. Under **My group** members see each other
+and what is used, and they can share servers with the group: when they create one, or under **Settings > Sharing**. Untick
+**Members see each other and can share servers** to turn that off. Only admins who control every server can manage groups.
+
+**Giving a server to somebody else**: **Settings > Owner** on the server, with their exact username and your own password. Unless both are in
+the same group, they need enough room of their own on that hoster. Admins who control every server can give one to
+anyone. Servers from a plan and servers with a live copy can't change owner.
+
+**Make admin** and **Make regular user**, in an account under **Users**, need both the Users and Admins permission.
+A new admin only gets what you choose there. A former admin keeps their servers.
+
+**Become user**, in the same place, shows the site exactly as that account sees it, to find out what is wrong for them. Only the first admin,
+and admins with every permission, no limits and nothing taken away, can do this, and nobody can become the first admin.
+What you do is real, and the audit log shows it as "you as them". Orders, payments and their password are locked meanwhile, and so
+is deleting a server that belongs to an order.
+
 ## Backups
 
 By default every server is backed up every 30 minutes while it runs, and the newest two
@@ -183,7 +202,7 @@ can press **Back up now**. Backups made by hand are never replaced automatically
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded
-as a `.zip` while the game runs. **Export**, in a server's settings, packs the whole
+as a `.zip` while the game runs. Tick several files and folders to download, copy, move or delete them together. **Export**, in a server's settings, packs the whole
 server to run elsewhere.
 
 The site starts the backups, so none are made while it is off. To send them to an SFTP server

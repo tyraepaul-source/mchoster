@@ -3,8 +3,9 @@
 {% block title %}Account{% endblock %}
 {% block width %}narrow{% endblock %}
 {% block content %}
-<div class="head"><div><h1>{{ user.username }}</h1><p>{{ {'superadmin': 'Site owner with every permission', 'admin': 'Admin', 'user': 'User'}[user.role] }}</p></div></div>
-<form class="card" method="post">{{ csrf_field() }}
+<div class="head"><div><h1>{{ user.username }}</h1><p>{{ {'superadmin': 'Site owner with every permission', 'admin': 'Admin', 'user': 'User'}[user.role] }}{% if group %} in the group {{ group.name }}{% endif %}</p></div></div>
+{% if real %}<p class="soft">Passwords can't be changed here while you use the site as somebody else. Set a new one under Users instead.</p>
+{% else %}<form class="card" method="post">{{ csrf_field() }}
   <header><h2>Change password</h2><p>Your other devices will be signed out.</p></header>
   <div class="body">
     <label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
@@ -15,4 +16,5 @@
   </div>
   <footer><button class="btn primary">Change password</button></footer>
 </form>
+{% endif %}
 {% endblock %}

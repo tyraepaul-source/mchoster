@@ -21,7 +21,7 @@ PERMISSIONS = {
     "manage_listings": ("Plans", "Create and edit the plans customers can order"),
     "manage_billing": ("Orders and payments", "Approve orders and change Stripe keys"),
     "manage_users": ("Users", "Create, disable and delete users who aren't admins"),
-    "manage_admins": ("Admins", "Create admins with permissions they hold themselves"),
+    "manage_admins": ("Admins", "Create admins with permissions they hold themselves. Together with Users: make admins of users, and back"),
     "manage_settings": ("Settings", "Change site mode, registration and integrations"),
     "manage_routing": ("Routing", "Send domains to any device this machine can reach"),
     "view_audit": ("Audit log", "See who did what"),
@@ -40,6 +40,7 @@ ACTIONS = {
     "backups": ("Backups and export", "Make, download, delete and go back to them"),
     "settings": ("Settings", "Name, game settings, server software and public page"),
     "resources": ("Size and copies", "Change CPU, RAM and disk, duplicate, and move between hosters"),
+    "share": ("Share and give away", "Share their servers with their group, and make somebody else the owner"),
 }
 
 
@@ -95,7 +96,7 @@ def secret_key() -> str:
 
 def mode() -> str:
     """'public' (sell servers to registered users) or 'homelab'
-    (only admins, and users who were given a hoster or a server, can sign in at all)."""
+    (only admins, and users with a hoster, a server or a group, can sign in at all)."""
     return get("mode", "public")
 
 

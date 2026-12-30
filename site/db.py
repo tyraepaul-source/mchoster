@@ -15,6 +15,14 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_login TEXT
 );
+CREATE TABLE IF NOT EXISTS user_groups (         -- see groups.py
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL COLLATE NOCASE,
+    limits TEXT NOT NULL,                        -- JSON, see limits.py
+    denied TEXT NOT NULL DEFAULT '[]',           -- JSON list of config.ACTIONS
+    sharing INTEGER NOT NULL DEFAULT 1,          -- members see each other and can share servers
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS hosters (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -148,6 +156,8 @@ MIGRATIONS = [
     ("servers", "unlocked", "INTEGER NOT NULL DEFAULT 0"),    # its owner may change managed files
     ("users", "limits", "TEXT NOT NULL DEFAULT ''"),          # JSON, see limits.py
     ("users", "denied", "TEXT NOT NULL DEFAULT '[]'"),        # JSON list of config.ACTIONS they can't do
+    ("users", "group_id", "INTEGER NOT NULL DEFAULT 0"),      # see groups.py
+    ("servers", "shared", "INTEGER NOT NULL DEFAULT 0"),      # its owner's group may use it
     # On a copy only, see copies.py:
     ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows
     ("servers", "copy_kind", "TEXT NOT NULL DEFAULT ''"),     # '' (independent) | shallow | live

@@ -10,11 +10,15 @@ what they buy as a plan is theirs besides. Otherwise:
 0 means "as much as you like". Hosters that aren't listed can't be used, and an
 account with limits only sees the servers it made and the ones listed. Ids are
 never reused, so access to a deleted server simply ends.
+
+Somebody in a group (see groups.py) has the group's limits instead of their own, used up by
+all its members together, and can use the servers given to the group besides their own.
 """
 import json
 
 import auth
 import db
+import groups
 
 PARTS = (("threads", "vcpus", "CPU threads"), ("ram_gb", "ram_gb", "GB of RAM"),
          ("disk_gb", "disk_gb", "GB of disk"))
@@ -27,13 +31,23 @@ class LimitError(RuntimeError):
     pass
 
 
+def own(user) -> dict:
+    """What a regular user was given themselves, not by their group."""
+    data = json.loads(user["limits"] or "null")
+    return data if data and "hosters" in data else json.loads(NOTHING)
+
+
 def of(user) -> dict | None:
     """This account's limits, or None if it has none."""
     if user["role"] == "superadmin":
         return None
-    data = json.loads(user["limits"] or "null")
     if user["role"] == "user":
-        return data if data and "hosters" in data else json.loads(NOTHING)
+        mine = own(user)
+        if not (group := groups.of(user)):
+            return mine
+        given = json.loads(group["limits"])
+        return {**given, "servers": sorted({*given["servers"], *mine["servers"]})}
+    data = json.loads(user["limits"] or "null")
     return None if not data or data.get("all") else data
 
 
@@ -51,8 +65,20 @@ def shared_with(user) -> list[int]:
     return (of(user) or {}).get("servers", [])
 
 
+def in_group(user, server) -> bool:
+    """Whether its owner shares it with a group this user is in."""
+    return bool(server["shared"] and user["role"] == "user" and user["group_id"]
+                and server["owner_group"] == user["group_id"] and groups.of(user)["sharing"])
+
+
 def may_control(user, server) -> bool:
-    return server["user_id"] == user["id"] or sees_all(user) or server["id"] in shared_with(user)
+    return server["user_id"] == user["id"] or sees_all(user) or server["id"] in shared_with(user) \
+        or in_group(user, server)
+
+
+def may_hand_over(user, server) -> bool:
+    """Share it with the owner's group, or make somebody else the owner."""
+    return auth.can("share", user) and (server["user_id"] == user["id"] or sees_all(user))
 
 
 def may_create(user) -> bool:
@@ -73,8 +99,19 @@ def may_resize(user, server) -> bool:
         and (user["role"] == "user" or auth.has_perm("manage_servers", user))))
 
 
-def _counted(user) -> str:
-    return "user_id=?" + (" AND listing_id IS NULL" if user["role"] == "user" else "")
+def used(hoster_id=None, user_id=None, group_id=None) -> dict:
+    """What the servers of an account or a whole group take up. Plans are only counted for admins."""
+    who = "u.group_id=? AND u.role='user' AND s.listing_id IS NULL" if group_id else \
+        "u.id=? AND (u.role!='user' OR s.listing_id IS NULL)"
+    return dict(db.one(
+        "SELECT COUNT(*) servers, COALESCE(SUM(s.vcpus),0) threads, COALESCE(SUM(s.ram_gb),0) ram_gb, "
+        f"COALESCE(SUM(s.disk_gb),0) disk_gb FROM servers s JOIN users u ON u.id=s.user_id WHERE {who}"
+        + (" AND s.hoster_id=?" if hoster_id else ""), group_id or user_id, *([hoster_id] if hoster_id else [])))
+
+
+def _who(user) -> dict:
+    group = groups.of(user)
+    return {"group_id": group["id"]} if group else {"user_id": user["id"]}
 
 
 def left(user, hoster_id) -> dict:
@@ -85,11 +122,8 @@ def left(user, hoster_id) -> dict:
     allowed = limits["hosters"].get(str(hoster_id))
     if allowed is None:
         return {"threads": 0, "ram_gb": 0, "disk_gb": 0}
-    used = db.one("SELECT COALESCE(SUM(vcpus),0) vcpus, COALESCE(SUM(ram_gb),0) ram_gb, "
-                  f"COALESCE(SUM(disk_gb),0) disk_gb FROM servers WHERE {_counted(user)} AND hoster_id=?",
-                  user["id"], hoster_id)
-    return {key: max(0, allowed[key] - used[column]) if allowed.get(key) else None
-            for key, column, _ in PARTS}
+    taken = used(hoster_id, **_who(user))
+    return {key: max(0, allowed[key] - taken[key]) if allowed.get(key) else None for key, _, _ in PARTS}
 
 
 def problem(user, hoster, vcpus, ram_gb, disk_gb, plan=False, server=None) -> str | None:
@@ -98,19 +132,20 @@ def problem(user, hoster, vcpus, ram_gb, disk_gb, plan=False, server=None) -> st
     limits = of(user)
     if limits is None or plan and user["role"] == "user":
         return None
+    whose = "Your group" if groups.of(user) else "Your account"
     if not may_use(user, hoster["id"]):
-        return f"Your account can't use {hoster['name']}."
+        return f"{whose} can't use {hoster['name']}."
     if limits["max_servers"] and not server:
-        have = db.one(f"SELECT COUNT(*) c FROM servers WHERE {_counted(user)}", user["id"])["c"]
+        have = used(**_who(user))["servers"]
         if have >= limits["max_servers"]:
-            return f"Your account can have {limits['max_servers']} " \
+            return f"{whose} can have {limits['max_servers']} " \
                    f"server{'s' if limits['max_servers'] > 1 else ''}, and has {have}."
     size = {"threads": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb}
     rest = left(user, hoster["id"])
     for key, column, label in PARTS:
         extra = size[key] - (server[column] if server else 0)
         if rest[key] is not None and extra > rest[key]:
-            return f"Your account has {rest[key]} {label} left on {hoster['name']}. " \
+            return f"{whose} has {rest[key]} {label} left on {hoster['name']}. " \
                    f"This needs {extra}{' more' if server else ''}."
     return None
 
@@ -136,6 +171,11 @@ def read(form, role="admin") -> str:
 
 
 def hands_out(user) -> bool:
-    """Whether an account's limits give it anything beyond its own servers."""
+    """Whether an account has anything to use here besides plans."""
     limits = of(user)
-    return limits is None or bool(limits["hosters"] or limits["servers"])
+    return limits is None or bool(limits["hosters"] or limits["servers"] or groups.of(user))
+
+
+def owns(user) -> bool:
+    """Whether they have a server that isn't a plan, for example because somebody gave it to them."""
+    return bool(db.one("SELECT 1 FROM servers WHERE user_id=? AND listing_id IS NULL", user["id"]))

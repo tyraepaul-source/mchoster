@@ -47,9 +47,10 @@ CAP = {"available_threads": 8, "available_ram_gb": 32, "available_disk_gb": 100,
 
 class Base(unittest.TestCase):
     def setUp(self):
-        for t in ("orders", "servers", "listings", "hosters", "users"):
+        for t in ("orders", "servers", "listings", "hosters", "users", "user_groups"):
             db.run(f"DELETE FROM {t}")
         fleet._ready.set()
+        auth.login_throttle._hits.clear()
         fleet._snap.clear()
         self.sent = []
         self.addCleanup(setattr, hosters, "call", hosters.call)
@@ -1427,6 +1428,214 @@ class Access(Base):
         Remote.online = 0
         copies._warn(Remote(), {})
         self.assertEqual((said, round(clock[0])), ([], 60))
+
+    def row(self, name):
+        return db.one("SELECT * FROM users WHERE username=?", name)
+
+    def owner(self, sid):
+        return db.one("SELECT u.username FROM servers s JOIN users u ON u.id=s.user_id WHERE s.id=?", sid)["username"]
+
+    def friends(self, *names, **more):
+        """A group with 8 threads and 16 GB of RAM on one hoster, made on the site."""
+        self.root = self.user("root", "superadmin")
+        self.hid, ids = self.hoster(resize=True, available_threads=32), [self.user(n) for n in names]
+        self.r = self.client("root")
+        self.post(self.r, "/admin/groups/save", **{"name": "Friends", "member": ids, "limits": 1, "sharing": 1, "lim_hoster": [self.hid],
+                  f"lim_threads_{self.hid}": 8, f"lim_ram_gb_{self.hid}": 16, **more})
+        return db.one("SELECT * FROM user_groups WHERE name='Friends'")["id"]
+
+    def test_a_group_uses_its_room_together(self):
+        gid = self.friends("ann", "ben")
+        ann, ben = self.client("ann"), self.client("ben")
+        self.assertTrue(self.new_server(ann, self.hid, "one", 4, 8))
+        self.assertFalse(self.new_server(ben, self.hid, "two", 5, 8))
+        self.assertTrue(self.new_server(ben, self.hid, "two", 4, 8))
+        self.assertFalse(self.new_server(ann, self.hid, "three", 1, 1))
+        one = db.one("SELECT id FROM servers WHERE name='one'")["id"]
+        self.post(ann, f"/servers/{one}/size", vcpus=5, ram_gb=8, disk_gb=5)
+        self.assertEqual(db.one("SELECT vcpus FROM servers WHERE id=?", one)["vcpus"], 4)
+        # what somebody was given themselves doesn't come on top, except for servers
+        extra = self.server(self.root, self.hid, "extra")
+        self.post(self.r, f"/admin/users/{self.row('ann')['id']}/perms", group=gid, limits=1, lim_hoster=[self.hid], lim_server=[extra])
+        self.assertFalse(self.new_server(ann, self.hid, "three", 1, 1))
+        self.assertEqual((ann.get(f"/servers/{extra}").status_code, ben.get(f"/servers/{extra}").status_code), (200, 404))
+        # leaving takes one's servers along, and the room with them
+        self.post(self.r, f"/admin/users/{self.row('ann')['id']}/perms", group=0)
+        self.assertTrue(self.new_server(ben, self.hid, "three", 4, 8))
+        self.post(self.r, f"/admin/groups/{gid}/delete")
+        self.assertEqual(self.row("ben")["group_id"], 0)
+        self.assertFalse(self.new_server(ben, self.hid, "four", 1, 1))
+
+    def test_what_a_group_cannot_do(self):
+        gid = self.friends("ann", actions=1, action=[a for a in config.ACTIONS if a not in ("console", "delete")])
+        ann = self.client("ann")
+        sid = self.server(self.row("ann")["id"], self.hid)
+        self.assertEqual(self.post(ann, f"/servers/{sid}/delete").status_code, 403)
+        self.assertEqual(self.post(ann, f"/api/servers/{sid}/start").status_code, 200)
+        # saving the account doesn't make it the account's own rule
+        self.post(self.r, f"/admin/users/{self.row('ann')['id']}/perms", group=gid, actions=1, action=list(config.ACTIONS))
+        self.assertEqual(self.row("ann")["denied"], "[]")
+        self.assertEqual(self.post(ann, f"/servers/{sid}/delete").status_code, 403)
+
+    def test_sharing_in_a_group(self):
+        gid = self.friends("ann", "ben")
+        self.user("eve")
+        ann, ben, eve = self.client("ann"), self.client("ben"), self.client("eve")
+        sid = self.server(self.row("ann")["id"], self.hid, "castle")
+        self.assertEqual(ben.get(f"/servers/{sid}").status_code, 404)
+        self.assertNotIn("castle", ben.get("/group").text)
+        self.post(ann, f"/servers/{sid}/share", shared=1)
+        self.assertEqual((ben.get(f"/servers/{sid}").status_code, eve.get(f"/servers/{sid}").status_code), (200, 404))
+        self.assertIn("castle", ben.get("/group").text)
+        self.assertEqual(eve.get("/group").status_code, 404)
+        self.assertEqual(self.post(ben, f"/api/servers/{sid}/start").status_code, 200)
+        for path, data in (("delete", {}), ("size", dict(vcpus=1, ram_gb=1, disk_gb=1)), ("share", {}),
+                           ("owner", dict(username="ben", password="password1"))):
+            self.assertEqual(self.post(ben, f"/servers/{sid}/{path}", **data).status_code, 403, path)
+        # an admin turns it off
+        self.post(self.r, "/admin/groups/save", id=gid, name="Friends", limits=1, member=[self.row("ann")["id"], self.row("ben")["id"]])
+        self.assertEqual(ben.get(f"/servers/{sid}").status_code, 404)
+        self.assertNotIn("ann", ben.get("/group").text)
+        self.assertEqual(self.post(ann, f"/servers/{sid}/share", shared=1).status_code, 403)
+        # in another group, nothing is shared until they say so
+        self.post(self.r, "/admin/groups/save", name="Others", limits=1, sharing=1, member=[self.row("ann")["id"], self.row("eve")["id"]])
+        self.assertEqual(eve.get(f"/servers/{sid}").status_code, 404)
+
+    def test_giving_a_server_away(self):
+        self.friends("ann", "ben")
+        self.user("eve")
+        ann = self.client("ann")
+        sid = self.server(self.row("ann")["id"], self.hid, "castle", shared=1)
+        give = lambda c, sid, to, password="password1": self.post(c, f"/servers/{sid}/owner", username=to, password=password)
+        give(ann, sid, "ben", "wrong-one")
+        give(ann, sid, "be")
+        give(ann, sid, "eve")                  # has no room: a second account is no way around limits
+        self.assertEqual(self.owner(sid), "ann")
+        give(ann, sid, "ben")                  # the same room, so nothing to check
+        self.assertEqual(self.owner(sid), "ben")
+        self.assertEqual(ann.get(f"/servers/{sid}").status_code, 200)       # still shared
+        self.assertEqual(self.post(ann, f"/servers/{sid}/delete").status_code, 403)
+        # an admin who controls everything may give more than somebody's limits
+        give(self.r, sid, "eve")
+        self.assertEqual(self.owner(sid), "eve")
+        self.assertEqual(ann.get(f"/servers/{sid}").status_code, 404)
+        self.assertEqual(self.client("eve").get(f"/servers/{sid}").status_code, 200)
+        # not a bought one, and none of an admin's on a machine that doesn't isolate
+        bought = self.server(self.row("ann")["id"], self.hid, "bought", listing_id=1)
+        give(ann, bought, "ben")
+        self.assertEqual(self.owner(bought), "ann")
+        fleet._snap[self.hid]["capacity"]["isolated"] = False
+        mine = self.server(self.root, self.hid, "mine")
+        give(self.r, mine, "ann")
+        self.assertEqual(self.owner(mine), "root")
+        # guessing the password ends
+        fleet._snap[self.hid]["capacity"]["isolated"] = True
+        other = self.server(self.row("ann")["id"], self.hid, "other")
+        for _ in range(8):
+            give(ann, other, "ben", "wrong-one")
+        give(ann, other, "ben")
+        self.assertEqual(self.owner(other), "ann")
+
+    def test_owning_a_server_is_enough_to_sign_in(self):
+        self.user("ann")
+        hid, uid = self.hoster(), self.row("ann")["id"]
+        config.update(mode="homelab")
+        self.addCleanup(config.update, mode="public")
+        self.assertFalse(auth.may_sign_in(self.row("ann")))
+        sid = self.server(uid, hid, listing_id=1)
+        self.assertFalse(auth.may_sign_in(self.row("ann")))         # a customer of before
+        db.run("UPDATE servers SET listing_id=NULL WHERE id=?", sid)
+        self.assertTrue(auth.may_sign_in(self.row("ann")))
+
+    def test_users_become_admins_and_back(self):
+        gid = self.friends("ann")
+        uid, sid = self.row("ann")["id"], self.server(self.root, self.hid, "secret")
+        mine = self.server(uid, self.hid, "mine", shared=1)
+        ann = self.client("ann")
+        self.post(self.r, f"/admin/users/{uid}/role", perms=["manage_servers"])
+        row = self.row("ann")
+        self.assertEqual((row["role"], row["perms"], row["group_id"]), ("admin", '["manage_servers"]', 0))
+        self.assertEqual(row["limits"], site.limits.NOTHING)        # not "no limits"
+        self.assertEqual((ann.get(f"/servers/{sid}").status_code, ann.get(f"/servers/{mine}").status_code), (404, 200))
+        self.post(self.r, f"/admin/users/{uid}/perms", perms=["manage_servers"], limits=1, lim_all=1)
+        self.assertEqual(ann.get(f"/servers/{sid}").status_code, 200)
+        self.post(self.r, f"/admin/users/{uid}/role")
+        row = self.row("ann")
+        self.assertEqual((row["role"], row["perms"], row["limits"]), ("user", "[]", site.limits.NOTHING))
+        self.assertEqual((ann.get(f"/servers/{sid}").status_code, ann.get(f"/servers/{mine}").status_code), (404, 200))
+        # it takes both permissions, gives no more than one has, and never touches the owner or oneself
+        self.user("half", "admin", ["manage_admins"])
+        full = self.user("full", "admin", ["manage_admins", "manage_users"])
+        self.assertEqual(self.post(self.client("half"), f"/admin/users/{uid}/role").status_code, 403)
+        c = self.client("full")
+        for target in (self.root, full):
+            self.assertEqual(self.post(c, f"/admin/users/{target}/role").status_code, 403)
+        self.post(c, f"/admin/users/{uid}/role", perms=["manage_servers", "manage_users"], limits=1, lim_all=1)
+        self.assertEqual((self.row("ann")["perms"], self.row("ann")["limits"]), ('["manage_users"]', site.limits.NOTHING))
+
+    def test_groups_are_for_who_controls_everything(self):
+        gid = self.friends("ann")
+        self.user("clerk", "admin", ["manage_users"])
+        c = self.client("clerk")
+        self.assertEqual(self.post(c, "/admin/groups/save", id=gid, name="x", limits=1).status_code, 403)
+        self.assertEqual(self.post(c, f"/admin/groups/{gid}/delete").status_code, 403)
+        ben = self.user("ben")
+        self.post(c, f"/admin/users/{ben}/perms", group=gid)
+        self.assertEqual(self.row("ben")["group_id"], 0)
+        self.assertEqual(self.post(c, f"/admin/users/{self.row('ann')['id']}/password", password="password2").status_code, 403)
+
+    def test_orders_are_locked_as_somebody_else(self):
+        self.friends("ann")
+        uid, plan = self.row("ann")["id"], self.plan([self.hid], price=0, per_user=5)
+        clerk = self.user("clerk", "admin", ["manage_billing"])
+        order = db.run("INSERT INTO orders (user_id, listing_id, amount_cents) VALUES (?,?,500)", uid, plan).lastrowid
+        sid = self.server(uid, self.hid, "bought", listing_id=plan)
+        db.run("INSERT INTO orders (user_id, listing_id, status, server_id) VALUES (?,?,'active',?)", uid, plan, sid)
+        before = [tuple(r) for r in db.all("SELECT * FROM orders")]
+        self.post(self.r, f"/admin/users/{uid}/become")
+        for path in (f"/plans/{plan}", f"/orders/{order}/cancel", f"/orders/{order}/pay", f"/orders/{order}/server"):
+            self.assertEqual(self.post(self.r, path, name="x").location, "/servers", path)
+        self.post(self.r, f"/servers/{sid}/delete")
+        self.assertTrue(db.one("SELECT 1 FROM servers WHERE id=?", sid))
+        self.assertNotIn("Delete server", self.r.get(f"/servers/{sid}/settings").text)
+        self.assertNotIn("/cancel", self.r.get("/orders").text)
+        self.assertEqual(self.post(self.r, f"/api/servers/{sid}/start").status_code, 200)       # the rest works
+        self.post(self.r, "/become-self")
+        self.post(self.r, f"/admin/users/{clerk}/become")
+        self.assertEqual(self.post(self.r, f"/admin/orders/{order}/cancel").location, "/servers")
+        self.assertEqual([tuple(r) for r in db.all("SELECT * FROM orders")], before)
+        self.assertIn("/cancel", self.client("ann").get("/orders").text)
+
+    def test_becoming_somebody_else(self):
+        self.friends("ann")
+        uid = self.row("ann")["id"]
+        other = self.user("second", "superadmin")
+        sid = self.server(self.root, self.hid, "secret")
+        mine = self.server(uid, self.hid, "mine")
+        full = self.user("full", "admin", config.ALL_PERMISSIONS)
+        self.user("most", "admin", [p for p in config.ALL_PERMISSIONS if p != "view_audit"])
+        lim = self.user("lim", "admin", config.ALL_PERMISSIONS)
+        db.run("UPDATE users SET limits=? WHERE id=?", site.limits.NOTHING, lim)
+        for name in ("most", "lim", "ann"):
+            self.assertEqual(self.post(self.client(name), f"/admin/users/{full}/become").status_code, 403, name)
+        c = self.client("full")
+        for target in (other, full):
+            self.assertEqual(self.post(c, f"/admin/users/{target}/become").status_code, 403)
+        self.post(c, f"/admin/users/{uid}/become")
+        self.assertIn("Back to full", c.get("/servers").text)
+        self.assertEqual((c.get(f"/servers/{sid}").status_code, c.get("/admin/users").status_code), (404, 403))
+        self.assertEqual(self.post(c, "/account", current="password1", new="password2", again="password2").status_code, 403)
+        self.assertEqual(self.post(c, f"/admin/users/{lim}/become").status_code, 403)       # ann may not
+        self.post(c, f"/servers/{mine}/rename", name="better")
+        self.assertEqual(db.one("SELECT actor FROM audit_log WHERE action='server.rename' ORDER BY id DESC")["actor"], "full as ann")
+        self.post(c, "/become-self")
+        self.assertEqual(c.get(f"/servers/{sid}").status_code, 200)
+        # it ends together with the right to it
+        self.post(c, f"/admin/users/{uid}/become")
+        db.run("UPDATE users SET perms='[]' WHERE id=?", full)
+        self.assertIn('user"></use></svg>full', c.get("/servers").text)
+        db.run("UPDATE users SET disabled=1 WHERE id=?", full)
+        self.assertEqual(c.get("/servers").status_code, 302)
 
     def test_homelab_is_admins_only(self):
         self.user("alice")

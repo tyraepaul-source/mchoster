@@ -300,10 +300,14 @@ if (files) {
   const url = (path, kind = "file") => `/api/servers/${SID}/${kind}?path=${encodeURIComponent(path)}`;
   const join = (name) => (cwd ? `${cwd}/${name}` : name);
   let cwd = decodeURIComponent(location.hash.slice(1));
+  // name: entry, of what is ticked in the folder that is open
+  const picked = new Map(), bar = $("[data-picked]", files), pickAll = $("#pick-all");
+  let listed = [], lastTick = -1, working = false;
 
   async function open(path, push = true) {
     try {
       const { entries } = await api(url(path, "files"));
+      if (path !== cwd) picked.clear();
       cwd = path;
       if (push) window.history.pushState(null, "", path ? "#" + encodeURIComponent(path) : location.pathname);
       render(entries);
@@ -317,12 +321,19 @@ if (files) {
     const crumb = (label, path) => el("button", { type: "button", onclick: () => open(path) }, label);
     $(".crumbs").replaceChildren(crumb("Server files", ""), ...parts.flatMap((p, i) =>
       [icon("chevron-right"), crumb(p, parts.slice(0, i + 1).join("/"))]));
-    $("tbody", files).replaceChildren(...entries.map((f) => {
+    listed = entries;
+    lastTick = -1;
+    for (const name of [...picked.keys()]) {
+      const now = entries.find((f) => f.name === name);
+      if (now) picked.set(name, now); else picked.delete(name);
+    }
+    $("tbody", files).replaceChildren(...entries.map((f, i) => {
       const path = join(f.name), edit = EDITABLE.test(f.name) && f.size < 1 << 20;
       const name = f.dir || edit
         ? el("button", { type: "button", class: "open", onclick: () => (f.dir ? open(path) : editFile(path, f.protected)) }, icon(f.dir ? "folder" : "file"), f.name)
         : el("a", { class: "open", href: url(path) }, icon("file"), f.name);
-      return el("tr", {}, el("td", { class: "full" }, name),
+      const tick = el("input", { type: "checkbox", "aria-label": `Select ${f.name}`, onclick: (ev) => pick(i, ev.shiftKey) });
+      return el("tr", {}, el("td", { class: "tick" }, tick), el("td", { class: "full" }, name),
         el("td", { class: "num soft nowrap" }, f.dir ? "Folder" : bytes(f.size)),
         el("td", { class: "soft nowrap" }, new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
         el("td", { class: "end" }, el("div", { class: "row tight" },
@@ -332,6 +343,66 @@ if (files) {
           el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": `More for ${f.name}`, "aria-haspopup": "menu", title: "More", onclick: (ev) => openMenu(ev.currentTarget, path, f) }, icon("ellipsis")))));
     }));
     $("#no-files").hidden = entries.length > 0;
+    showPicked();
+  }
+
+  /* ticking files, to do something with several at once */
+  function pick(i, range) {
+    const on = !picked.has(listed[i].name);
+    const [from, to] = range && lastTick >= 0 ? [Math.min(i, lastTick), Math.max(i, lastTick)] : [i, i];
+    for (const f of listed.slice(from, to + 1)) { if (on) picked.set(f.name, f); else picked.delete(f.name); }
+    lastTick = i;
+    showPicked();
+  }
+  function showPicked() {
+    const n = picked.size, all = [...picked.values()];
+    $$("tbody .tick input", files).forEach((box, i) => {
+      box.checked = picked.has(listed[i].name);
+      box.closest("tr").toggleAttribute("data-ticked", box.checked);
+    });
+    pickAll.checked = n > 0 && n === listed.length;
+    pickAll.indeterminate = n > 0 && n < listed.length;
+    pickAll.disabled = !listed.length;
+    bar.hidden = !n;
+    $("[data-unpicked]", files).hidden = n > 0;
+    $("b", bar).textContent = `${n} selected`;
+    const locked = all.some((f) => f.protected);
+    $$("[data-do]", bar).forEach((b) => {
+      const no = locked && ["move", "delete"].includes(b.dataset.do);
+      b.disabled = working || no;
+      b.title = no ? "Files managed by mchoster can't be moved or deleted. Unlock them in Settings, or untick them" : b.dataset.do === "clear" ? "Select nothing" : "";
+    });
+  }
+  pickAll.addEventListener("click", () => {
+    if (picked.size === listed.length) picked.clear(); else listed.forEach((f) => picked.set(f.name, f));
+    showPicked();
+  });
+  bar.addEventListener("click", (ev) => {
+    const what = ev.target.closest("[data-do]")?.dataset.do, all = [...picked.values()], one = all.length === 1 && all[0];
+    if (!what) return;
+    if (what === "clear") { picked.clear(); showPicked(); }
+    else if (what === "download") {
+      if (one?.dir) getFolder(join(one.name), one);
+      else if (one) location.href = url(join(one.name));
+      else getFolder(cwd, { name: `${all.length} items` }, all.map((f) => f.name));
+    } else if (one) ({ copy: askCopy, move: askMove, delete: askDelete })[what](join(one.name), one);
+    else if (what === "delete") askDelete(all.map((f) => join(f.name)));
+    else askPlace(what === "copy" ? "copy" : "rename", all.map((f) => join(f.name)), { name: `${all.length} items` }, "");
+  });
+  /** One after the other. What failed stays ticked, so it can be tried again. */
+  async function each(paths, fn, doing, done) {
+    if (working) return;
+    working = true;
+    showPicked();
+    let ok = 0, why = "";
+    for (const path of paths) {
+      $("b", bar).textContent = `${doing} ${ok + 1} of ${paths.length}`;
+      try { await fn(path); ok++; picked.delete(path.split("/").pop()); } catch (e) { why ||= `${path.split("/").pop()}: ${e.message}`; }
+    }
+    working = false;
+    if (ok) toast(`${ok} ${ok === 1 ? "item" : "items"} ${done}.`);
+    if (why) toast(`${paths.length - ok} not ${done}. ${why}`, true);
+    open(cwd, false);
   }
 
   const editor = $("#editor"), area = $("textarea", editor);
@@ -366,12 +437,13 @@ if (files) {
 
   // a folder as a .zip: made on the hoster first, then downloaded
   let zipping = false;
-  async function getFolder(path, f) {
-    if (zipping) return toast("Another folder is being zipped. Wait until its download starts.", true);
+  async function getFolder(path, f, names) {
+    if (zipping) return toast("Another download is being zipped. Wait until its download starts.", true);
     zipping = true;
     try {
-      const at = url(path, "folder-zip");
-      await api(at, { method: "POST" });
+      const body = new FormData();
+      if (Array.isArray(names)) body.append("names", JSON.stringify(names));
+      const result = (await api(url(path, "folder-zip"), { method: "POST", body })).path ?? path, at = url(result, "folder-zip");
       toast(`Zipping ${f.name}. The download starts by itself, so keep this page open.`);
       refresh();
       for (let wait = 700; ; wait = 2000) {
@@ -380,7 +452,7 @@ if (files) {
         if (s.state === "ready") break;
         if (s.state !== "working") throw new Error(s.error ? `Not downloaded: ${s.error}` : "Another download took its place. Try again.");
       }
-      location.href = `/servers/${SID}/folder-zip?path=${encodeURIComponent(path)}`;
+      location.href = `/servers/${SID}/folder-zip?path=${encodeURIComponent(result)}`;
     } catch (e) { toast(e.message, true); }
     zipping = false;
   }
@@ -426,7 +498,7 @@ if (files) {
       ev.preventDefault();
       const btn = $("button.primary", form);
       btn.disabled = true;
-      try { await fn(); form.closest("dialog").close(); open(cwd, false); } catch (e) { toast(e.message, true); }
+      try { const goesOn = await fn(); form.closest("dialog").close(); if (!goesOn) open(cwd, false); } catch (e) { toast(e.message, true); }
       btn.disabled = false;
     });
   }
@@ -459,7 +531,7 @@ if (files) {
     const parts = path ? path.split("/") : [];
     const crumb = (label, to) => el("button", { type: "button", onclick: () => browse(to) }, label);
     $(".crumbs", place).replaceChildren(crumb("Server files", ""), ...parts.flatMap((p, i) => [icon("chevron-right"), crumb(p, parts.slice(0, i + 1).join("/"))]));
-    const inside = entries.filter((e) => e.dir && !e.protected && (path ? `${path}/${e.name}` : e.name) !== placing.path);
+    const inside = entries.filter((e) => e.dir && !e.protected && ![placing.path].flat().includes(path ? `${path}/${e.name}` : e.name));
     $(".folders", place).replaceChildren(...(inside.length ? inside.map((e) => el("button", { type: "button", onclick: () => browse(path ? `${path}/${e.name}` : e.name) }, icon("folder"), e.name))
       : [el("p", { class: "soft" }, "No folders in here.")]));
   }
@@ -467,17 +539,27 @@ if (files) {
     placing = { action, path };
     $("h2", place).textContent = `${action === "copy" ? "Copy" : "Move"} ${f.name}`;
     $("button.primary", place).textContent = action === "copy" ? "Copy here" : "Move here";
+    const several = Array.isArray(path);
+    $("[data-one]", place).hidden = placeName.disabled = several;
     placeName.value = name;
     browse(cwd);
     place.showModal();
-    selectName(placeName, f);
+    if (!several) selectName(placeName, f);
   }
-  function askCopy(path, f) {
+  const copyName = (f) => {
     const dot = f.dir ? -1 : f.name.lastIndexOf(".");
-    askPlace("copy", path, f, dot > 0 ? `${f.name.slice(0, dot)} copy${f.name.slice(dot)}` : `${f.name} copy`);
-  }
+    return dot > 0 ? `${f.name.slice(0, dot)} copy${f.name.slice(dot)}` : `${f.name} copy`;
+  };
+  const askCopy = (path, f) => askPlace("copy", path, f, copyName(f));
   const askMove = (path, f) => askPlace("rename", path, f, f.name);
   onSubmit(placeForm, async () => {
+    if (Array.isArray(placing.path)) {
+      const { action, path: paths } = placing, to = target, copying = action === "copy", chosen = new Map(picked);
+      if (to === cwd && !copying) throw new Error("They are in this folder already. Choose another one.");
+      const name = (path) => (to === cwd ? copyName(chosen.get(path.split("/").pop())) : path.split("/").pop());
+      each(paths, (path) => relocate(action, path, to ? `${to}/${name(path)}` : name(path)), copying ? "Copying" : "Moving", copying ? "copied" : "moved");
+      return true;
+    }
     const name = NAME(placeName.value);
     await relocate(placing.action, placing.path, target ? `${target}/${name}` : name);
     toast(placing.action === "copy" ? "Copied." : "Moved.");
@@ -487,11 +569,14 @@ if (files) {
   let doomed = null;
   function askDelete(path, f) {
     doomed = path;
-    $("p", del).textContent = f.dir ? `The folder "${path}" and everything in it will be gone for good.` : `"${path}" will be gone for good.`;
+    $("h2", del).textContent = Array.isArray(path) ? `Delete ${path.length} items?` : "Delete this?";
+    $("p", del).textContent = Array.isArray(path) ? `${path.slice(0, 5).map((p) => p.split("/").pop()).join(", ")}${path.length > 5 ? ` and ${path.length - 5} more` : ""} will be gone for good, with everything in the folders among them.`
+      : f.dir ? `The folder "${path}" and everything in it will be gone for good.` : `"${path}" will be gone for good.`;
     del.showModal();
   }
   $("[data-confirm]", del).addEventListener("click", async () => {
     del.close();
+    if (Array.isArray(doomed)) return each(doomed, (path) => api(url(path), { method: "DELETE" }), "Deleting", "deleted");
     try { await api(url(doomed), { method: "DELETE" }); open(cwd, false); } catch (e) { toast(e.message, true); }
   });
 
@@ -1424,6 +1509,12 @@ $$("[data-limits]").forEach((box) => {
       if (row) $("input[type=checkbox]", row).checked = true;
     }
   });
+});
+
+$$("[data-group]").forEach((select) => {
+  const sync = () => $$("[data-alone]", select.closest("form")).forEach((n) => { n.hidden = select.value !== "0"; });
+  select.addEventListener("change", sync);
+  sync();
 });
 
 /* ---- updating mchoster ---- */

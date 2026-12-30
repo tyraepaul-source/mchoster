@@ -15,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request,
+from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template, request,
                    send_file, session, url_for)
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException
@@ -30,6 +30,7 @@ import copies
 import datapacks
 import db
 import fleet
+import groups
 import holds
 import imports
 import hosters as hoster_api
@@ -48,6 +49,7 @@ import updates
 from auth import has_perm, login_required, needs
 from backups import BackupError
 from copies import CopyError
+from groups import GroupError
 from hosters import HosterError, Remote
 from imports import ImportProblem
 from limits import LimitError
@@ -151,6 +153,7 @@ NEEDS = {name: tuple(actions.split()) for actions, names in {
     "power": "api_server_action",
     "console": "api_console",
     "delete": "server_delete",
+    "share": "server_share server_owner",
     "create": "server_new order_new order_server api_import_new api_import",
 }.items() for name in names.split()}
 LOOKING = {"api_console", "order_new", "order_server"}           # fine as long as nothing is sent
@@ -170,6 +173,23 @@ def _allowed():
         return
     if auth.denied(user) & set(needed):
         abort(403)
+
+
+# Orders and payments are somebody's own business, so not even an admin who uses the site as
+# them touches those: neither what they buy nor, as another admin, what others bought.
+ORDERING = {"order_new", "order_server", "order_action", "admin_order_action"}
+NOT_AS_THEM = "You are using the site as {}, so orders and payments are locked."
+
+
+def ordered(server_id) -> bool:
+    return bool(db.one("SELECT 1 FROM orders WHERE server_id=?", server_id))
+
+
+@app.before_request
+def _not_as_them():
+    if request.method == "POST" and request.endpoint in ORDERING and auth.current_user() and g.real:
+        flash(NOT_AS_THEM.format(auth.current_user()["username"]) + " Nothing was changed.", "error")
+        return redirect(url_for("servers"))
 
 
 @app.after_request
@@ -199,6 +219,7 @@ def _globals():
                 may_update=may_update, version=updates.VERSION, user=user, perms=auth.perms(user), is_admin=auth.is_admin(user),
                 limited=auth.is_admin(user) and limits.of(user) is not None, limits_of=limits.of,
                 may=lambda action: bool(user) and auth.can(action, user), may_create=bool(user) and limits.may_create(user),
+                real=user and g.real, group=user and groups.of(user),
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
@@ -274,7 +295,7 @@ def theme_css():
 
 
 def actor() -> str:
-    return auth.current_user()["username"]
+    return auth.named(auth.current_user()["username"])
 
 
 def form_int(name, low, high, label=None) -> int:
@@ -294,7 +315,7 @@ def form_name(default="") -> str:
     return name
 
 
-def new_account(role="user", perms=(), limited="", denied=()) -> bool:
+def new_account(role="user", perms=(), limited="", denied=(), group_id=0) -> bool:
     """Create an account from the posted form. Flashes and returns None on error."""
     username, password = request.form.get("username", "").strip(), request.form.get("password", "")
     if not auth.USERNAME.fullmatch(username):
@@ -304,10 +325,10 @@ def new_account(role="user", perms=(), limited="", denied=()) -> bool:
     elif db.one("SELECT 1 FROM users WHERE username=?", username):
         flash("That username is taken.", "error")
     else:
-        uid = db.run("INSERT INTO users (username, email, password_hash, role, perms, limits, denied) "
-                     "VALUES (?,?,?,?,?,?,?)", username, request.form.get("email", "").strip()[:200],
+        uid = db.run("INSERT INTO users (username, email, password_hash, role, perms, limits, denied, group_id) "
+                     "VALUES (?,?,?,?,?,?,?,?)", username, request.form.get("email", "").strip()[:200],
                      auth.hash_password(password), role, json.dumps(list(perms)), limited,
-                     json.dumps(list(denied))).lastrowid
+                     json.dumps(list(denied)), group_id).lastrowid
         return db.one("SELECT * FROM users WHERE id=?", uid)
     return None
 
@@ -394,6 +415,8 @@ def logout():
 @login_required
 def account():
     if request.method == "POST":
+        if g.real:
+            abort(403, f"Go back to {g.real['username']} first. You can set a new password for others under Users.")
         user, new = auth.current_user(), request.form.get("new", "")
         if not auth.check_password(request.form.get("current", ""), user["password_hash"]):
             flash("The current password is not correct.", "error")
@@ -410,9 +433,44 @@ def account():
     return render_template("account.html")
 
 
+@app.post("/admin/users/<int:user_id>/become")
+@login_required
+def become(user_id):
+    """Use the site exactly like somebody else does, to see what is wrong for them."""
+    other, real = db.one("SELECT * FROM users WHERE id=?", user_id) or abort(404), auth.real_user()
+    if not auth.holds_all(auth.current_user()) or not auth.may_become(real, other):
+        abort(403)
+    session["as"] = user_id
+    db.audit(real["username"], "user.become", other["username"])
+    return redirect(url_for("servers"))
+
+
+@app.post("/become-self")
+@login_required
+def become_self():
+    if g.real:
+        session.pop("as", None)
+        db.audit(g.real["username"], "user.become", "themselves again")
+        return redirect(url_for("admin_users"))
+    return redirect(url_for("servers"))
+
+
+@app.get("/group")
+@login_required
+def group():
+    """For the members of a group: who is in it, and what they use together."""
+    mine = groups.of(auth.current_user()) or abort(404)
+    given = json.loads(mine["limits"])
+    return render_template(
+        "group.html", mine=mine, given=given, total=limits.used(group_id=mine["id"]),
+        hosters=[(h, given["hosters"][str(h["id"])], limits.used(h["id"], group_id=mine["id"])) for h in usable_hosters()],
+        members=[(m, limits.used(user_id=m["id"])) for m in groups.members(mine["id"])] if mine["sharing"] else [],
+        shared=[s for s in visible_servers() if s["shared"] and s["owner_group"] == mine["id"]] if mine["sharing"] else [])
+
+
 # ------------------------------------------------------------------ servers
 
-SERVER_SQL = ("SELECT s.*, u.username owner, h.name hoster, h.host hoster_host, "
+SERVER_SQL = ("SELECT s.*, u.username owner, u.group_id owner_group, h.name hoster, h.host hoster_host, "
               "h.public_host FROM servers s JOIN users u ON u.id=s.user_id "
               "JOIN hosters h ON h.id=s.hoster_id ")
 
@@ -858,12 +916,13 @@ def server_settings(server_id):
         hosters = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
     return render_template("server/settings.html", srv=srv, tab="settings", main=main, more=more,
                            hosters=hosters, plan=backups.settings(srv), every=backups.EVERY,
-                           may_delete=limits.may_delete(auth.current_user(), srv), resizing=resizing(srv, remote.hoster),
+                           may_delete=limits.may_delete(auth.current_user(), srv) and not (g.real and ordered(server_id)), resizing=resizing(srv, remote.hoster),
                            may_allow=has_perm("manage_servers"), may_allow_site=limits.sees_all(auth.current_user()),
                            may_choose_folders=may_choose_folders(),
                            usual_folder=site_cfg.get("backup_dir") or str(backups.standard_folder()),
                            backup_text=backups.describe(srv), able=backups.able(srv["hoster_id"]),
                            kept_here=len(backups.on_site(server_id)),
+                           share_with=group_to_share_with(srv), may_give=limits.may_hand_over(auth.current_user(), srv),
                            follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote))
 
 
@@ -892,6 +951,58 @@ def server_size(server_id):
     except ProvisionError as exc:
         flash(str(exc), "error")
     return redirect(url_for("server_settings", server_id=server_id) + "#size")
+
+
+def group_to_share_with(srv):
+    """The owner's group, if this account may share the server with it."""
+    group = limits.may_hand_over(auth.current_user(), srv) and groups.get(srv["owner_group"])
+    return group if group and group["sharing"] else None
+
+
+@app.post("/servers/<int:server_id>/share")
+@login_required
+def server_share(server_id):
+    srv, _ = load_server(server_id)
+    group, on = group_to_share_with(srv) or abort(403), bool(request.form.get("shared"))
+    db.run("UPDATE servers SET shared=? WHERE id=? AND user_id=?", int(on), server_id, srv["user_id"])
+    db.audit(actor(), "server.share" if on else "server.unshare", f"#{server_id} {srv['name']}: {group['name']}")
+    flash(f"{group['name']} can use this server now." if on else "This server is no longer shared.", "ok")
+    return redirect(url_for("server_settings", server_id=server_id) + "#share")
+
+
+@app.post("/servers/<int:server_id>/owner")
+@login_required
+def server_owner(server_id):
+    """Give a server to somebody else, confirmed with one's own password."""
+    srv, remote = load_server(server_id)
+    me, real = auth.current_user(), auth.real_user()
+    if not limits.may_hand_over(me, srv):
+        abort(403)
+    here = redirect(url_for("server_settings", server_id=server_id) + "#owner")
+    key = ("owner", real["id"])
+    if auth.login_throttle.blocked(key):
+        flash("Too many failed attempts. Wait ten minutes and try again.", "error")
+        return here
+    if not auth.check_password(request.form.get("password", ""), real["password_hash"]):
+        auth.login_throttle.hit(key)
+        flash("That password is not correct. Nothing was changed.", "error")
+        return here
+    name = request.form.get("username", "").strip()
+    to = db.one("SELECT * FROM users WHERE username=? AND disabled=0", name)
+    if not to:
+        auth.login_throttle.hit(key)         # not a way to find out who has an account
+        flash("There is no active account with that name. Nothing was changed.", "error")
+        return here
+    try:
+        provisioning.hand_over(srv, remote.hoster, to, by_admin=limits.sees_all(me))
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+        return here
+    auth.login_throttle.clear(key)
+    db.audit(actor(), "server.owner", f"#{server_id} {srv['name']}: {srv['owner']} -> {to['username']}")
+    flash(f"{srv['name']} now belongs to {to['username']}.", "ok")
+    still = limits.may_control(me, db.one(SERVER_SQL + "WHERE s.id=?", server_id))
+    return redirect(url_for("server_console", server_id=server_id) if still else url_for("servers"))
 
 
 @app.post("/servers/<int:server_id>/page")
@@ -1134,6 +1245,9 @@ def server_delete(server_id):
     srv, remote = load_server(server_id)
     if not limits.may_delete(auth.current_user(), srv):
         abort(403)
+    if g.real and ordered(server_id):         # deleting would end what they pay for
+        flash(NOT_AS_THEM.format(auth.current_user()["username"]) + " This server belongs to an order, so it wasn't deleted.", "error")
+        return redirect(url_for("server_settings", server_id=server_id))
     status = srv["live"]["status"]
     followers = copies.followers(server_id)
     if followers or srv["copy_step"] in ("switch", "start", "failover"):
@@ -1208,24 +1322,32 @@ def api_folder(server_id):
 @app.route("/api/servers/<int:server_id>/folder-zip", methods=["GET", "POST"])
 @login_required
 def api_folder_zip(server_id):
-    """A folder as a .zip: POST starts making it, GET says how far it is."""
+    """A folder, or some files in it, as a .zip: POST starts making it, GET says how far it is."""
     srv, remote = load_server(server_id)
     path = request.args.get("path", "")
+    try:
+        names = json.loads(request.form.get("names") or "[]")
+    except ValueError:
+        abort(400)
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        abort(400)
     if request.method == "GET":
         return jsonify(remote.folder_zip(path))
-    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("folders"):
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("picking" if names else "folders"):
         raise HosterError(f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first.", 409)
-    remote.folder_zip(path, start=True)
-    db.audit(actor(), "folder.download", f"#{server_id} {srv['name']}: {path}")
-    return jsonify(state="working")
+    result = remote.folder_zip(path, start=True, names=names).get("result", path)
+    what = f"{path or '.'}: {', '.join(names)[:500]}" if names else path
+    db.audit(actor(), "folder.download", f"#{server_id} {srv['name']}: {what}")
+    return jsonify(state="working", path=result)
 
 
 @app.get("/servers/<int:server_id>/folder-zip")
 @login_required
 def folder_zip(server_id):
     srv, remote = load_server(server_id)
-    folder = request.args.get("path", "").rstrip("/").rpartition("/")[2]
-    if remote.folder_zip(request.args.get("path", ""))["state"] != "ready":
+    path = request.args.get("path", "")
+    folder = "" if path.startswith("picked:") else path.rstrip("/").rpartition("/")[2]
+    if remote.folder_zip(path)["state"] != "ready":
         abort(409, "This download isn't there any more. Start it again under Files.")
     return relay(remote.open_folder_zip(), f"{file_name(srv)}-{folder or 'files'}.zip")
 
@@ -1268,6 +1390,8 @@ def server_new():
             chosen["autofix"] = bool(request.form.get("autofix"))
             sid = provisioning.create_direct(auth.current_user(), hoster, name, chosen, *size,
                                              online_mode=bool(request.form.get("online_mode")))
+            if request.form.get("shared") and auth.can("share") and (mine := groups.of(auth.current_user())) and mine["sharing"]:
+                db.run("UPDATE servers SET shared=1 WHERE id=?", sid)
             return redirect(url_for("server_console", server_id=sid))
         except (ProvisionError, HosterError, ImportProblem) as exc:
             flash(str(exc), "error")
@@ -1791,7 +1915,10 @@ def admin_users():
         "admin/users.html", permissions=site_cfg.PERMISSIONS, manageable=may_manage,
         hosters=db.all("SELECT * FROM hosters ORDER BY name COLLATE NOCASE"),
         servers=db.all(SERVER_SQL + "ORDER BY s.name COLLATE NOCASE, s.id"),
-        actions=site_cfg.ACTIONS, denied=auth.denied, may_share=limits.sees_all(auth.current_user()), may_take_over=may_take_over,
+        actions=site_cfg.ACTIONS, denied=auth.denied, taken=auth.taken, may_group=may_group(), groups=groups.every(), all_groups=groups.every(), own_limits=limits.own,
+        group_members=groups.members, used=limits.used, may_sign_in=auth.may_sign_in,
+        everyone=db.all("SELECT id, username, group_id FROM users WHERE role='user' ORDER BY username COLLATE NOCASE") if may_group() else [],
+        may_change_role=auth.may_be_admin(auth.current_user()), may_become=lambda u: auth.may_become(auth.current_user(), u), may_share=limits.sees_all(auth.current_user()), may_take_over=may_take_over,
         users=db.all(counted.format("'user'")) if has_perm("manage_users") else [],
         admins=db.all(counted.format("'admin','superadmin'")) if has_perm("manage_admins") else [])
 
@@ -1800,13 +1927,62 @@ def admin_users():
 @needs("manage_users")
 def admin_user_new():
     try:
-        user = new_account("user", (), read_limits("", "user"), read_denied(auth.denied(auth.current_user())))
+        user = new_account("user", (), read_limits("", "user"), read_denied(auth.denied(auth.current_user())), read_group(0))
     except LimitError as exc:
         user = flash(str(exc), "error")
     if user:
         db.audit(actor(), "user.create", user["username"])
         flash(f"{user['username']} was created.", "ok")
     return redirect(url_for("admin_users"))
+
+
+def may_group() -> bool:
+    """Groups give away hosters, servers and actions, so they are for who has all of those."""
+    me = auth.current_user()
+    return has_perm("manage_users") and limits.sees_all(me) and not auth.denied(me)
+
+
+def read_group(current) -> int:
+    """The group chosen in the account form."""
+    chosen = request.form.get("group", "")
+    if not may_group() or not chosen:
+        return current
+    return chosen_group["id"] if (chosen_group := groups.get(chosen)) else 0
+
+
+@app.post("/admin/groups/save")
+@needs("manage_users")
+def admin_group_save():
+    if not may_group():
+        abort(403)
+    f, old = request.form, None
+    if f.get("id"):
+        old = groups.get(f["id"]) or abort(404)
+    try:
+        known = {u["id"] for u in db.all("SELECT id FROM users WHERE role='user'")}
+        gid = groups.save(old and old["id"], f.get("name", ""), limits.read(f, "user"),
+                          read_denied(auth.taken(old) if old else set()), bool(f.get("sharing")),
+                          {int(i) for i in f.getlist("member") if i.isascii() and i.isdigit()} & known)
+        new = groups.get(gid)
+        db.audit(actor(), "group.update" if old else "group.create",
+                 f"{new['name']}: {new['limits']} without {new['denied']}, "
+                 f"{', '.join(m['username'] for m in groups.members(gid)) or 'nobody'}")
+        flash(f"{new['name']} was {'saved' if old else 'created'}.", "ok")
+    except (GroupError, LimitError) as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("admin_users") + "#groups")
+
+
+@app.post("/admin/groups/<int:group_id>/delete")
+@needs("manage_users")
+def admin_group_delete(group_id):
+    if not may_group():
+        abort(403)
+    group = groups.get(group_id) or abort(404)
+    groups.delete(group_id)
+    db.audit(actor(), "group.delete", group["name"])
+    flash(f"{group['name']} was deleted. Its members keep their accounts and servers.", "ok")
+    return redirect(url_for("admin_users") + "#groups")
 
 
 def grantable_perms() -> list[str]:
@@ -1867,6 +2043,35 @@ def manageable(user_id):
     return target
 
 
+@app.post("/admin/users/<int:user_id>/role")
+@needs("manage_admins")
+def admin_user_role(user_id):
+    """Make an admin of a user, or a user of an admin."""
+    target = manageable(user_id)
+    if not auth.may_be_admin(auth.current_user()):
+        abort(403)
+    name = target["username"]
+    # Never leave "no limits" behind by accident: for an admin, that is what an empty entry means.
+    own = json.dumps(limits.own(target))
+    if target["role"] == "user":
+        if not may_take_over(target):
+            abort(403)
+        try:
+            granted, limited = grantable_perms(), read_limits(own)
+        except LimitError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("admin_users"))
+        db.together(*groups.moving(user_id, 0), ("UPDATE users SET role='admin', perms=?, limits=?, denied=? WHERE id=? AND role='user'",
+                                                 json.dumps(granted), limited, json.dumps(sorted(auth.denied(target))), user_id))
+        db.audit(actor(), "user.promote", f"{name}: {json.dumps(granted)} {limited}")
+        flash(f"{name} is an admin now.", "ok")
+    else:
+        db.run("UPDATE users SET role='user', perms='[]', limits=?, group_id=0 WHERE id=? AND role='admin'", own, user_id)
+        db.audit(actor(), "user.demote", name)
+        flash(f"{name} is a regular user now, and keeps their servers.", "ok")
+    return redirect(url_for("admin_users"))
+
+
 @app.post("/admin/users/<int:user_id>/<any(toggle, password, perms, delete):action>")
 @needs("manage_users", "manage_admins")
 def admin_user_action(user_id, action):
@@ -1886,12 +2091,16 @@ def admin_user_action(user_id, action):
         flash(f"{name} has a new password and was signed out everywhere.", "ok")
     elif action == "perms":
         try:
-            limited, without = read_limits(target["limits"], target["role"]), json.dumps(read_denied(auth.denied(target)))
+            limited, without = read_limits(target["limits"], target["role"]), json.dumps(read_denied(auth.taken(target)))
+            group_id = read_group(target["group_id"])
         except LimitError as exc:
             flash(str(exc), "error")
             return redirect(url_for("admin_users"))
         db.run("UPDATE users SET perms=?, limits=?, denied=? WHERE id=?",
                json.dumps(grantable_perms() if target["role"] == "admin" else []), limited, without, user_id)
+        if target["role"] == "user" and group_id != target["group_id"]:
+            db.together(*groups.moving(user_id, group_id))
+            db.audit(actor(), "user.group", f"{name}: {(groups.get(group_id) or {'name': 'none'})['name']}")
         name_and = name + (f": {limited}" if limited != target["limits"] else "") + (
             f" without {without}" if without != target["denied"] else "")
         flash(f"Saved for {name}.", "ok")
@@ -1899,7 +2108,7 @@ def admin_user_action(user_id, action):
         return redirect(url_for("admin_users"))
     else:
         if db.one("SELECT 1 FROM servers WHERE user_id=?", user_id):
-            flash(f"{name} still has servers. Delete those first, or disable the account.", "error")
+            flash(f"{name} still has servers. Delete those or give them to somebody else first, or disable the account.", "error")
             return redirect(url_for("admin_users"))
         if db.one("SELECT 1 FROM orders WHERE user_id=?", user_id):
             flash(f"{name} has order history, which is kept. Disable the account instead.", "error")

@@ -8,10 +8,11 @@ import threading
 import time
 from functools import wraps
 
-from flask import abort, g, redirect, request, session, url_for
+from flask import abort, g, has_request_context, redirect, request, session, url_for
 
 import config as site_cfg
 import db
+import groups
 import limits
 
 ITERATIONS = 600_000
@@ -44,15 +45,44 @@ def _stamp(user) -> str:
 
 
 def may_sign_in(user) -> bool:
-    return not user["disabled"] and (is_admin(user) or not site_cfg.homelab() or limits.hands_out(user))
+    return not user["disabled"] and (is_admin(user) or not site_cfg.homelab() or limits.hands_out(user) or limits.owns(user))
+
+
+def may_be_admin(user) -> bool:
+    """Whether the signed-in admin may make admins of users, and users of admins."""
+    return {"manage_users", "manage_admins"} <= perms(user)
 
 
 def current_user():
     if "user" not in g:
         user = db.one("SELECT * FROM users WHERE id=?", session.get("user_id") or 0)
         ok = user and may_sign_in(user) and session.get("stamp") == _stamp(user)
-        g.user = user if ok else None
+        g.user, g.real = user if ok else None, None
+        if ok and session.get("as"):         # looked at again every time, so it ends with the right to it
+            other = db.one("SELECT * FROM users WHERE id=?", session["as"])
+            if other and may_become(user, other):
+                g.user, g.real = other, user
     return g.user
+
+
+def may_become(user, other) -> bool:
+    """Use the site as somebody else. Only for who holds everything there is: it gives them nothing new."""
+    return other["role"] != "superadmin" and other["id"] != user["id"] and not other["disabled"] and holds_all(user)
+
+
+def holds_all(user) -> bool:
+    return perms(user) == set(site_cfg.ALL_PERMISSIONS) and limits.of(user) is None and not denied(user)
+
+
+def real_user():
+    """Who is really there, also while they use the site as somebody else."""
+    return current_user() and (g.real or g.user)
+
+
+def named(username) -> str:
+    """For the audit log: who did something, and as whom."""
+    real = has_request_context() and g.get("real")
+    return f"{real['username']} as {username}" if real else username
 
 
 def authenticate(username: str, password: str):
@@ -67,6 +97,7 @@ def login(user):
     session.permanent = True
     session["user_id"], session["stamp"] = user["id"], _stamp(user)
     g.pop("user", None)
+    g.pop("real", None)
     db.run("UPDATE users SET last_login=datetime('now') WHERE id=?", user["id"])
 
 
@@ -88,11 +119,17 @@ def has_perm(perm: str, user=None) -> bool:
     return perm in perms(user or current_user())
 
 
+def taken(entry) -> set[str]:
+    """What was taken away from this account or group itself, of config.ACTIONS."""
+    return set(json.loads(entry["denied"] or "[]")) & set(site_cfg.ACTIONS)
+
+
 def denied(user) -> set[str]:
-    """What was taken away from this account, of config.ACTIONS."""
+    """What this account can't do, also because of its group."""
     if user["role"] == "superadmin":
         return set()
-    return set(json.loads(user["denied"] or "[]")) & set(site_cfg.ACTIONS)
+    group = groups.of(user)
+    return taken(user) | (taken(group) if group else set())
 
 
 def can(action: str, user=None) -> bool:

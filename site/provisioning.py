@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 
+import auth
 import backups
 import config as site_cfg
 import copies
@@ -120,7 +121,7 @@ def _add(user, hoster, row, request) -> int:
             db.run("DELETE FROM servers WHERE id=?", server_id)
             raise
     fleet.poll(hoster)
-    db.audit(user["username"], "server.create",
+    db.audit(auth.named(user["username"]), "server.create",
              f"#{server_id} {name} on {hoster['name']} ({vcpus} vCPU, {ram_gb} GiB)")
     return server_id
 
@@ -163,6 +164,30 @@ def resize(user, server, hoster, vcpus, ram_gb, disk_gb) -> bool:
         db.run("UPDATE servers SET vcpus=?, ram_gb=?, disk_gb=? WHERE id=?", *new.values(), server["id"])
     fleet.poll(hoster)
     return was == "running" and (vcpus, ram_gb) != (server["vcpus"], server["ram_gb"])
+
+
+def hand_over(server, hoster, to, by_admin=False):
+    """Make `to` the owner. Only an admin who controls everything can give somebody more than
+    their limits allow, or people could get around their own with a second account."""
+    if server["listing_id"]:
+        raise ProvisionError("This server belongs to a plan, and those stay with the account that got them.")
+    if server["copy_kind"] or copies.followers(server["id"]):
+        raise ProvisionError("It has a copy, or is one. Unlink that first.")
+    if to["id"] == server["user_id"]:
+        raise ProvisionError(f"{to['username']} already owns this server.")
+    owner = db.one("SELECT * FROM users WHERE id=?", server["user_id"])
+    same_group = to["role"] == owner["role"] == "user" and bool(to["group_id"]) and to["group_id"] == owner["group_id"]
+    if to["role"] == "user" and owner["role"] != "user" and not fleet.hoster_state(hoster["id"])["capacity"].get("isolated"):
+        raise ProvisionError(f"{hoster['name']} doesn't isolate servers from its network, or can't be reached right now, "
+                             "so only admins can own servers there.")
+    with _place:
+        if not same_group and not by_admin and limits.problem(
+                to, hoster, server["vcpus"], server["ram_gb"], server["disk_gb"]):
+            raise ProvisionError(f"{to['username']} doesn't have enough room of their own on {hoster['name']} for this "
+                                 "server. An admin can give them some, or give them the server.")
+        if not db.run("UPDATE servers SET user_id=?, shared=? WHERE id=? AND user_id=?", to["id"],
+                      server["shared"] if same_group else 0, server["id"], server["user_id"]).rowcount:
+            raise ProvisionError("This server has just changed owner.")
 
 
 def candidates(user, listing) -> list:

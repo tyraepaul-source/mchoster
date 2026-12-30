@@ -30,6 +30,7 @@ A *standby* is a live copy of a server that runs elsewhere. It keeps its share o
 the machine free but refuses to start until the site says it is no longer one.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -213,7 +214,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -801,7 +802,7 @@ def activity(rec) -> str:
 
 def begin_job(rec, kind, text, fn, first=None):
     """Run fn(job) in the background, one job per server. `first` runs once nothing is in the way."""
-    still = ("running", "stopped", "crashed", *(["eula"] if kind == "server-pack" else []))
+    still = ("running", "stopped", "crashed", *(["eula"] if kind in ("server-pack", "folder") else []))
     if not rec.get("installed") or rec.get("standby") or rec["status"] not in still:
         raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
 
@@ -920,18 +921,32 @@ def start_export(rec, body):
 FOLDER_ZIP = "folder.zip"
 
 
-def start_folder(rec, path):
-    """One folder, such as a world, as a .zip to download. The game keeps running."""
+def start_folder(rec, path, names=None) -> str:
+    """One folder, such as a world, as a .zip to download, or only what is called `names` in
+    it. The game keeps running. Returns what to ask for afterwards."""
     parts = safefs.split(path)
-    if not parts:
+    if not parts and not names:
         raise ApiError("choose a folder")
-    safefs.listdir(rec["datadir"], path)                       # says so if it isn't there
-    inside, above = "/".join(parts) + "/", len("/".join(parts[:-1])) + bool(parts[:-1])
+    there = {e["name"] for e in safefs.listdir(rec["datadir"], path)}      # says so if it isn't there
+    result, title, base = path, parts[-1] if parts else "", "/".join(parts) + "/" if parts else ""
+    if names:
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ApiError("choose files")
+        if gone := [n for n in names if n not in there]:
+            raise ApiError(f"{gone[0][:200]} isn't there any more. Reload the page.", 409)
+        wanted = {base + n for n in names}
+        # Not a path: the same names somewhere else, or others here, are another download.
+        result = "picked:" + hashlib.sha256(json.dumps([base, sorted(set(names))]).encode()).hexdigest()[:24]
+        title, above = f"{len(wanted)} item{'s' if len(wanted) > 1 else ''}", len(base)
+        chosen = lambda p: "/".join(p.split("/")[:len(parts) + 1]) in wanted
+    else:
+        above = len("/".join(parts[:-1])) + bool(parts[:-1])
+        chosen = lambda p: f"{p}/".startswith(base)
 
     def run(job):
         def use(found, lengths):
-            found = {"files": {p: m for p, m in found["files"].items() if p.startswith(inside)},
-                     "dirs": [d for d in found["dirs"] if f"{d}/".startswith(inside)]}
+            found = {"files": {p: m for p, m in found["files"].items() if chosen(p)},
+                     "dirs": [d for d in found["dirs"] if chosen(d)]}
             backup.export(rec, found, lengths, job.progress, job.stop.is_set, FOLDER_ZIP, called=lambda p: p[above:])
         try:
             snapshot(rec, job, (), use)
@@ -942,8 +957,9 @@ def start_folder(rec, path):
     def start():
         # An old one must not look like the result if this fails.
         (backup.outside(rec["id"]) / FOLDER_ZIP).unlink(missing_ok=True)
-        rec.update(folder_zip=path, folder_error=None)
-    begin_job(rec, "folder", f"Zipping {parts[-1]}", run, start)
+        rec.update(folder_zip=result, folder_error=None)
+    begin_job(rec, "folder", f"Zipping {title}", run, start)
+    return result
 
 
 def start_server_pack(rec):
@@ -1846,10 +1862,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"state": "ready", "size": made["size"]})
             return self.reply(200, {"state": "none", "error": rec.get("folder_error")})
         elif rest == ["folder-zip"] and method == "POST":
-            path = str(self.body().get("path", ""))
+            body = self.body()
             refuse_while_updating()
-            start_folder(rec, path)
-            return self.reply(202, {"ok": True})
+            return self.reply(202, {"ok": True, "result": start_folder(rec, str(body.get("path", "")), body.get("names"))})
         elif rest == ["incoming"]:                       # a server brought along, see bring.py
             if method == "PUT" and bring.waiting(rec):
                 n = bring.receive(rec, int(q["at"]) if q.get("at", "").isdigit() else -1, self.rfile, self.length(bring.PIECE), save_state)

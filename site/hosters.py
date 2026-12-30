@@ -114,10 +114,11 @@ class Remote:
     def mkdir(self, path):
         return self._call("POST", "/folder", {"path": path, **self.unlocked})
 
-    def folder_zip(self, path, start=False):
-        """{"state": working|ready|none, ...} of a folder as a .zip"""
+    def folder_zip(self, path, start=False, names=()):
+        """{"state": working|ready|none, ...} of a folder as a .zip, or only of `names` in it.
+        Starting says what to ask for afterwards as "result"."""
         if start:
-            return self._call("POST", "/folder-zip", body={"path": path})
+            return self._call("POST", "/folder-zip", body={"path": path, **({"names": names} if names else {})})
         return self._call("GET", "/folder", {"path": path})
 
     def open_folder_zip(self):

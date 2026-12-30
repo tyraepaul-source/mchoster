@@ -376,6 +376,27 @@ class Backups(Capacity):
                 agent.start_folder(self.rec, wrong)
         self.assertTrue(backup.exported(self.rec, agent.FOLDER_ZIP))       # those changed nothing
 
+    def test_some_files(self):
+        for path in ("deep/a.txt", "deep/ab.txt", "deep/world/r.mca", "deep/world2/no", "top.txt", "server.jar"):
+            safefs.write_text(self.base, path, path)
+
+        def names(path, wanted):
+            result = agent.start_folder(self.rec, path, wanted)
+            if job := agent.JOBS.get(self.rec["id"]):
+                job.join(10)
+            self.assertIsNone(self.rec["folder_error"])
+            self.assertEqual(self.rec["folder_zip"], result)
+            with zipfile.ZipFile(backup.outside(self.rec["id"]) / agent.FOLDER_ZIP) as zf:
+                return result, sorted(n for n in zf.namelist() if not n.endswith("/"))
+        one, found = names("deep", ["a.txt", "world"])
+        self.assertEqual(found, ["a.txt", "world/r.mca"])
+        two, found = names("", ["top.txt", "server.jar", "deep"])
+        self.assertEqual(found, ["deep/a.txt", "deep/ab.txt", "deep/world/r.mca", "deep/world2/no", "server.jar", "top.txt"])
+        self.assertNotEqual(one, two)
+        for wrong in (["gone"], ["../x"], ["world/r.mca"], [""], [1], "a.txt"):
+            with self.assertRaises((agent.ApiError, safefs.FsError), msg=wrong):
+                agent.start_folder(self.rec, "deep", wrong)
+
     def test_only_when_somebody_did_something(self):
         mark = self.make()["mark"]
         self.assertEqual(self.make(unless=mark)["result"], "same")

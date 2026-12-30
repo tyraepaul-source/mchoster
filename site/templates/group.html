@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, status with context %}
+{% block title %}{{ mine.name }}{% endblock %}
+{% macro share(label, used, limit, unit='') %}
+<div class="meter"><div><span class="soft">{{ label }}</span><span class="num">{{ used }}{{ unit }} used <span class="faint">{{ 'of ' ~ limit ~ unit if limit else '(no limit)' }}</span></span></div>
+{% if limit %}<div class="bar" {{ 'data-high' if used > limit * 0.9 }}><i style="width:{{ [100 * used / limit, 100]|min }}%"></i></div>{% endif %}</div>
+{% endmacro %}
+{% block content %}
+<div class="head"><div><h1>{{ mine.name }}</h1><p>What your group can use, all of you together. Stopped servers count too.{% if given.max_servers %} You have {{ total.servers }} of {{ given.max_servers }} servers.{% endif %}</p></div>
+  {% if may_create and hosters %}<a class="btn primary" href="{{ url_for('server_new') }}">{{ icon('plus') }}New server</a>{% endif %}</div>
+{% for h, limit, used in hosters %}
+<section class="card"><header><h2>{{ h.name }}</h2></header><div class="body cols" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+  {{ share('CPU threads', used.threads, limit.threads) }}{{ share('RAM', used.ram_gb, limit.ram_gb, ' GB') }}{{ share('Disk', used.disk_gb, limit.disk_gb, ' GB') }}</div></section>
+{% else %}<div class="empty">{{ icon('hard-drive') }}<p>Your group has no hoster to create servers on yet.</p></div>{% endfor %}
+{% if mine.sharing %}
+<section class="stack"><h2>Members</h2><div class="card"><table class="table responsive"><thead><tr><th>Name</th><th>Servers</th><th>CPU</th><th>RAM</th><th>Disk</th></tr></thead><tbody>
+{% for m, used in members %}<tr><td class="full"><span style="font-weight:500">{{ m.username }}</span>{% if m.id == user.id %} <span class="badge">You</span>{% endif %}</td><td data-label="Servers" class="num">{{ used.servers }}</td><td data-label="CPU" class="num">{{ used.threads|threads }}</td><td data-label="RAM" class="num">{{ used.ram_gb }} GB</td><td data-label="Disk" class="num">{{ used.disk_gb }} GB</td></tr>
+{% endfor %}</tbody></table></div></section>
+<section class="stack"><h2>Shared servers</h2>
+{% if shared %}<div class="card"><table class="table responsive"><thead><tr><th>Name</th><th>Owner</th><th>Status</th></tr></thead><tbody>
+{% for s in shared %}<tr><td class="full"><a class="name" href="{{ url_for('server_console', server_id=s.id) }}">{{ s.name }}</a><small>{{ type_label(s) }}</small></td><td data-label="Owner">{{ s.owner }}</td><td data-label="Status">{{ status(s.live) }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty">{{ icon('server') }}<p>Nobody shares a server yet. You can share yours under Settings on the server.</p></div>{% endif %}</section>
+{% endif %}
+{% endblock %}

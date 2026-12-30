@@ -42,29 +42,30 @@
 {% endmacro %}
 
 {# What an account may do with servers. `lost`: what was taken away; `mine`: from whoever is signed in. #}
-{% macro action_checks(actions, mine, lost=()) %}
+{% macro action_checks(actions, mine, lost=(), hint='Everything, unless you turn something off here.') %}
 <details class="more"><summary>Advanced</summary><fieldset class="stack sm" style="padding-top:12px"><legend class="label" style="padding-top:12px">What they can do with their servers</legend>
-  <input type="hidden" name="actions" value="1"><span class="hint">Everything, unless you turn something off here.</span>
+  <input type="hidden" name="actions" value="1"><span class="hint">{{ hint }}</span>
   <div class="ticks open">{% for key, (label, text) in actions.items() %}
   <label class="check"><input type="checkbox" name="action" value="{{ key }}" {{ 'checked' if key not in lost and key not in mine }} {{ 'disabled' if key in mine }}><span>{{ label }}<small>{{ text }}</small></span></label>
   {% endfor %}</div>
 </fieldset></details>
 {% endmacro %}
 
-{# What an account may use. `lim` is None for no limits, which only admins can have. #}
-{% macro limit_fields(hosters, servers, lim, admin=True) %}
+{# What an account or group may use. `lim` is None for no limits, which only admins can have. #}
+{% macro limit_fields(hosters, servers, lim, admin=True, group=False) %}
 {% set held = lim.hosters if lim else {} %}{% set shared = lim.servers if lim else [] %}
-<fieldset class="stack" data-limits><legend class="label" style="margin-bottom:8px">{{ 'Limits' if admin else 'Servers' }}</legend>
+<fieldset class="stack" data-limits><legend class="label" style="margin-bottom:8px">{{ 'Limits' if admin else 'What they share' if group else 'Servers' }}</legend>
   <input type="hidden" name="limits" value="1">
   {% if admin %}<label class="check"><input type="checkbox" name="lim_all" value="1" {{ 'checked' if not lim }}><span>Everything<small>Every hoster and every server without limits, including ones added later</small></span></label>
-  {% else %}<span class="hint" style="margin:0">Optional. Give them a hoster to create servers on, or servers that exist already. They don't get any admin pages.</span>{% endif %}
-  <label class="field"><span>Servers they can create</span><input name="lim_max" type="number" min="0" max="100000" value="{{ lim.max_servers if lim else 0 }}" required style="max-width:160px"><small>{{ '0 means no limit' if admin else 'On the hosters you choose below. 0 means no limit' }}</small></label>
-  <div class="stack sm"><span class="label">Hosters they can use</span><span class="hint">The most their servers can be given on each, stopped ones included. 0 means no limit.</span>
+  {% elif group %}<span class="hint" style="margin:0">All members together can use this much. Every server one of them creates takes from it.</span>
+  {% else %}<span class="hint" style="margin:0" data-alone>Optional. Give them a hoster to create servers on, or servers that exist already. They don't get any admin pages.</span>{% endif %}
+  <label class="field" data-alone><span>{{ 'Servers they can have together' if group else 'Servers they can create' }}</span><input name="lim_max" type="number" min="0" max="100000" value="{{ lim.max_servers if lim else 0 }}" required style="max-width:160px"><small>{{ '0 means no limit' if admin else 'On the hosters you choose below. 0 means no limit' }}</small></label>
+  <div class="stack sm" data-alone><span class="label">Hosters they can use</span><span class="hint">The most {{ 'all their servers together' if group else 'their servers' }} can be given on each, stopped ones included. 0 means no limit.</span>
   {% for h in hosters %}{% set own = held.get(h.id|string, {}) %}
     <div class="limit"><label class="check"><input type="checkbox" name="lim_hoster" value="{{ h.id }}" {{ 'checked' if not lim or h.id|string in held }}><span>{{ h.name }}</span></label>
       {% for key, label in [('threads', 'Threads'), ('ram_gb', 'RAM (GB)'), ('disk_gb', 'Disk (GB)')] %}<label class="field"><small>{{ label }}</small><input name="lim_{{ key }}_{{ h.id }}" type="number" min="0" max="100000" value="{{ own.get(key, 0) }}" required aria-label="{{ label }} on {{ h.name }}"></label>{% endfor %}</div>
   {% else %}<span class="soft">No hosters are connected yet.</span>{% endfor %}</div>
-  {% if servers %}<div class="stack sm"><span class="label">Existing servers they can control</span><span class="hint">Besides the ones they make themselves. {{ 'Access ends when the server is deleted.' if admin else 'They can use these fully, but not delete or resize them.' }}</span>
+  {% if servers %}<div class="stack sm"><span class="label">Existing servers they can control</span><span class="hint">{{ 'Every member can use these.' if group else 'Besides the ones they make themselves.' }} {{ 'Access ends when the server is deleted.' if admin else 'They can use these fully, but not delete or resize them.' }}</span>
     <div class="ticks">{% for s in servers %}<label class="check"><input type="checkbox" name="lim_server" value="{{ s.id }}" {{ 'checked' if not lim or s.id in shared }}><span>{{ s.name }}<small>{{ s.owner }}, on {{ s.hoster }}</small></span></label>{% endfor %}</div></div>{% endif %}
 </fieldset>
 {% endmacro %}

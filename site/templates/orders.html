@@ -11,13 +11,13 @@
   <td data-label="Price" class="num">{{ o.amount_cents|money }}{% if o.monthly %}<small>a month</small>{% endif %}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
   <td class="end"><div class="row">
   {% if o.server_id %}<a class="btn sm" href="{{ url_for('server_console', server_id=o.server_id) }}">Open server</a>{% endif %}
-  {% if o.sub.can.create %}<a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a>{% endif %}
+  {% if not real %}{% if o.sub.can.create %}<a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a>{% endif %}
   {% for name, label in [('pay', 'Pay now'), ('keep', 'Keep it after all'), ('card', 'Card and receipts')] if o.sub.can[name] %}<form method="post" action="{{ url_for('order_action', order_id=o.id, action=name) }}">{{ csrf_field() }}<button class="btn sm {{ 'primary' if name == 'pay' }}">{{ label }}</button></form>{% endfor %}
   {% if o.sub.can.end %}<button type="button" class="btn sm" data-open="end-{{ o.id }}">Cancel</button>{% endif %}
   {% if o.status == 'pending_payment' %}
     {% if stripe %}<form method="post" action="{{ url_for('order_action', order_id=o.id, action='pay') }}">{{ csrf_field() }}<button class="btn primary sm">Pay now</button></form>{% endif %}
     <form method="post" action="{{ url_for('order_action', order_id=o.id, action='cancel') }}">{{ csrf_field() }}<button class="btn sm">Cancel</button></form>
-  {% endif %}</div></td></tr>
+  {% endif %}{% endif %}</div></td></tr>
 {% endfor %}</tbody></table></div>
 {% for o in orders if o.sub.can.end %}{{ confirm('end-' ~ o.id, url_for('order_action', order_id=o.id, action='end'), 'Cancel ' ~ (o.plan or 'this plan') ~ '?', 'The missing payment is no longer tried, and the server stops when its time is up.' if o.sub_state in ('past_due', 'unpaid') else 'You won\'t be charged again. The server runs until the end of the month you paid for, and then stops. Its files stay until it is deleted.', 'Cancel plan') }}{% endfor %}
 {% else %}<div class="empty">{{ icon('receipt') }}<h2>No orders yet</h2><p>Orders you place show up here.</p><a class="btn primary" href="{{ url_for('plans') }}">See plans</a></div>{% endif %}

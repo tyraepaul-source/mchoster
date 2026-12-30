@@ -117,7 +117,7 @@
     <button type="button" class="btn" data-open="resize" {{ 'disabled' if resizing.problem or srv.copy_kind or follower }}>{{ icon('cpu') }}Change size</button>{% if srv.copy_kind or follower %}<p class="hint" style="margin-top:0">Servers with a live copy, and copies, have to be unlinked first.</p>{% endif %}</header>
 </section>
 <dialog id="resize" class="mid"><form method="post" action="{{ url_for('server_size', server_id=srv.id) }}">{{ csrf_field() }}
-  <header><h2>Change the size of {{ srv.name }}</h2><p>{{ srv.hoster }} has {{ resizing.free.threads|threads }}, {{ resizing.free.ram_gb }} GB RAM and {{ resizing.free.disk_gb }} GB disk {{ 'left for you' if resizing.free.limited else 'free' }} besides what this server has now.</p></header>
+  <header><h2>Change the size of {{ srv.name }}</h2><p>{{ srv.hoster }} has {{ resizing.free.threads|threads }}, {{ resizing.free.ram_gb }} GB RAM and {{ resizing.free.disk_gb }} GB disk {{ ('left for your group' if group else 'left for you') if resizing.free.limited else 'free' }} besides what this server has now.</p></header>
   <div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" max="1024" value="{{ srv.vcpus }}" required></label>
     <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" max="4096" value="{{ srv.ram_gb }}" required></label>
@@ -154,6 +154,22 @@
   <div class="body"><label class="check"><input type="checkbox" name="unlocked" value="1" {{ 'checked' if srv.unlocked }}><span>Unlock managed files<small>You can then change, replace and delete them under Files. If you break them, the server may not start any more, and backups don't contain them. Export the server first to be safe. Locking them again doesn't undo your changes.</small></span></label></div>
   <footer><button class="btn primary">Save</button></footer>
 </form>{% endif %}
+{% if share_with %}<form class="card" id="share" method="post" action="{{ url_for('server_share', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Sharing</h2><p>Let everyone in {{ share_with.name }} use this server. They can't delete it, change its size or give it away.</p></header>
+  <div class="body"><label class="check"><input type="checkbox" name="shared" value="1" {{ 'checked' if srv.shared }}><span>Share with {{ share_with.name }}</span></label></div>
+  <footer><button class="btn primary">Save</button></footer>
+</form>{% endif %}
+{% if may_give and not gone %}<section class="card" id="owner">
+  <header><h2>Owner</h2><p>{{ srv.owner }} owns this server. {% if srv.listing_id %}It belongs to a plan, so it stays with that account.{% elif srv.copy_kind or follower %}Unlink its copy first to give it to somebody else.{% else %}You can make somebody else the owner.{% endif %}</p>
+    {% if not (srv.listing_id or srv.copy_kind or follower) %}<button type="button" class="btn" data-open="give">{{ icon('user') }}Change owner</button>{% endif %}</header>
+</section>
+{% if not (srv.listing_id or srv.copy_kind or follower) %}<dialog id="give"><form method="post" action="{{ url_for('server_owner', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Give {{ srv.name }} to somebody else?</h2><p>They become the owner, with the world, files and backups. It keeps running and keeps its address.</p></header>
+  {% if srv.user_id == user.id %}<div class="note">{{ icon('circle-alert') }}<span>Only the new owner can give it back.{% if srv.shared and share_with %} You can still use it if they are in {{ share_with.name }} too, for as long as they share it.{% elif 'manage_servers' not in perms or limited %} You won't have access to it any more.{% endif %}</span></div>{% endif %}
+  <label class="field"><span>Username of the new owner</span><input name="username" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false"><small>Exactly as they sign in</small></label>
+  <label class="field"><span>{{ 'Password of ' ~ real.username if real else 'Your password' }}</span><input name="password" type="password" required autocomplete="current-password"></label>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Change owner</button></div>
+</form></dialog>{% endif %}{% endif %}
 {% if may_delete %}<section class="card danger">
   <header><h2>{{ 'Remove entry' if gone else 'Delete server' }}</h2>
     <p>{{ 'The hoster no longer has this server. Removing the entry only cleans up this list.' if gone else 'Deletes the world, plugins, backups and every other file. This cannot be undone.' }}</p>

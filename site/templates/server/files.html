@@ -4,13 +4,21 @@
 <div class="card" id="files">
   <header>
     <div class="crumbs"></div>
-    <div class="row push">
+    <div class="row push" data-picked hidden>
+      <b class="num" aria-live="polite"></b>
+      <button type="button" class="btn sm" data-do="download">{{ icon('download') }}Download</button>
+      <button type="button" class="btn sm" data-do="copy">{{ icon('copy') }}Copy</button>
+      <button type="button" class="btn sm" data-do="move">{{ icon('folder-input') }}Move</button>
+      <button type="button" class="btn sm danger" data-do="delete">{{ icon('trash-2') }}Delete</button>
+      <button type="button" class="btn ghost sm icon-only" data-do="clear" aria-label="Select nothing" title="Select nothing">{{ icon('x') }}</button>
+    </div>
+    <div class="row push" data-unpicked>
       <button type="button" class="btn sm" data-open="new-folder">{{ icon('folder-plus') }}New folder</button>
       <button type="button" class="btn sm" data-upload>{{ icon('upload') }}Upload</button>
       <input type="file" id="pick-files" multiple hidden>
     </div>
   </header>
-  <table class="table files responsive"><thead><tr><th>Name</th><th>Size</th><th>Changed</th><th></th></tr></thead><tbody></tbody></table>
+  <table class="table files responsive"><thead><tr><th class="tick"><input type="checkbox" id="pick-all" aria-label="Select everything in this folder"></th><th>Name</th><th>Size</th><th>Changed</th><th></th></tr></thead><tbody></tbody></table>
   <p id="no-files" class="soft" style="padding:32px;text-align:center" hidden>This folder is empty. Drop files here to upload them.</p>
 </div>
 <dialog id="editor" class="wide"><div class="form">
@@ -22,7 +30,7 @@
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Rename</button></div></form></dialog>
 <dialog id="place-file"><form><h2></h2>
   <div class="field"><span>Folder</span><div class="card pick-folder"><div class="crumbs"></div><div class="folders"></div></div></div>
-  <label class="field"><span>Name</span><input name="name" required maxlength="120" autocomplete="off" spellcheck="false"></label>
+  <label class="field" data-one><span>Name</span><input name="name" required maxlength="120" autocomplete="off" spellcheck="false"></label>
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary"></button></div></form></dialog>
 <div id="file-menu" class="menu" role="menu" hidden></div>
 <dialog id="new-folder"><form><h2>New folder</h2>
