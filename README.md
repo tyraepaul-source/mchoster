@@ -95,6 +95,8 @@ run them, controlled only by the site through a token. Both run in screen
   uses the hosters you select for it. Switch under **Settings**. If bots create
   accounts, tick the captcha there: people then type the letters from a picture.
 
+A plan offers customers every kind of server, or the ones you tick. With only one ticked, you can also set the exact version or modpack.
+
 Each hoster is **live** (customers and admins can create servers), **beta** (admins, and users you gave it to) or
 **offline** (nobody). This controls new servers; existing ones keep running.
 
@@ -184,6 +186,9 @@ and servers added later. Only admins who control every server can hand out hoste
 Under **Advanced**, take away single things from anyone: creating, deleting, starting and stopping, the console,
 files, mods, plugins and data packs, backups, settings, or size and copies. Nobody can give others what they can't do themselves.
 Files reach almost everything else, so take that away too if you want to keep someone from changing settings or mods.
+
+The same place says which **kinds of server** someone can create: Paper, Folia, vanilla, modded, modpacks, Bedrock, and imports. Where only
+some are allowed, an import has to be one of those too. Servers they already have stay as they are.
 
 **Groups** (also under **Users**) let users share hosters and limits. Give "Friends" 8 threads and 16 GB of RAM on a
 hoster, and if one member creates a server with 4 threads and 8 GB, all of them together have the other half left. The group also
@@ -340,8 +345,8 @@ old one. If nothing helps, everything goes back. A test start can't find problem
 playing, or a new version that no longer has some of its blocks. For that, there is the backup.
 
 Mods you added stay, and ones you turned off or deleted stay that way. If you and the pack both changed a settings
-file, the pack's is used and yours is put in the `before-update` folder. A version for another Minecraft
-version, or another loader, needs a new server.
+file, the pack's is used and yours is put in the `before-update` folder. For a version for another Minecraft
+version, or another loader, use **Settings > Modpack**.
 
 **Modpack for players** is a file they import in the CurseForge app, the Modrinth App or Prism Launcher to get
 exactly the server's mods. It is the pack's own version for players, with its mods brought in line with the

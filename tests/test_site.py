@@ -30,6 +30,7 @@ import db
 import fleet
 import hosters
 import imports
+import kinds
 import modpacks
 import billing
 import packs
@@ -1180,6 +1181,66 @@ class Imports(Paying):
         spec = self.request["spec"]
         self.assertEqual((spec["preset"], spec["loader"], spec["loader_version"], spec["online_mode"]), ("fabric", "fabric", "0.16.9", False))
 
+
+    def test_only_some_kinds(self):
+        """A plan, and an account, that don't offer everything."""
+        only = lambda *k: db.run("UPDATE listings SET kinds=?", json.dumps(k) if k else "")
+        placed = lambda: db.one("SELECT COUNT(*) c FROM orders")["c"]
+        page = lambda: set(re.findall(r'name="kind" value="(\w+)"', self.c.get(f"/plans/{self.pid}").text))
+        self.assertEqual(page(), set(kinds.KINDS))
+        only("vanilla", "modded")
+        self.assertEqual(page(), {"vanilla", "modded"})
+        self.assertIn("can't import", self.post(self.c, "/api/imports", name="s", size=5).json["error"])
+        self.assertIn("isn&#39;t available", self.post(self.c, f"/plans/{self.pid}", name="n", kind="paper", version="1.21.1").text)
+        self.post(self.c, f"/plans/{self.pid}", name="n", kind="vanilla", version="1.21.1")
+        self.assertEqual(placed(), 1)
+        # an import is only for what is offered, unless nothing else is
+        only("paper", "import")
+        self.upload(self.c)
+        self.assertIn("runs Vanilla", self.order(self.c).text)
+        self.data = a_zip({"server.properties": "x=y\n", "bedrock_server": "x", "worlds/a/db/CURRENT": "x"})
+        self.upload(self.c)
+        self.assertIn("runs Bedrock", self.order(self.c, import_kind="").text)
+        self.assertEqual(placed(), 1)
+        only("import")
+        self.order(self.c, import_kind="")
+        self.assertEqual(placed(), 2)
+        # what the account may create counts too
+        only("vanilla", "paper")
+        self.user("root", "superadmin")
+        uid = db.one("SELECT id FROM users WHERE username='a'")["id"]
+        self.post(self.client("root"), f"/admin/users/{uid}/perms", limits=1, lim_kinds=1, lim_kind=["paper", "modded", "x"], lim_hoster=[self.hid])
+        self.assertEqual(json.loads(db.one("SELECT limits FROM users WHERE id=?", uid)["limits"])["kinds"], ["paper", "modded"])
+        self.assertEqual(page(), {"paper"})
+        fleet.poll = lambda h: fleet._snap[h["id"]]
+        form = dict(name="n", version="1.21.1", vcpus=1, ram_gb=1, disk_gb=1, hoster_id=self.hid)
+        self.assertIn("isn&#39;t available", self.post(self.c, "/servers/new", kind="vanilla", **form).text)
+        self.assertEqual(set(re.findall(r'name="kind" value="(\w+)"', self.c.get("/servers/new").text)), {"paper", "modded"})
+        self.assertEqual(self.post(self.c, "/servers/new", kind="paper", **form).status_code, 302)
+        db.run("UPDATE listings SET preset='vanilla'")
+        self.assertIn("isn&#39;t available", self.post(self.c, f"/plans/{self.pid}", name="n").text)
+
+    def test_plans_with_several_kinds(self):
+        self.user("boss", "admin", ["manage_listings"])
+        admin = self.client("boss")
+        form = dict(name="P", price="5", vcpus=1, ram_gb=1, disk_gb=5, per_user=1, backups=1, site_backups=0, hoster_ids=[self.hid], enabled=1)
+        row = lambda: tuple(db.one("SELECT preset, kinds, version FROM listings WHERE id=?", self.pid))
+
+        def save(**more):
+            self.post(admin, f"/admin/plans/{self.pid}", **form, **more)
+            return row()
+        ticked = lambda: re.findall(r'name="kind" value="(\w+)" checked', admin.get(f"/admin/plans/{self.pid}").text)
+        self.assertEqual(save(kind=["vanilla", "import"]), ("any", '["vanilla", "import"]', ""))
+        self.assertEqual(ticked(), ["vanilla", "import"])
+        self.assertIn("Vanilla or your own server", self.c.get("/plans").text)
+        self.assertEqual(save(kind=["vanilla"], version="1.21.1"), ("any", '["vanilla"]', ""), "they choose the version")
+        self.assertEqual(save(kind=["vanilla"], version="1.21.1", fixed=1), ("vanilla", "", "1.21.1"))
+        self.assertEqual(ticked(), ["keep"])
+        self.assertEqual(save(kind=["keep"]), ("vanilla", "", "1.21.1"))
+        self.assertEqual(save(kind=["x"]), ("vanilla", "", "1.21.1"), "nothing was changed")
+        self.assertEqual(save(kind=list(kinds.KINDS)), ("any", "", ""))
+        self.assertEqual(ticked(), ["any"])
+        self.assertEqual(save(kind=["bedrock"])[:2], ("bedrock", ""))
 
     def test_from_a_backup(self):
         """Another server from a backup, on the hoster or on this machine."""

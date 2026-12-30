@@ -138,6 +138,7 @@ MIGRATIONS = [
     ("listings", "modpack", "TEXT NOT NULL DEFAULT ''"),      # JSON, preset=modpack
     ("listings", "per_user", "INTEGER NOT NULL DEFAULT 1"),   # 0 = no limit
     ("listings", "archived", "INTEGER NOT NULL DEFAULT 0"),
+    ("listings", "kinds", "TEXT NOT NULL DEFAULT ''"),        # JSON list, preset=any: what they can choose, see kinds.py
     ("orders", "config", "TEXT NOT NULL DEFAULT '{}'"),       # what the customer chose
     ("orders", "note", "TEXT NOT NULL DEFAULT ''"),
     ("orders", "server_id", "INTEGER"),

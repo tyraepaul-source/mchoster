@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import icon, status, meter, ago, confirm, csrf_field with context %}
+{% from "_ui.html" import icon, status, meter, usage, ago, confirm, csrf_field with context %}
 {% macro editor(id, h=None, startup=None) %}
 <dialog id="{{ id }}"><form method="post" action="{{ url_for('admin_hoster_save') }}">{{ csrf_field() }}
   <header><h2>{{ 'Edit ' ~ h.name if h else 'Add a hoster' }}</h2>{% if not h %}<p>Run <code>./mchoster-hoster</code> on the machine first. It prints the token you need here.</p>{% endif %}</header>
@@ -33,7 +33,11 @@
   <div class="body" id="hoster-live-{{ h.id }}" data-refresh>
     <div class="row soft small" style="gap:4px 16px"><span class="status" data-tone="{{ 'ok' if state.ok else 'bad' }}"><i class="dot"></i><span>{{ 'Connected' if state.ok else 'Not connected' }}</span></span><span class="mono">{{ h.host }}:{{ h.port }}</span>{% if not state.ok and h.last_seen %}<span>Last seen {{ ago(h.last_seen) }}</span>{% endif %}{% if h.notes %}<span>{{ h.notes }}</span>{% endif %}</div>
     {% if not state.ok %}<div class="note bad">{{ icon('circle-alert') }}<span>{{ state.error }}</span></div>{% endif %}
-    {% if state.ok %}<div class="cols wide">
+    {% if state.ok %}{% set now = c.usage %}{% if now %}<span class="label">In use right now</span><div class="cols" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+      {{ usage('CPU', now.cpu ~ '%', now.cpu) }}
+      {{ usage('RAM', now.ram_gb ~ ' GB of ' ~ now.ram_total_gb ~ ' GB', 100 * now.ram_gb / now.ram_total_gb) }}
+      {{ usage('Disk', now.disk_gb ~ ' GB of ' ~ now.disk_total_gb ~ ' GB', 100 * now.disk_gb / now.disk_total_gb) }}
+    </div>{% endif %}<span class="label" {% if now %}style="margin-top:4px"{% endif %}>Reserved for servers</span><div class="cols" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
       {{ meter('CPU threads', c.allocated_threads, c.reserve_threads, c.total_threads, '') }}
       {{ meter('RAM', c.allocated_ram_gb, c.reserve_ram_gb, c.total_ram_gb, ' GB') }}
       {{ meter('Disk', c.total_disk_gb - c.available_disk_gb, 0, c.total_disk_gb, ' GB') }}

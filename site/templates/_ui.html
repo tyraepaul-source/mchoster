@@ -33,6 +33,12 @@
 </div>
 {% endmacro %}
 
+{# What a machine really uses right now, unlike meter(), which is about what was handed out. #}
+{% macro usage(label, text, pct) %}
+<div class="meter"><div><span class="soft">{{ label }}</span><span class="num">{{ text }}</span></div>
+  <div class="bar" {{ 'data-high' if pct > 90 }}><i style="width:{{ [pct, 100]|min }}%"></i></div></div>
+{% endmacro %}
+
 {% macro permission_checks(permissions, mine, current=()) %}
 <fieldset class="stack sm"><legend class="label">Permissions</legend>
   {% for key, (label, text) in permissions.items() %}
@@ -60,6 +66,8 @@
   {% elif group %}<span class="hint" style="margin:0">All members together can use this much. Every server one of them creates takes from it.</span>
   {% else %}<span class="hint" style="margin:0" data-alone>Optional. Give them a hoster to create servers on, or servers that exist already. They don't get any admin pages.</span>{% endif %}
   <label class="field" data-alone><span>{{ 'Servers they can have together' if group else 'Servers they can create' }}</span><input name="lim_max" type="number" min="0" max="100000" value="{{ lim.max_servers if lim else 0 }}" required style="max-width:160px"><small>{{ '0 means no limit' if admin else 'On the hosters you choose below. 0 means no limit' }}</small></label>
+  <div class="stack sm" data-alone><span class="label">Kinds of server they can create</span><input type="hidden" name="lim_kinds" value="1">
+    <div class="ticks open">{% for key, label in KINDS.items() %}<label class="check"><input type="checkbox" name="lim_kind" value="{{ key }}" {{ 'checked' if not lim or lim.kinds is not defined or key in lim.kinds }}><span>{{ label }}</span></label>{% endfor %}</div></div>
   <div class="stack sm" data-alone><span class="label">Hosters they can use</span><span class="hint">The most {{ 'all their servers together' if group else 'their servers' }} can be given on each, stopped ones included. 0 means no limit.</span>
   {% for h in hosters %}{% set own = held.get(h.id|string, {}) %}
     <div class="limit"><label class="check"><input type="checkbox" name="lim_hoster" value="{{ h.id }}" {{ 'checked' if not lim or h.id|string in held }}><span>{{ h.name }}</span></label>
@@ -85,7 +93,7 @@
       <li>{{ icon('cpu') }}{{ p.vcpus|threads|replace("thread", "CPU thread") }}</li>
       <li>{{ icon('memory-stick') }}{{ p.ram_gb }} GB RAM</li>
       <li>{{ icon('hard-drive') }}{{ p.disk_gb }} GB disk</li>
-      <li>{{ icon('box') }}{{ 'Vanilla, Paper, mods, a modpack or Bedrock' if p.preset == 'any' else type_label(p) }}</li>
+      <li>{{ icon('box') }}{{ kind_words(p) if p.preset == 'any' else type_label(p) }}</li>
       {% for line in advertise(p) %}<li>{{ icon('archive') }}{{ line }}</li>{% endfor %}
     </ul>
   </div>

@@ -138,6 +138,19 @@ class Capacity(unittest.TestCase):
         self.addCleanup(agent.SERVERS.clear)
         self.addCleanup(agent.HOLDS.clear)
 
+    def test_what_the_machine_really_uses(self):
+        self.addCleanup(agent.USAGE.clear)
+        self.addCleanup(setattr, agent, "busy_time", agent.busy_time)
+        self.assertLess(*agent.busy_time())
+        looks, before = iter([(100, 1000), (150, 1200)]), []
+        agent.busy_time = lambda: next(looks)
+        agent.look_at_machine(before)
+        self.assertIsNone(agent.capacity()["usage"])          # nothing to compare with yet
+        agent.look_at_machine(before)
+        now = agent.capacity()["usage"]
+        self.assertEqual(now["cpu"], 25)
+        self.assertTrue(0 < now["ram_gb"] <= now["ram_total_gb"] + 1 and 0 <= now["disk_gb"] <= now["disk_total_gb"])
+
     def add(self, status, listing=None):
         sid = f"srv_{len(agent.SERVERS):012x}"
         agent.SERVERS[sid] = {"id": sid, "status": status, "listing_id": listing, "host_port": 1,

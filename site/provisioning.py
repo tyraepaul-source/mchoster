@@ -16,6 +16,7 @@ import copies
 import db
 import fleet
 import holds
+import kinds
 import hosters as hoster_api
 import limits
 import modpacks
@@ -38,7 +39,8 @@ def type_label(row) -> str:
     if pack.get("name"):
         return f"{pack['name']} {pack.get('version_name', '')}".strip()
     if row["preset"] == "any":
-        return "Customer's choice"
+        some = kinds.of_plan(row)
+        return "Customer's choice" + (": " + ", ".join(kinds.KINDS[k] for k in some) if some else "")
     return f"{PRESETS.get(row['preset'], row['preset'])} {row['version']}".strip()
 
 
@@ -205,6 +207,8 @@ def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:
         raise ProvisionError(f"{hoster['name']} is set to offline.")
     if server["copy_kind"]:
         raise ProvisionError(f"{server['name']} is a copy that isn't finished or unlinked yet.")
+    if problem := kinds.problem(limits.kinds(user), kinds.of_server(server)):
+        raise ProvisionError(f"Your account can't create this kind of server. {problem}")
     if live and copies.live_copy(server["id"]):
         raise ProvisionError(f"{server['name']} already has a live copy. Unlink that one first.")
     if live and limits.of(user) and server["user_id"] != user["id"]:

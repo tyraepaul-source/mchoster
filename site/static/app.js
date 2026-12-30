@@ -1525,7 +1525,21 @@ function packPicker(pick, changed = () => {}, every = false) {
 const pick = $("#type-picker");
 if (pick) {
   const form = pick.closest("form");
-  const val = (name) => form.querySelector(`[name="${name}"]:checked`)?.value;
+  const val = (name) => (name === "kind" && "multi" in pick.dataset ? single() : form.querySelector(`[name="${name}"]:checked`)?.value);
+  /** For a plan, where several can be ticked: the one whose version is set here, if so. */
+  function single() {
+    const on = $$("[name=kind]:checked", pick).map((i) => i.value), one = on.length === 1 && ["paper", "folia", "vanilla", "modded", "modpack"].includes(on[0]);
+    const fix = $("[data-fix]", pick);
+    fix.hidden = fix.disabled = !one;
+    fix.querySelector("label").lastChild.textContent = on[0] === "modpack" ? "They choose the modpack" : "They choose the version";
+    $("[data-several]", pick).hidden = on.length === 1 && ["keep", "any"].includes(on[0]);
+    return one && $("[name=fixed]:checked", fix).value ? on[0] : "any";
+  }
+  if ("multi" in pick.dataset) pick.addEventListener("change", (ev) => {      // these two stand for themselves
+    if (ev.target.name !== "kind" || !ev.target.checked) return;
+    const alone = ["keep", "any"].includes(ev.target.value);
+    $$("[name=kind]", pick).forEach((i) => { if (i !== ev.target && (alone || ["keep", "any"].includes(i.value))) i.checked = false; });
+  }, true);
   const version = $("[name=version]", pick), loaderVersion = $("[name=loader_version]", pick);
   const wanted = version.dataset.value;
   const flavour = () => (val("kind") === "modded" ? val("loader") : val("kind"));
@@ -1545,7 +1559,7 @@ if (pick) {
     if (val("kind") === "modded" && version.value) fill(loaderVersion, { kind: val("loader"), mc: version.value }, "Recommended");
   }
   version.addEventListener("change", loaders);
-  $$("[name=kind], [name=loader]", pick).forEach((r) => r.addEventListener("change", sync));
+  $$("[name=kind], [name=loader], [name=fixed]", pick).forEach((r) => r.addEventListener("change", sync));
 
   const packs = packPicker(pick);
   // a server brought along: sent in pieces right away, then looked into
@@ -1690,7 +1704,7 @@ if (pick) {
 }
 
 /* ---- hosters: reload when the picture changes, unless a dialog is open ---- */
-if ($("[data-hosters]")) every(15000, async () => {
+if ($("[data-hosters]")) every(5000, async () => {
   if ($("dialog[open]")) return;
   const html = await (await fetch(location.href)).text();
   const next = new DOMParser().parseFromString(html, "text/html");

@@ -107,6 +107,7 @@ def now_iso() -> str:
 # One in-memory copy guarded by LOCK; the file is only read at startup.
 
 LOCK = threading.RLock()
+USAGE: dict = {}                 # of the whole machine, see look_at_machine
 SERVERS: dict[str, dict] = {}
 HOLDS: dict[str, dict] = {}      # room the site wants kept free: {name: {vcpus, ram_gb, disk_gb}}
 LIVE: dict[str, dict] = {}       # volatile numbers: cpu, memory, players, disk
@@ -167,6 +168,28 @@ def total_ram_gb() -> int:
     return 0
 
 
+def busy_time() -> tuple[int, int]:
+    """(busy, all) since the machine was turned on, over all of its threads."""
+    with open("/proc/stat") as fh:
+        t = [int(n) for n in fh.readline().split()[1:9]]
+    return sum(t) - t[3] - t[4], sum(t)                    # idle, and waiting for the disk
+
+
+def look_at_machine(before: list):
+    """What the machine really uses, by anything on it. The CPU since the last look."""
+    now, mem = busy_time(), {}
+    with open("/proc/meminfo") as fh:
+        for line in fh:
+            key, n = line.split()[:2]
+            mem[key] = int(n) * 1024
+    if before and now[1] > before[1]:
+        du, gb = shutil.disk_usage(cfg.data_root()), 1024 ** 3
+        USAGE.update(cpu=round(100 * (now[0] - before[0]) / (now[1] - before[1])),
+                     ram_gb=round((mem["MemTotal:"] - mem["MemAvailable:"]) / gb, 1), ram_total_gb=max(1, mem["MemTotal:"] // gb),
+                     disk_gb=round(du.used / gb), disk_total_gb=max(1, du.total // gb))
+    before[:] = now
+
+
 def holds_capacity(rec) -> bool:
     """Sold servers keep their share while stopped, so a customer can always
     start again, and so does a standby, or it couldn't take over. Others that
@@ -214,7 +237,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_threads": max(0, tt - cfg.reserve_threads() - threads),
         "available_ram_gb": max(0, tr - cfg.reserve_ram_gb() - ram),
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
-        "backend": BACKEND.name, "isolated": BACKEND.isolated,
+        "usage": dict(USAGE) or None, "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
         "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
@@ -1437,10 +1460,11 @@ def idle(rec) -> bool:
 
 
 def monitor():
-    last_disk = 0.0
+    last_disk, machine = 0.0, []
     pool = ThreadPoolExecutor(8)
     while True:
         try:
+            look_at_machine(machine)
             before = [(r, OP_COUNT.get(r["id"], 0)) for r in list(SERVERS.values()) if idle(r)]
             states = BACKEND.states()
 

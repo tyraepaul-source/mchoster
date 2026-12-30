@@ -10,7 +10,7 @@
     <label class="field"><span>Name</span><input name="name" value="{{ val('name') }}" maxlength="60" required placeholder="Fast server, 4 threads"></label>
     <label class="field"><span>Description <span class="faint">(optional)</span></span><input name="description" value="{{ val('description') }}" maxlength="500"></label>
   </div>
-  <section class="stack"><h2>What does it run?</h2>{% set any_option = True %}{% set keep = type_label(plan) if plan and plan.preset != 'any' else None %}{% include "_type_picker.html" %}</section>
+  <section class="stack"><h2>What can it run?</h2>{% set any_option = True %}{% set multi = True %}{% set keep = type_label(plan) if plan and plan.preset != 'any' else None %}{% include "_type_picker.html" %}</section>
   <section class="stack"><h2>Size</h2><div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ val('vcpus', 4) }}" required></label>
     <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ val('ram_gb', 12) }}" required></label>

@@ -4,7 +4,9 @@
 {% block width %}narrow{% endblock %}
 {% block content %}
 <div class="head"><div><h1>New server</h1><p>{% if form.get('backup_of') %}Made from a backup of {{ form.backup_of }}, which stays as it is. Everything is filled in, so change what you like, such as the size.{% else %}It is installed for you, which takes a minute or two. Then you accept Minecraft's terms and it starts.{% endif %}</p></div></div>
-{% if not hosters %}
+{% if allowed == [] %}
+<div class="empty">{{ icon('server') }}<h2>No kind of server is allowed</h2><p>Your account can't create any kind of server right now. Ask an admin to allow some.</p></div>
+{% elif not hosters %}
 <div class="empty">{{ icon('hard-drive') }}<h2>No hoster is accepting servers</h2><p>{{ "Your account can't use any of the available hosters." if 'manage_hosters' not in perms or limited else 'Connect a hoster, or set one to live or beta.' }}</p>{% if 'manage_hosters' in perms %}<a class="btn primary" href="{{ url_for('admin_hosters') }}">Go to hosters</a>{% endif %}</div>
 {% else %}
 <form method="post" enctype="multipart/form-data" class="stack" style="gap:24px">{{ csrf_field() }}

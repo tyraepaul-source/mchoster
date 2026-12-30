@@ -1,18 +1,23 @@
 {# What the server runs. Set `any_option` / `keep` / `uploads` / `imports` before including. #}
 {% from "_ui.html" import icon with context %}
-{% set kind = form.get('kind') or ('keep' if keep else 'any' if any_option else 'paper') %}
-<div id="type-picker" class="stack">
+{# `allowed`: the kinds to offer, or none for all. `multi`: several can be ticked (plans), and `picked_kinds` are. #}
+{% macro card(value, ic, title, text) %}{% if multi or not allowed or value in allowed or value in ('keep', 'any') %}<label class="choice"><input type="{{ 'checkbox' if multi else 'radio' }}" name="kind" value="{{ value }}" {{ 'checked' if (value in picked_kinds if multi else kind == value) }}>{{ icon(ic) }}<b>{{ title }}</b><small>{{ text }}</small></label>{% endif %}{% endmacro %}
+{% set usual = 'paper' if not allowed or 'paper' in allowed else allowed[0] %}
+{% set kind = form.get('kind') or usual %}
+<div id="type-picker" class="stack" {{ 'data-multi' if multi }}>
   <div class="choices">
-    {% if keep %}<label class="choice"><input type="radio" name="kind" value="keep" {{ 'checked' if kind == 'keep' }}>{{ icon('check') }}<b>Keep current</b><small>{{ keep }}</small></label>{% endif %}
-    {% if any_option %}<label class="choice"><input type="radio" name="kind" value="any" {{ 'checked' if kind == 'any' }}>{{ icon('user') }}<b>Customer's choice</b><small>They pick when ordering</small></label>{% endif %}
-    <label class="choice"><input type="radio" name="kind" value="paper" {{ 'checked' if kind == 'paper' }}>{{ icon('gauge') }}<b>Optimized vanilla</b><small>Paper: smoother with more players, supports plugins</small></label>
-    <label class="choice"><input type="radio" name="kind" value="folia" {{ 'checked' if kind == 'folia' }}>{{ icon('users') }}<b>Many players</b><small>Folia: uses many CPU threads, but only runs plugins made for it</small></label>
-    <label class="choice"><input type="radio" name="kind" value="vanilla" {{ 'checked' if kind == 'vanilla' }}>{{ icon('leaf') }}<b>Pure vanilla</b><small>Exactly what Mojang ships. Best for data packs</small></label>
-    <label class="choice"><input type="radio" name="kind" value="modded" {{ 'checked' if kind == 'modded' }}>{{ icon('blocks') }}<b>Modded</b><small>Fabric, Forge or NeoForge, add your own mods</small></label>
-    <label class="choice"><input type="radio" name="kind" value="modpack" {{ 'checked' if kind == 'modpack' }}>{{ icon('package') }}<b>Modpack</b><small>Pick one and it's set up for you</small></label>
-    <label class="choice"><input type="radio" name="kind" value="bedrock" {{ 'checked' if kind == 'bedrock' }}>{{ icon('smartphone') }}<b>Bedrock</b><small>For phones, consoles and Minecraft for Windows</small></label>
-    {% if imports %}<label class="choice"><input type="radio" name="kind" value="import" {{ 'checked' if kind == 'import' }}>{{ icon('upload') }}<b>Import</b><small>A server you already have, as a .zip</small></label>{% endif %}
+    {% if keep %}{{ card('keep', 'check', 'Keep current', keep) }}{% endif %}
+    {% if any_option %}{{ card('any', 'user', "Customer's choice", 'Everything here, they pick when ordering') }}{% endif %}
+    {{ card('paper', 'gauge', 'Optimized vanilla', 'Paper: smoother with more players, supports plugins') }}
+    {{ card('folia', 'users', 'Many players', 'Folia: uses many CPU threads, but only runs plugins made for it') }}
+    {{ card('vanilla', 'leaf', 'Pure vanilla', 'Exactly what Mojang ships. Best for data packs') }}
+    {{ card('modded', 'blocks', 'Modded', 'Fabric, Forge or NeoForge, add your own mods') }}
+    {{ card('modpack', 'package', 'Modpack', "Pick one and it's set up for you") }}
+    {{ card('bedrock', 'smartphone', 'Bedrock', 'For phones, consoles and Minecraft for Windows') }}
+    {% if imports or multi %}{{ card('import', 'upload', 'Import', 'A server they already have, as a .zip' if multi else 'A server you already have, as a .zip') }}{% endif %}
   </div>
+  {% if multi %}<p class="hint" data-several>Tick everything customers can choose from. They pick one when they order.</p>
+  <fieldset data-fix hidden><div class="segments"><label><input type="radio" name="fixed" value="" {{ 'checked' if not form.get('fixed') }}>They choose the version</label><label><input type="radio" name="fixed" value="1" {{ 'checked' if form.get('fixed') }}>Always the same</label></div></fieldset>{% endif %}
   <p id="paper-hint" class="hint" hidden>Optimized vanilla shines with 4 threads and 12 GB of RAM or more. It works on less, with fewer players.</p>
   <fieldset data-for="folia" hidden><p class="hint">Folia is worth it from about 100 players who are spread out over the world, with 16 threads or more. With fewer, Optimized vanilla runs better. Scoreboards, teams and data pack functions don't work on it.</p></fieldset>
   <fieldset data-for="bedrock" hidden><p class="hint">Java players can't join a Bedrock server, and Bedrock players can't join the others. It always runs the newest version and updates itself when it starts, because players' games do too.</p></fieldset>

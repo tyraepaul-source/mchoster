@@ -33,6 +33,7 @@ import fleet
 import groups
 import holds
 import imports
+import kinds
 import hosters as hoster_api
 import limits
 import modpacks
@@ -223,6 +224,7 @@ def _globals():
                 limited=auth.is_admin(user) and limits.of(user) is not None, limits_of=limits.of,
                 may=lambda action: bool(user) and auth.can(action, user), may_create=bool(user) and limits.may_create(user),
                 real=user and g.real, group=user and groups.of(user),
+                KINDS=kinds.KINDS, kind_words=lambda plan: kinds.words(kinds.of_plan(plan)),
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
@@ -243,6 +245,11 @@ def _money(cents):
 @app.template_filter("from_json")
 def _from_json(value):
     return json.loads(value or "[]")
+
+
+@app.template_filter("kind_label")
+def _kind_label(key):
+    return kinds.KINDS.get(key, key)
 
 
 @app.template_filter("perm_label")
@@ -1204,9 +1211,12 @@ def server_backups(server_id):
 
 def where_new() -> str:
     """The page where this account can make a server from a backup, if there is one."""
-    if limits.may_create(auth.current_user()):
+    user = auth.current_user()
+    if kinds.problem(limits.kinds(user), "import"):
+        return ""
+    if limits.may_create(user):
         return "server_new"
-    sold = auth.can("create") and not site_cfg.homelab() and db.one("SELECT 1 FROM listings WHERE enabled=1 AND archived=0 AND preset='any'")
+    sold = auth.can("create") and not site_cfg.homelab() and imports.sold()
     return "plans" if sold else ""
 
 
@@ -1536,6 +1546,7 @@ def server_new():
             if not limits.may_use(auth.current_user(), hoster["id"]):
                 raise ProvisionError(f"Your account can't use {hoster['name']}.")
             name = form_name()
+            check_kind(limits.kinds(auth.current_user()))
             size = (form_int("vcpus", 1, 1024, "CPU threads"), form_int("ram_gb", 1, 4096, "RAM"),
                     form_int("disk_gb", 1, 100_000, "Disk"))
             upload = request.files.get("pack_file")
@@ -1543,6 +1554,7 @@ def server_new():
                 chosen = uploaded_pack(hoster, upload)
             elif request.form.get("kind") == "import":
                 chosen = imports.chosen(auth.current_user(), request.form, size[2])
+                check_kind(limits.kinds(auth.current_user()), chosen["preset"])
             else:
                 chosen = provisioning.read_type(request.form)
             chosen["autofix"] = bool(request.form.get("autofix"))
@@ -1554,8 +1566,15 @@ def server_new():
         except (ProvisionError, HosterError, ImportProblem) as exc:
             flash(str(exc), "error")
     rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
-    return render_template("server_new.html", hosters=rows, form=request.form or filled_in(), room=room,
+    return render_template("server_new.html", hosters=rows, allowed=limits.kinds(auth.current_user()), form=request.form or filled_in(), room=room,
                            curseforge=modpacks.curseforge_enabled())
+
+
+def check_kind(allowed, runs=None):
+    """Whether the type picker's form asks for something this account, and this plan, can have.
+    `runs`: what turned out to be in an import."""
+    if problem := kinds.problem(allowed, request.form.get("kind", ""), runs):
+        raise ProvisionError(problem)
 
 
 def filled_in() -> dict:
@@ -1666,7 +1685,7 @@ def plans():
     public_only()
     rows, start = visible_plans(), filled_in()
     if start:
-        rows = [p for p in rows if p["preset"] == "any"]
+        rows = [p for p in rows if p["preset"] == "any" and not kinds.problem(kinds.of_plan(p), "import")]
     return render_template("plans.html", plans=rows, start=start)
 
 
@@ -1704,15 +1723,26 @@ def order_new(listing_id):
             return redirect(url_for("orders"))
         except (ProvisionError, RuntimeError) as exc:
             flash(str(exc), "error")
-    return render_template("order_new.html", plan=plan, form=request.form or (filled_in() if plan["preset"] == "any" else {}),
+    return render_template("order_new.html", plan=plan, allowed=offered(plan), form=request.form or (filled_in() if plan["preset"] == "any" else {}),
                            curseforge=modpacks.curseforge_enabled())
+
+
+def offered(plan) -> list[str] | None:
+    """What the signed-in customer can choose from in this plan."""
+    return kinds.both(kinds.of_plan(plan), limits.kinds(auth.current_user()))
 
 
 def chosen_for(plan) -> dict:
     """What the server should run: up to the customer, or set by the plan."""
-    if plan["preset"] == "any":
+    if plan["preset"] != "any":
+        if problem := kinds.problem(limits.kinds(auth.current_user()), kinds.of_server(plan)):
+            raise ProvisionError(problem)
+    else:
+        check_kind(offered(plan))
         if request.form.get("kind") == "import":
-            return imports.chosen(auth.current_user(), request.form, plan["disk_gb"])
+            chosen = imports.chosen(auth.current_user(), request.form, plan["disk_gb"])
+            check_kind(offered(plan), chosen["preset"])
+            return chosen
         return provisioning.read_type(request.form)
     return {**{k: plan[k] for k in ("preset", "version", "loader", "loader_version")},
             "modpack": json.loads(plan["modpack"] or "null")}
@@ -1735,7 +1765,7 @@ def order_server(order_id):
             return redirect(url_for("server_console", server_id=sid))
         except (ProvisionError, HosterError, ImportProblem) as exc:
             flash(str(exc), "error")
-    return render_template("order_new.html", plan=plan, form=request.form, order=order,
+    return render_template("order_new.html", plan=plan, allowed=offered(plan), form=request.form, order=order,
                            curseforge=modpacks.curseforge_enabled())
 
 
@@ -1986,16 +2016,21 @@ def admin_plan_edit(plan_id):
             cents = round(float(f["price"].strip().replace(",", ".")) * 100)
             if 0 < cents < 50:
                 raise ProvisionError("Stripe can't charge less than $0.50. Use 0 for a free plan.")
-            if f.get("kind") == "any":
-                t = {"preset": "any", "version": "", "loader": "", "loader_version": "", "modpack": None}
-            elif plan and f.get("kind") == "keep":
+            ticked, some = f.getlist("kind"), ""
+            fixed = len(ticked) == 1 and (ticked[0] == "bedrock" or f.get("fixed") and ticked[0] in kinds.FIXABLE)
+            if plan and ticked == ["keep"]:
                 t = {k: plan[k] for k in ("preset", "version", "loader", "loader_version")}
                 t["modpack"] = json.loads(plan["modpack"] or "null")
-            else:
+            elif fixed:
                 t = provisioning.read_type(f)
+            else:
+                chosen = None if "any" in ticked else kinds.clean(ticked)
+                if chosen == []:
+                    raise ProvisionError("Choose at least one thing it can run.")
+                t, some = {"preset": "any", "version": "", "loader": "", "loader_version": "", "modpack": None}, json.dumps(chosen) if chosen else ""
             values = dict(
                 name=name, description=f.get("description", "").strip()[:500], **{
-                    **t, "modpack": json.dumps(t["modpack"]) if t["modpack"] else ""},
+                    **t, "modpack": json.dumps(t["modpack"]) if t["modpack"] else ""}, kinds=some,
                 vcpus=form_int("vcpus", 1, 1024, "CPU threads"),
                 ram_gb=form_int("ram_gb", 1, 4096, "RAM"),
                 disk_gb=form_int("disk_gb", 1, 100_000, "Disk"),
@@ -2015,7 +2050,9 @@ def admin_plan_edit(plan_id):
         except (ProvisionError, ValueError) as exc:
             flash(str(exc), "error")
     rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters()]
-    return render_template("admin/plan_edit.html", plan=plan, hosters=rows, form=request.form,
+    picked = request.form.getlist("kind") if request.form else ["any"] if not plan else ["keep"] if plan["preset"] != "any" else \
+        kinds.of_plan(plan) or ["any"]
+    return render_template("admin/plan_edit.html", plan=plan, hosters=rows, form=request.form, picked_kinds=picked,
                            selected=json.loads(plan["hoster_ids"]) if plan else [],
                            curseforge=modpacks.curseforge_enabled())
 

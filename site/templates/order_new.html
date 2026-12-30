@@ -10,7 +10,7 @@
 {% else %}
 <form method="post" class="stack" style="gap:24px">{{ csrf_field() }}
   <label class="field"><span>Server name</span><input name="name" value="{{ form.get('name', '') }}" maxlength="60" required autofocus placeholder="Survival with friends"></label>
-  {% if plan.preset == 'any' %}<section class="stack"><h2>What should it run?</h2>{% set imports = True %}{% include "_type_picker.html" %}</section>{% endif %}
+  {% if plan.preset == 'any' %}<section class="stack"><h2>What should it run?</h2>{% if allowed == [] %}<p class="soft">Your account can't create any of the servers this plan offers.</p>{% else %}{% set imports = True %}{% include "_type_picker.html" %}{% endif %}</section>{% endif %}
   {% if plan.price_cents and monthly and not order %}<p class="soft">You pay {{ plan.price_cents|money }} every month until you cancel, which you can do at any time under My orders. If a payment is missed, the server is stopped, not deleted.</p>{% endif %}
   <div class="row"><button class="btn primary" {% if real %}disabled title="Orders are locked while you use the site as somebody else"{% endif %}>{{ 'Order for ' ~ plan.price_cents|money ~ (' a month' if monthly else '') if plan.price_cents and not order else 'Create server' }}</button><a class="btn ghost" href="{{ url_for('orders' if order else 'plans') }}">Back</a></div>
 </form>

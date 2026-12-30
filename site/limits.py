@@ -5,7 +5,8 @@ and the first admin never has any. A regular user has nothing unless it is given
 what they buy as a plan is theirs besides. Otherwise:
 
   {"max_servers": 3, "servers": [12],
-   "hosters": {"2": {"threads": 8, "ram_gb": 32, "disk_gb": 0}}}
+   "hosters": {"2": {"threads": 8, "ram_gb": 32, "disk_gb": 0}},
+   "kinds": ["vanilla", "paper"]}                  (see kinds.py; without it, all)
 
 0 means "as much as you like". Hosters that aren't listed can't be used, and an
 account with limits only sees the servers it made and the ones listed. Ids are
@@ -19,6 +20,7 @@ import json
 import auth
 import db
 import groups
+import kinds as server_kinds
 
 PARTS = (("threads", "vcpus", "CPU threads"), ("ram_gb", "ram_gb", "GB of RAM"),
          ("disk_gb", "disk_gb", "GB of disk"))
@@ -54,6 +56,11 @@ def of(user) -> dict | None:
 def may_use(user, hoster_id) -> bool:
     limits = of(user)
     return limits is None or str(hoster_id) in limits["hosters"]
+
+
+def kinds(user) -> list[str] | None:
+    """The kinds of server this account may create, or None for all."""
+    return (of(user) or {}).get("kinds")
 
 
 def sees_all(user) -> bool:
@@ -165,7 +172,9 @@ def read(form, role="admin") -> str:
     def known(name, table):
         ids = {r["id"] for r in db.all(f"SELECT id FROM {table}")}
         return [int(i) for i in form.getlist(name) if i.isdigit() and int(i) in ids]
+    chosen = server_kinds.clean(form.getlist("lim_kind")) if form.get("lim_kinds") else None
     return json.dumps({
+        **({"kinds": chosen} if chosen is not None else {}),
         "max_servers": number("lim_max"), "servers": known("lim_server", "servers"),
         "hosters": {str(h): {key: number(f"lim_{key}_{h}") for key, _, _ in PARTS}
                     for h in known("lim_hoster", "hosters")}})

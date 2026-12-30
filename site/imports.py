@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 import config as site_cfg
 import db
 import fleet
+import kinds
 import limits
 import server_zip
 from auth import has_perm
@@ -70,16 +71,24 @@ def remove(row_id):
 
 # ------------------------------------------------------------- from the browser
 
+def sold(where="enabled=1 AND archived=0") -> list:
+    """The plans that take a server somebody brings along."""
+    return [p for p in db.all(f"SELECT * FROM listings WHERE preset='any' AND {where}") if not kinds.problem(kinds.of_plan(p), "import")]
+
+
 def allowance(user) -> int:
     """The largest file this account may bring, in bytes. 0: none."""
+    if kinds.problem(limits.kinds(user), "import"):
+        return 0
     if has_perm("manage_servers", user):
         return 1000 * GB
     given = [h["disk_gb"] or 1000 for h in limits.of(user)["hosters"].values()] if limits.may_create(user) else []
     if site_cfg.homelab():
         return max(given, default=0) * GB
-    sizes = given + [r["disk_gb"] for r in db.all("SELECT disk_gb FROM listings WHERE enabled=1 AND archived=0 AND preset='any'")]
+    sizes = given + [p["disk_gb"] for p in sold()]
+    taking = {p["id"] for p in sold("1")}
     sizes += [json.loads(r["hold"])["disk_gb"] for r in db.all(
-        "SELECT o.hold FROM orders o JOIN listings l ON l.id=o.listing_id WHERE o.user_id=? AND o.status='reserved' AND l.preset='any'", user["id"])]
+        "SELECT hold, listing_id FROM orders WHERE user_id=? AND status='reserved'", user["id"]) if r["listing_id"] in taking]
     return max(sizes, default=0) * GB
 
 
