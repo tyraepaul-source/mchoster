@@ -121,6 +121,16 @@ class Remote:
             return self._call("POST", "/folder-zip", body={"path": path, **({"names": names} if names else {})})
         return self._call("GET", "/folder", {"path": path})
 
+    def look_into(self, path):
+        return self._call("GET", "/unzip", {"path": path}, timeout=60)
+
+    def unzip(self, **wishes):
+        return self._call("POST", "/unzip", self.unlocked, body=wishes)
+
+    def unzipping(self):
+        """{"working": bool, "error": why the last one failed}"""
+        return self._call("GET", "/unzip")
+
     def open_folder_zip(self):
         """An open response to stream from; the caller closes it."""
         return _open(self.hoster, "GET", self.base + "/folder", {"get": 1}, timeout=120)

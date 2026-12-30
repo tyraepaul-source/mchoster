@@ -468,7 +468,7 @@ if (files) {
   function openMenu(btn, path, f) {
     if (!menu.hidden && menuFor === btn) return closeMenu();
     const entry = (name, label, fn, cls) => el("button", { type: "button", role: "menuitem", class: cls, onclick: () => { closeMenu(); fn(path, f); } }, icon(name), label);
-    menu.replaceChildren(...[f.dir ? entry("download", "Download as .zip", getFolder) : null, f.protected ? null : entry("pencil", "Rename", askRename), entry("copy", "Copy", askCopy),
+    menu.replaceChildren(...[f.dir ? entry("download", "Download as .zip", getFolder) : null, /\.(zip|mcworld)$/i.test(f.name) ? entry("archive", "Unzip", askUnzip) : null, f.protected ? null : entry("pencil", "Rename", askRename), entry("copy", "Copy", askCopy),
       f.protected ? null : entry("folder-input", "Move", askMove), f.protected ? null : entry("trash-2", "Delete", askDelete, "bad")].filter(Boolean));
     menuFor = btn;
     menuAt = scrollY;
@@ -563,6 +563,53 @@ if (files) {
     const name = NAME(placeName.value);
     await relocate(placing.action, placing.path, target ? `${target}/${name}` : name);
     toast(placing.action === "copy" ? "Copied." : "Moved.");
+  });
+
+  // unzip, next to the .zip
+  const unz = $("#unzip-file"), unzForm = $("form", unz);
+  let inZip = null;
+  const some = (names) => `${names.slice(0, 3).map((n) => `“${n}”`).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`;
+  async function askUnzip(path, f) {
+    try { inZip = { path, ...(await api(url(path, "unzip"))) }; } catch (e) { return toast(e.message, true); }
+    $("h2", unz).textContent = `Unzip ${f.name}?`;
+    $("header p", unz).textContent = `${inZip.world ? "There is a world in it. " : ""}${inZip.files} ${inZip.files === 1 ? "file" : "files"}, ${bytes(inZip.size)} unpacked.`;
+    unzForm.reset();
+    unzForm.folder.value = inZip.folder;
+    unzForm.here.checked = inZip.here;
+    $(".check small", unz).textContent = `Puts ${some(inZip.inside)} right here`;
+    clashes();
+    unz.showModal();
+  }
+  function clashes() {
+    const here = unzForm.here.checked, name = unzForm.folder.value.trim();
+    const clash = here ? inZip.clash : listed.some((f) => f.name === name) ? [name] : [];
+    $("[data-folder]", unz).hidden = unzForm.folder.disabled = here;
+    $("[data-folder] small", unz).textContent = !inZip.world ? "" : name === inZip.level ? "This is the folder your server plays" : `Your server plays the folder “${inZip.level}”, so it won't use this one`;
+    $("[data-clash]", unz).hidden = !clash.length;
+    unzForm.replace.required = clash.length > 0;
+    if (!clash.length) unzForm.replace.checked = false;
+    $("[data-clash] span", unz).textContent = `Replace ${some(clash)}. What is there now will be gone for good, so make a backup first if you may want it back. The server has to be stopped.`;
+  }
+  unzForm.addEventListener("input", clashes);
+  onSubmit(unzForm, async () => {
+    if (!unzForm.here.checked) NAME(unzForm.folder.value);
+    const { path } = inZip, name = path.split("/").pop();
+    await api(url(path, "unzip"), { method: "POST", body: new FormData(unzForm) });
+    toast(`Unzipping ${name}.`);
+    refresh();
+    (async () => {
+      try {
+        for (let wait = 500; ; wait = 1500) {
+          await new Promise((r) => setTimeout(r, wait));
+          const s = await api(`/api/servers/${SID}/unzip`);
+          if (s.working) continue;
+          if (s.error) throw new Error(`Not unzipped: ${s.error}`);
+          toast(`${name} is unzipped.`);
+          return open(cwd, false);
+        }
+      } catch (e) { toast(e.message, true); }
+    })();
+    return true;
   });
 
   const del = $("#delete-file");

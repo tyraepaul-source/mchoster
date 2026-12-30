@@ -23,6 +23,7 @@ import packs
 import paper
 import presets
 import safefs
+import unzip
 import software
 
 
@@ -396,6 +397,101 @@ class Backups(Capacity):
         for wrong in (["gone"], ["../x"], ["world/r.mca"], [""], [1], "a.txt"):
             with self.assertRaises((agent.ApiError, safefs.FsError), msg=wrong):
                 agent.start_folder(self.rec, "deep", wrong)
+
+    def unzip(self, files, name="up.zip", wait=True, **wishes):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as zf:
+            for path in files:
+                zf.writestr(path, "" if path.endswith("/") else f"new {path}")
+        (self.base / name).parent.mkdir(exist_ok=True)
+        (self.base / name).write_bytes(out.getvalue())
+        self.about = unzip.look(str(self.base), name, "world")
+
+        def allowed(target):
+            if agent.is_protected(target):
+                raise agent.ApiError("managed")
+        agent.start_unzip(self.rec, {"path": name, "folder": self.about["folder"], "here": self.about["here"], **wishes}, allowed)
+        if job := agent.JOBS.get(self.rec["id"]):
+            job.join(10)
+        self.assertEqual(list(unzip.work(self.rec["id"]).glob("*")), [])
+        return self.rec["unzip_error"]
+
+    def test_unzipping_a_world(self):
+        read = lambda path: safefs.read_text(self.base, path)
+        self.assertIn("already something called world", self.unzip(["My World/level.dat", "My World/region/r.mca", "__MACOSX/x"]))
+        self.assertEqual((self.about["folder"], self.about["world"], self.about["files"], read("world/r.mca")), ("world", True, 2, "world/r.mca"))
+        self.rec["status"] = "running"
+        with self.assertRaises(agent.ApiError):
+            self.unzip(["level.dat"], replace=True)
+        self.rec["status"] = "stopped"
+        self.assertIsNone(self.unzip(["My World/level.dat", "My World/region/r.mca", "My World/empty/"], replace=True, remove=True))
+        self.assertEqual(sorted(str(p.relative_to(self.base)) for p in self.base.rglob("*") if "world" in str(p.relative_to(self.base))),
+                         ["world", "world/empty", "world/level.dat", "world/region", "world/region/r.mca"])
+        self.assertFalse((self.base / "up.zip").exists())
+        self.assertIsNone(self.unzip(["level.dat"], replace=True))              # without a folder in the .zip
+        self.assertEqual(os.listdir(self.base / "world"), ["level.dat"])
+        # a world and its nether go side by side
+        self.assertIsNone(self.unzip(["w/level.dat", "w_nether/level.dat"]))
+        self.assertTrue((self.base / "w_nether/level.dat").exists())
+
+    def test_unzipping_other_things(self):
+        self.assertIsNone(self.unzip(["a.jar", "b/c.txt"], "plugins/set.zip"))
+        self.assertTrue((self.base / "plugins/set/b/c.txt").exists())
+        self.assertIsNone(self.unzip(["a.jar", "b/c.txt"], "plugins/set.zip", here=True))
+        self.assertTrue((self.base / "plugins/a.jar").exists())
+        for files, why in ((["../../x"], "invalid"), (["/etc/x"], "somewhere else"), (["a/"], "no files"), ([".mchoster-x"], "can't be used")):
+            with self.assertRaises(safefs.FsError, msg=files) as e:
+                self.unzip(files)
+            self.assertIn(why, str(e.exception))
+        self.assertEqual(self.unzip(["server.jar", "x"], here=True, replace=True), "managed")
+        self.assertEqual(safefs.read_text(self.base, "server.jar"), "server.jar")
+        self.assertIn("name can't be used", self.unzip(["x"], folder="a/b"))
+        self.addCleanup(setattr, backup, "GB", backup.GB)
+        backup.GB = 10
+        self.assertIn("of disk left", self.unzip(["x"], folder="new"))
+        backup.GB = 1 << 30
+        # a folder that is a link to somewhere else is replaced, not followed
+        outside = Path(self.tmp.name, "outside")
+        outside.mkdir()
+        (outside / "keep").write_text("keep")
+        os.symlink(outside, self.base / "link")
+        self.assertIsNone(self.unzip(["x"], folder="link", replace=True))
+        self.assertEqual((os.listdir(outside), (self.base / "link").is_symlink()), (["keep"], False))
+        (self.base / "bad.zip").write_text("no zip")
+        with self.assertRaises(safefs.FsError):
+            unzip.look(str(self.base), "bad.zip", "world")
+
+    def test_unzipping_that_breaks_off_changes_nothing(self):
+        move, n = safefs.move, [0]
+        self.addCleanup(setattr, safefs, "move", move)
+        safefs.write_text(self.base, "b/old", "old")
+
+        def fails(at, how):
+            def moving(*a, **k):
+                n[0] += 1
+                if n[0] == at:
+                    raise how
+                return move(*a, **k)
+            n[0], safefs.move = 0, moving
+        for at in (1, 2, 3, 4):                  # a new, world out and in, b out: world and b were there
+            fails(at, safefs.FsError("no"))
+            self.assertIn("nothing was changed", self.unzip(["a/1", "b/2", "world/3"], here=True, replace=True))
+            self.assertEqual((safefs.read_text(self.base, "world/r.mca"), safefs.read_text(self.base, "b/old"), (self.base / "a").exists()),
+                             ("world/r.mca", "old", False))
+        # the hoster itself was stopped in the middle
+        safefs.move = move
+        side = unzip.work(self.rec["id"])
+        for at in (2, 3, 4, 5):
+            for d in ("old", "new/a", "new/b", "new/world"):
+                (side / d).mkdir(parents=True, exist_ok=True)
+            fails(at, KeyboardInterrupt())
+            with self.assertRaises(KeyboardInterrupt):
+                unzip._move_in(self.rec, "", ["a", "b", "world"], True)
+            safefs.move = move
+            self.assertTrue(unzip.put_back(self.rec))
+            self.assertEqual((safefs.read_text(self.base, "world/r.mca"), safefs.read_text(self.base, "b/old"), (self.base / "a").exists()),
+                             ("world/r.mca", "old", False))
+        self.assertFalse(unzip.put_back(self.rec))
 
     def test_only_when_somebody_did_something(self):
         mark = self.make()["mark"]

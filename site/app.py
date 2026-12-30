@@ -142,7 +142,7 @@ def _csrf():
 # What an account needs for each page and request about servers, see config.ACTIONS. A test
 # makes sure that nothing about a server is missing here.
 NEEDS = {name: tuple(actions.split()) for actions, names in {
-    "files": "server_files api_files api_file api_folder api_folder_zip folder_zip api_file_move",
+    "files": "server_files api_files api_file api_folder api_folder_zip folder_zip api_file_move api_unzip",
     "mods": "server_mods api_mods api_pack api_players_pack players_pack api_server_pack server_pack server_plugins "
             "api_plugins api_plugin_search api_plugin_install "
             "server_datapacks api_datapacks api_datapack_search api_datapack_install api_datapack_upload api_datapack_textures",
@@ -1392,6 +1392,25 @@ def folder_zip(server_id):
     if remote.folder_zip(path)["state"] != "ready":
         abort(409, "This download isn't there any more. Start it again under Files.")
     return relay(remote.open_folder_zip(), f"{file_name(srv)}-{folder or 'files'}.zip")
+
+
+@app.route("/api/servers/<int:server_id>/unzip", methods=["GET", "POST"])
+@login_required
+def api_unzip(server_id):
+    """GET with a path says what is in a .zip, and without one how the last unzipping went."""
+    srv, remote = load_server(server_id)
+    path, f = request.args.get("path", ""), request.form
+    if request.method == "GET" and not path:
+        return jsonify(remote.unzipping())
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("unzip"):
+        raise HosterError(f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first.", 409)
+    if request.method == "GET":
+        return jsonify(remote.look_into(path))
+    here, replace, remove = (bool(f.get(k)) for k in ("here", "replace", "remove"))
+    remote.unzip(path=path, folder=f.get("folder", ""), here=here, replace=replace, remove=remove)
+    db.audit(actor(), "file.unzip", f"#{server_id} {srv['name']}: {path}" + (f" -> {f.get('folder', '')}" if not here else "")
+             + (", replacing what was there" if replace else ""))
+    return jsonify(ok=True)
 
 
 @app.post("/api/servers/<int:server_id>/file/<any(rename, copy):action>")

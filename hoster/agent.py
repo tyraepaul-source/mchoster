@@ -64,6 +64,7 @@ import paper
 import presets
 import safefs
 import software
+import unzip
 import updater
 import worldmap
 from backends import BackendError, is_bedrock
@@ -214,7 +215,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -802,7 +803,7 @@ def activity(rec) -> str:
 
 def begin_job(rec, kind, text, fn, first=None):
     """Run fn(job) in the background, one job per server. `first` runs once nothing is in the way."""
-    still = ("running", "stopped", "crashed", *(["eula"] if kind in ("server-pack", "folder") else []))
+    still = ("running", "stopped", "crashed", *(["eula"] if kind in ("server-pack", "folder", "unzip") else []))
     if not rec.get("installed") or rec.get("standby") or rec["status"] not in still:
         raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
 
@@ -824,6 +825,8 @@ def begin_job(rec, kind, text, fn, first=None):
                                         "result": None, "error": text[:500]})
                 elif kind == "folder":                 # only the one who asked is waiting for it
                     update(rec, folder_error=text[:300])
+                elif kind == "unzip":
+                    update(rec, unzip_error=text[:300])
                 else:
                     what = {"export": "The export failed", "move": "Not moved", "pack": "Not updated",
                             "server-pack": "The modpack was not exported"}.get(kind, "Not restored")
@@ -960,6 +963,28 @@ def start_folder(rec, path, names=None) -> str:
         rec.update(folder_zip=result, folder_error=None)
     begin_job(rec, "folder", f"Zipping {title}", run, start)
     return result
+
+
+def start_unzip(rec, body, allowed):
+    """Unpack a .zip that is among the server's files, next to it."""
+    path, folder, replace = str(body.get("path", "")), str(body.get("folder") or "").strip(), bool(body.get("replace"))
+    if not body.get("here") and not folder:
+        raise ApiError("a folder name is required")
+
+    def swap(fn, replacing):
+        def now(_):
+            if replacing and rec["status"] not in ("stopped", "crashed", "eula"):
+                raise ApiError("the server was started meanwhile, so nothing was replaced", 409)
+            fn()
+        holding(rec, now)
+
+    def run(job):
+        unzip.unpack(rec, path, "" if body.get("here") else folder, replace, allowed, job.progress, job.stop.is_set, swap)
+        if body.get("remove"):
+            safefs.delete(rec["datadir"], path)
+    if replace and rec["status"] not in ("stopped", "crashed", "eula"):
+        raise ApiError("stop the server first, because it is using the files that would be replaced", 409)
+    begin_job(rec, "unzip", f"Unzipping {path.rpartition('/')[2][:100]}", run, lambda: rec.update(unzip_error=None))
 
 
 def start_server_pack(rec):
@@ -1243,6 +1268,7 @@ def delete(rec):
         worldmap.discard(rec["id"])
         packs.discard(rec["id"])
         bring.discard(rec["id"])
+        unzip.discard(rec["id"])
         with LOCK:
             SERVERS.pop(rec["id"], None)
             LIVE.pop(rec["id"], None)
@@ -1458,6 +1484,7 @@ def check_disks():
     backup.tidy(SERVERS)
     packs.tidy(SERVERS)
     bring.tidy(SERVERS)
+    unzip.tidy(SERVERS)
     uploads = cfg.data_root() / ".uploads"
     for f in uploads.glob("*") if uploads.exists() else ():
         if time.time() - f.stat().st_mtime > UPLOAD_TTL:
@@ -1475,6 +1502,8 @@ def resume():
         if (backup._restoring(rec["id"]) / "swapping").exists():
             log(f"{rec['id']}: a restore was cut short, putting the files back")
             backup.swap_back(rec)
+        if unzip.put_back(rec):
+            log(f"{rec['id']}: unzipping was cut short, putting the files back")
         if rec.get("trade"):
             log(f"{rec['id']}: an update was cut short, putting the old version back")
             BACKEND.kill(rec)
@@ -1861,6 +1890,16 @@ class Handler(BaseHTTPRequestHandler):
             if made and rec.get("folder_zip") == q.get("path", ""):
                 return self.reply(200, {"state": "ready", "size": made["size"]})
             return self.reply(200, {"state": "none", "error": rec.get("folder_error")})
+        elif rest == ["unzip"] and method == "GET":
+            if path := q.get("path"):
+                return self.reply(200, unzip.look(rec["datadir"], path, software.level(rec["datadir"])))
+            job = JOBS.get(rec["id"])
+            return self.reply(200, {"working": bool(job and job.kind == "unzip"), "error": rec.get("unzip_error")})
+        elif rest == ["unzip"] and method == "POST":
+            body = self.body()
+            refuse_while_updating()
+            start_unzip(rec, body, lambda target: self.writable(rec, target))
+            return self.reply(202, {"ok": True})
         elif rest == ["folder-zip"] and method == "POST":
             body = self.body()
             refuse_while_updating()

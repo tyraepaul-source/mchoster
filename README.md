@@ -206,7 +206,7 @@ needs room for it until the new server has it. A server made from a modpack's ba
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded
-as a `.zip` while the game runs. Tick several files and folders to download, copy, move or delete them together. **Export**, in a server's settings, packs the whole
+as a `.zip` while the game runs. Tick several files and folders to download, copy, move or delete them together. **Unzip**, in the menu of a `.zip`, unpacks it there. For a world it suggests the folder your server plays. **Export**, in a server's settings, packs the whole
 server to run elsewhere.
 
 The site starts the backups, so none are made while it is off. To send them to an SFTP server

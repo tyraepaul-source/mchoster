@@ -32,6 +32,12 @@
   <div class="field"><span>Folder</span><div class="card pick-folder"><div class="crumbs"></div><div class="folders"></div></div></div>
   <label class="field" data-one><span>Name</span><input name="name" required maxlength="120" autocomplete="off" spellcheck="false"></label>
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary"></button></div></form></dialog>
+<dialog id="unzip-file"><form><header><h2></h2><p></p></header>
+  <label class="field" data-folder><span>Folder</span><input name="folder" required maxlength="120" autocomplete="off" spellcheck="false"><small></small></label>
+  <label class="check"><input type="checkbox" name="here" value="1"><span>Without a folder<small></small></span></label>
+  <div class="note bad" data-clash hidden>{{ icon('circle-alert') }}<label class="check"><input type="checkbox" name="replace" value="1"><span></span></label></div>
+  <label class="check"><input type="checkbox" name="remove" value="1"><span>Delete the .zip afterwards</span></label>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Unzip</button></div></form></dialog>
 <div id="file-menu" class="menu" role="menu" hidden></div>
 <dialog id="new-folder"><form><h2>New folder</h2>
   <label class="field"><span>Name</span><input name="folder" required maxlength="120" autocomplete="off"></label>
