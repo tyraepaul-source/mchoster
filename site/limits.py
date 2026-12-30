@@ -108,11 +108,13 @@ def may_resize(user, server) -> bool:
 
 
 def used(hoster_id=None, user_id=None, group_id=None) -> dict:
-    """What the servers of an account or a whole group take up. Plans are only counted for admins."""
+    """What the servers of an account or a whole group take up. Plans are only counted for admins, and
+    of a server in deep sleep only the disk."""
     who = "u.group_id=? AND u.role='user' AND s.listing_id IS NULL" if group_id else \
         "u.id=? AND (u.role!='user' OR s.listing_id IS NULL)"
     return dict(db.one(
-        "SELECT COUNT(*) servers, COALESCE(SUM(s.vcpus),0) threads, COALESCE(SUM(s.ram_gb),0) ram_gb, "
+        "SELECT COUNT(*) servers, COALESCE(SUM(CASE s.asleep WHEN '' THEN s.vcpus END),0) threads, "
+        "COALESCE(SUM(CASE s.asleep WHEN '' THEN s.ram_gb END),0) ram_gb, "
         f"COALESCE(SUM(s.disk_gb),0) disk_gb FROM servers s JOIN users u ON u.id=s.user_id WHERE {who}"
         + (" AND s.hoster_id=?" if hoster_id else ""), group_id or user_id, *([hoster_id] if hoster_id else [])))
 

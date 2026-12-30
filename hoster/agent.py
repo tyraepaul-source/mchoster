@@ -147,6 +147,7 @@ def update(rec, **changes):
 def public(rec) -> dict:
     out = {k: rec.get(k) for k in ("id", "owner", "listing_id", "status", "error", "phase",
                                    "host_port", "created_at", "started_at", "installed")}
+    out["sleep"] = rec.get("sleep") or ""
     out["standby"], out["map"] = bool(rec.get("standby")), bool(rec.get("map"))
     out["spec"] = {**{k: rec["spec"].get(k) for k in SPEC_KEYS}, **(rec.get("resize") or {})}
     out["live"] = LIVE.get(rec["id"], {})
@@ -193,17 +194,18 @@ def look_at_machine(before: list):
 def holds_capacity(rec) -> bool:
     """Sold servers keep their share while stopped, so a customer can always
     start again, and so does a standby, or it couldn't take over. Others that
-    an admin created only count while active."""
-    return rec["status"] in ACTIVE or bool(rec.get("listing_id") or rec.get("standby"))
+    an admin created only count while active, and so do ones in deep sleep."""
+    return rec["status"] in ACTIVE or bool(rec.get("listing_id") or rec.get("standby")) and not rec.get("sleep")
 
 
 def set_holds(wanted):
     """Room for customers who deleted their server but paid for the whole month. The
-    site sends the full list; creating a server with a hold's name uses it up."""
+    site sends the full list; creating a server with a hold's name uses it up. In deep sleep
+    only its disk is kept, and the rest is 0."""
     try:
         new = {str(name): {k: int(size[k]) for k in SIZE}
                for name, size in wanted.items()}
-        if any(n < 1 for size in new.values() for n in size.values()):
+        if any(size["disk_gb"] < 1 or min(size.values()) < 0 for size in new.values()):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ApiError("invalid holds") from exc
@@ -239,7 +241,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "usage": dict(USAGE) or None, "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "sleep": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -508,6 +510,42 @@ def do_resize(rec):
 
 
 def action(rec, name, body):
+    """Waking up a server in deep sleep takes the room it gave away, if that is still there."""
+    if (asleep := rec.get("sleep")) and name != "stop":
+        if asleep == "admin":
+            raise ApiError("an admin put this server into deep sleep, so only an admin can wake it", 409)
+        with LOCK:
+            try:
+                act(rec, name, body)
+            except ApiError as exc:
+                if str(exc).startswith("not enough room"):
+                    raise ApiError("it is in deep sleep, and this machine doesn't have enough room to wake it right now. Try again later", 409) from exc
+                raise
+            update(rec, sleep=None)
+        return
+    act(rec, name, body)
+
+
+def set_sleep(rec, mode):
+    """Deep sleep: a server that is stopped and gives its CPU and RAM to others. `mode` is who can
+    wake it by starting it: "owner" (anybody who may), or "admin" (nobody, before this is undone). None wakes it."""
+    if mode not in ("owner", "admin", None):
+        raise ApiError("choose who can wake it")
+    with LOCK:
+        if rec.get("standby"):
+            raise ApiError("this is a live copy of another server - unlink it first", 409)
+        if rec["id"] in JOBS or rec["status"] in ("provisioning", "fixing", "copying", "stopping") or bring.waiting(rec):
+            raise ApiError(f"the server is busy ({rec['status']}) - try again in a moment", 409)
+        if mode is None:
+            if rec.get("sleep") and rec.get("listing_id"):     # it keeps its share again from now on
+                require_room(rec["spec"], excluding=rec["id"], disk=False)
+        elif rec["status"] in ("starting", "running"):
+            act(rec, "stop", {})
+        rec.update(again=False)
+        update(rec, sleep=mode)
+
+
+def act(rec, name, body):
     status = rec["status"]
     if rec.get("standby"):
         raise ApiError("this is a live copy of another server - unlink it first", 409)
@@ -1080,6 +1118,8 @@ def start_pack(rec, body):
         raise ApiError("this server has no modpack" if pack else "this server has no mods", 409)
     if not (isinstance(pack, dict) or isinstance(changes, list) and changes):
         raise ApiError("nothing to update")
+    if rec.get("sleep"):                             # the test start needs room
+        raise ApiError("the server is in deep sleep. Start it first", 409)
     keep, wanted, key = int(body.get("keep", 2)), bool(body.get("backup")), body.get("curseforge_key")
     if wanted:
         backup.require_place(rec, keep)
@@ -1443,7 +1483,7 @@ def crash(rec, why):
 
 def start_crashed():
     for rec in list(SERVERS.values()):
-        if rec.get("again") and rec["status"] == "crashed" and idle(rec) and not rec.get("standby"):
+        if rec.get("again") and rec["status"] == "crashed" and idle(rec) and not rec.get("standby") and not rec.get("sleep"):
             rec["again"] = False
             try:
                 with LOCK:
@@ -1576,7 +1616,7 @@ def machine_restarted() -> bool:
 def start_everything():
     """The "start every server" choice for when the machine comes on."""
     for rec in list(SERVERS.values()):
-        if rec.get("installed") and not rec.get("standby") and rec["status"] in ("stopped", "crashed"):
+        if rec.get("installed") and not rec.get("standby") and not rec.get("sleep") and rec["status"] in ("stopped", "crashed"):
             try:
                 action(rec, "start", {})
             except ApiError as exc:
@@ -1935,6 +1975,11 @@ class Handler(BaseHTTPRequestHandler):
             if made and rec.get("folder_zip") == q.get("path", ""):
                 return self.reply(200, {"state": "ready", "size": made["size"]})
             return self.reply(200, {"state": "none", "error": rec.get("folder_error")})
+        elif rest == ["sleep"] and method == "POST":
+            body = self.body()
+            refuse_while_updating()
+            set_sleep(rec, body.get("mode"))
+            return self.reply(200, public(rec))
         elif rest == ["piece"]:                          # a large file, see pieces.py
             path, uid = q.get("path", ""), q.get("id", "")
             if method == "PUT":

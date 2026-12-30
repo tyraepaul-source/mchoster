@@ -196,6 +196,9 @@ class Remote:
     def update_pack(self, **wishes):
         return self._call("POST", "/pack-update", body=wishes, timeout=60)
 
+    def sleep(self, mode):
+        return self._call("POST", "/sleep", body={"mode": mode})
+
     def pack_hints(self):
         return self._call("GET", "/pack-hints", timeout=60)
 

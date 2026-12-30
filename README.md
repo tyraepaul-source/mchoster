@@ -150,6 +150,15 @@ really takes.
 
 To change a server's CPU, RAM or disk later, use **Settings > Size** on the server. Changing CPU or RAM restarts it.
 
+## Deep sleep
+
+A server from a plan keeps its CPU and RAM reserved while it is stopped, so its customer can always start it. The same goes for the room of a
+customer who deleted their server in a month they paid for. An admin can free that: **Settings > Deep sleep** on the
+server, or **Deep sleep** next to the order under **Orders**. Only the disk space stays reserved, and all files are kept.
+
+Either the owner can wake it by starting it (or creating a server in it), if the machine has room at that moment, or only an admin can. Payments go
+on as before. In deep sleep, a server's CPU and RAM don't count towards its owner's or group's limits either, and it isn't started with the machine.
+
 ## Switching modpacks
 
 **Settings > Modpack** on a modded server shows which modpack it runs, and moves it to any other version of it or to a different one, from

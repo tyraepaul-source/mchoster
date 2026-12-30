@@ -171,12 +171,11 @@ def delete(server, remote, forced=False) -> dict | None:
         order = refresh(order)                           # it may have been renewed a moment ago
     keeps = bool(order) and paid_for(order)
     hold = {"hoster_id": server["hoster_id"], **{k: server[k] for k in (
-        "vcpus", "ram_gb", "disk_gb", "backups", "site_backups")}}
+        "vcpus", "ram_gb", "disk_gb", "backups", "site_backups")}, **({"asleep": server["asleep"]} if server["asleep"] else {})}
     with holds.changing:
         if keeps:                                        # first, so nobody else gets in between
             others = holds.wanted(server["hoster_id"])
-            holds.tell(remote.hoster, {**others, holds.name(order["id"]): {
-                k: hold[k] for k in ("vcpus", "ram_gb", "disk_gb")}})
+            holds.tell(remote.hoster, {**others, holds.name(order["id"]): holds.size(hold)})
         try:
             remote.delete()
         except HosterError as exc:
@@ -198,6 +197,30 @@ def delete(server, remote, forced=False) -> dict | None:
     except StripeError as exc:                           # tick() tries again
         _set(order["id"], sub_error=f"Stripe: {exc}"[:300])
     return _get(order["id"])
+
+
+def set_sleep(order, mode):
+    """Keep only the disk of a reserved room (`mode`: who can still create a server in it), or with
+    None all of it again. Raises ProvisionError if somebody else has the room now."""
+    with holds.changing:
+        order = _get(order["id"])
+        if order["status"] != "reserved":
+            raise provisioning.ProvisionError("This room isn't reserved any more.")
+        hold = json.loads(order["hold"])
+        hoster = db.one("SELECT * FROM hosters WHERE id=?", hold["hoster_id"])
+        state = fleet.poll(hoster) if hoster else {"ok": False}
+        if not state["ok"]:
+            raise provisioning.ProvisionError("Its hoster can't be reached right now, so nothing was changed.")
+        if not state["capacity"].get("sleep"):
+            raise provisioning.ProvisionError(f"{hoster['name']} runs an older version of mchoster that can't do this. Update it first.")
+        if mode is None and hold.get("asleep") and not fleet.fits(state["capacity"], hold["vcpus"], hold["ram_gb"], 0):
+            raise provisioning.ProvisionError(f"{hoster['name']} doesn't have enough CPU or RAM left to reserve this room again.")
+        hold.pop("asleep", None)
+        if mode:
+            hold["asleep"] = mode
+        _set(order["id"], hold=json.dumps(hold))
+        holds.tell(hoster, holds.wanted(hoster["id"]))
+    fleet.poll(hoster)
 
 
 def reserved(order):
@@ -260,7 +283,11 @@ def resume(order):
     if live["busy"]:                                     # still stopping
         return
     if order["paused"] == 2 and live["can"]["start"]:
-        remote.action("start", public_host=provisioning.public_host(remote.hoster))
+        try:
+            remote.action("start", public_host=provisioning.public_host(remote.hoster))
+        except HosterError as exc:
+            if exc.unreachable or not live["asleep"]:
+                raise                                    # else there is no room to wake it now. Its owner can try later
     _set(order["id"], paused=0)
     db.audit("system", "order.resume", f"order {order['id']}: server #{order['server_id']}")
 
@@ -316,9 +343,11 @@ def start():
 
 def describe(order) -> dict:
     """What to say about a monthly order, and what can be done:
-    {"text", "tone", "can": {pay, end, keep, card, got, pause, create}}"""
+    {"text", "tone", "can": {pay, end, keep, card, got, pause, create, sleep, wake}}"""
     if order["status"] == "reserved":
-        return {"text": f"Room kept until {day(order['paid_until'])}", "tone": "busy", "can": {"create": True}}
+        asleep = json.loads(order["hold"] or "{}").get("asleep")
+        return {"text": f"Room kept until {day(order['paid_until'])}" + (", in deep sleep" if asleep else ""), "tone": "off" if asleep else "busy",
+                "can": {"create": asleep != "admin", "sleep": not asleep, "wake": bool(asleep)}}
     if not order["monthly"] or order["status"] != "active" or not order["server_id"]:
         return {"text": "", "tone": "ok", "can": {}}
     now, until, state = time.time(), order["paid_until"], order["sub_state"]

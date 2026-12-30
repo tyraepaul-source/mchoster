@@ -182,7 +182,8 @@ function show(live) {
       } else if (f === "error") {
         n.hidden = !live.error;
         $("span", n).textContent = live.error || "";
-      } else if (f === "job") {
+      } else if (f === "asleep") n.hidden = !live.asleep;
+      else if (f === "job") {
         n.hidden = !live.job;
         $("span", n).textContent = live.job ? live.job.text + (live.job.pct == null ? "…" : `, ${live.job.pct}%`) : "";
       } else if (f === "crash") {

@@ -22,6 +22,7 @@
       <button type="button" class="btn primary" data-action="eula" data-id="{{ srv.id }}">I agree, start the server</button></header>
   </section>
   {% set pay = payment_note(srv) %}{% if pay %}<div class="note {{ 'bad' if live.paused }}">{{ icon('receipt') }}<span>{{ pay }}{% if srv.user_id == user.id %} <a class="link" href="{{ url_for('orders') }}">My orders</a>{% elif 'manage_billing' in perms %} <a class="link" href="{{ url_for('admin_orders') }}">Orders</a>{% endif %}</span></div>{% endif %}
+  {% if live.asleep %}<div class="note" data-f="asleep">{{ icon('moon') }}<span>This server is in deep sleep, so that others can use its CPU and RAM. All its files are kept. {% if live.asleep == 'admin' %}Only an admin can wake it{% if 'manage_servers' in perms %}, under <a class="link" href="{{ url_for('server_settings', server_id=srv.id) }}#sleep">Settings</a>{% endif %}.{% else %}Starting it wakes it, if the machine has room at that moment.{% endif %}</span></div>{% endif %}
   <div class="note" data-f="job" {{ 'hidden' if not live.job }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.job.text if live.job }}</span></div>
   <div class="note" data-f="crash" {{ 'hidden' if not live.crash }}>{{ icon('circle-alert') }}<span>{{ live.crash.why if live.crash }}</span></div>
   <div class="note" data-f="waiting" hidden>{{ icon('rotate-cw') }}<span></span><button type="button" class="btn sm push" data-action="restart" data-id="{{ srv.id }}">Restart now</button></div>

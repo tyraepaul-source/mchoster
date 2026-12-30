@@ -18,6 +18,11 @@
 </dialog>
 {% endmacro %}
 
+{# Who can end a deep sleep, for a server and for a kept room. #}
+{% macro sleep_choice(owner, admin) %}<div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+  <label class="choice"><input type="radio" name="mode" value="owner" checked><b>The owner can wake it</b><small>{{ owner }}</small></label>
+  <label class="choice"><input type="radio" name="mode" value="admin"><b>Only an admin can</b><small>{{ admin }}</small></label></div>{% endmacro %}
+
 {# Start / stop buttons; app.js shows the ones that apply right now. #}
 {% macro power(live, small=False) %}
 {% for name, label, ic in [('start', 'Start', 'play'), ('retry', 'Retry install', 'rotate-cw'), ('fix', 'Fix pack', 'wrench'), ('restart', 'Restart', 'rotate-cw'), ('stop', 'Stop', 'square')] %}
@@ -80,7 +85,7 @@
 
 {# Room a customer has paid for but has no server in, see holds.py #}
 {% macro kept_rooms() %}{% if not homelab and may('create') %}{% for o in kept_room() %}
-<div class="note"><span style="flex:1">Room for a server ({{ o.plan }}) is reserved for you until {{ o.until }}. It is already paid for.</span><a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a></div>
+{% set asleep = (o.hold|from_json).asleep %}<div class="note"><span style="flex:1">Room for a server ({{ o.plan }}) is reserved for you until {{ o.until }}. It is already paid for.{% if asleep == 'admin' %} An admin put it into deep sleep, so ask them to wake it before you create a server.{% elif asleep %} It is in deep sleep, so if the machine is full, you may have to wait until there is room.{% endif %}</span>{% if asleep != 'admin' %}<a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a>{% endif %}</div>
 {% endfor %}{% endif %}{% endmacro %}
 
 {% macro plan_card(p, href, button) %}

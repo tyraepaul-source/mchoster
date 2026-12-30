@@ -194,6 +194,32 @@ def hand_over(server, hoster, to, by_admin=False):
                server["id"], *([to["id"]] if same_group else []))
 
 
+def sleep(server, remote, mode):
+    """Deep sleep, or with None the end of it. See set_sleep on the hoster."""
+    if server["copy_kind"] or copies.live_copy(server["id"]):
+        raise ProvisionError("It has a live copy, or is one. Unlink that first.")
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("sleep"):
+        raise ProvisionError(f"{remote.hoster['name']} runs an older version of mchoster that can't do this. Update it first.")
+    try:
+        remote.sleep(mode)
+    except HosterError as exc:
+        raise ProvisionError(f"{remote.hoster['name']}: {exc}") from exc
+    db.run("UPDATE servers SET asleep=? WHERE id=?", mode or "", server["id"])
+    fleet.poll(remote.hoster)
+
+
+def wake(server, hoster, start):
+    """`start()` a server that is in deep sleep, if its owner still has room for it: meanwhile
+    it didn't count towards their limits."""
+    owner = db.one("SELECT * FROM users WHERE id=?", server["user_id"])
+    with _place:
+        if problem := limits.problem(owner, hoster, server["vcpus"], server["ram_gb"], server["disk_gb"], plan=bool(server["listing_id"]),
+                                     server={"vcpus": 0, "ram_gb": 0, "disk_gb": server["disk_gb"]}):
+            raise ProvisionError(f"It is in deep sleep and can't be woken. {problem}")
+        start()
+        db.run("UPDATE servers SET asleep='' WHERE id=?", server["id"])
+
+
 def candidates(user, listing) -> list:
     """Hosters with room for this plan that this account may use."""
     return [h for h in fleet.candidates(listing) if not limits.problem(
@@ -209,6 +235,8 @@ def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:
         raise ProvisionError(f"{server['name']} is a copy that isn't finished or unlinked yet.")
     if problem := kinds.problem(limits.kinds(user), kinds.of_server(server)):
         raise ProvisionError(f"Your account can't create this kind of server. {problem}")
+    if live and server["asleep"]:
+        raise ProvisionError(f"{server['name']} is in deep sleep. Start it first.")
     if live and copies.live_copy(server["id"]):
         raise ProvisionError(f"{server['name']} already has a live copy. Unlink that one first.")
     if live and limits.of(user) and server["user_id"] != user["id"]:
@@ -292,6 +320,8 @@ def fulfil(order_id: int, from_states: tuple, paid: bool) -> int:
 def recreate(order, name, chosen) -> int:
     """Another server in the room kept for a customer who deleted theirs."""
     order_id = order["id"]
+    if json.loads(order["hold"] or "{}").get("asleep") == "admin":
+        raise ProvisionError("An admin put this room into deep sleep. Ask them to wake it first.")
     if not db.run("UPDATE orders SET status='provisioning', updated_at=datetime('now') "
                   "WHERE id=? AND status='reserved'", order_id).rowcount:
         raise ProvisionError("This order has already been handled.")

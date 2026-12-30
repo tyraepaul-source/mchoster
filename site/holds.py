@@ -26,8 +26,13 @@ def wanted(hoster_id) -> dict:
     for o in db.all("SELECT id, hold FROM orders WHERE hold!='' AND status IN ('reserved','provisioning')"):
         hold = json.loads(o["hold"])
         if hold["hoster_id"] == hoster_id:
-            out[name(o["id"])] = {k: hold[k] for k in ("vcpus", "ram_gb", "disk_gb")}
+            out[name(o["id"])] = size(hold)
     return out
+
+
+def size(hold) -> dict:
+    """What the hoster keeps for it. In deep sleep ("asleep": who can wake it) that is only the disk."""
+    return {**({"vcpus": 0, "ram_gb": 0} if hold.get("asleep") else {k: hold[k] for k in ("vcpus", "ram_gb")}), "disk_gb": hold["disk_gb"]}
 
 
 def tell(hoster, holds):

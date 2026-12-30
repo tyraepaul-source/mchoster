@@ -154,7 +154,7 @@ NEEDS = {name: tuple(actions.split()) for actions, names in {
     "resources": "server_size server_unlink",
     "resources create": "server_duplicate",
     "backups create": "api_backup_server",
-    "power": "api_server_action",
+    "power": "api_server_action server_sleep",
     "console": "api_console",
     "delete": "server_delete",
     "share": "server_share server_owner",
@@ -1091,6 +1091,23 @@ def server_owner(server_id):
     return redirect(url_for("server_console", server_id=server_id) if still else url_for("servers"))
 
 
+@app.post("/servers/<int:server_id>/sleep")
+@needs("manage_servers")
+def server_sleep(server_id):
+    """Deep sleep: stopped, and its CPU and RAM are for others."""
+    srv, remote = load_server(server_id)
+    mode = {"owner": "owner", "admin": "admin", "wake": None}.get(request.form.get("mode"), 0)
+    if mode == 0:
+        abort(400)
+    try:
+        provisioning.sleep(srv, remote, mode)
+        db.audit(actor(), "server.sleep" if mode else "server.wake", f"#{server_id} {srv['name']}" + (f": {mode} can wake it" if mode else ""))
+        flash(f"{srv['name']} is in deep sleep. Its CPU and RAM are free for others." if mode else f"{srv['name']} is awake. You can start it now.", "ok")
+    except ProvisionError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_settings", server_id=server_id) + "#sleep")
+
+
 @app.post("/servers/<int:server_id>/page")
 @login_required
 def server_page_settings(server_id):
@@ -1150,7 +1167,13 @@ def api_server_action(server_id, action):
         abort(409, "This server is paused because it isn't paid for. It can start again after a payment.")
     extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action == "retry" else {}
     extra["public_host"] = provisioning.public_host(remote.hoster)
-    remote.action(action, **extra)
+    if srv["asleep"] and action != "stop" and not limits.sees_all(auth.current_user()):
+        try:
+            provisioning.wake(srv, remote.hoster, lambda: remote.action(action, **extra))
+        except ProvisionError as exc:
+            abort(409, str(exc))
+    else:
+        remote.action(action, **extra)
     db.audit(actor(), f"server.{action}", f"#{server_id} {srv['name']}")
     fleet.poll(remote.hoster)
     return jsonify(load_server(server_id)[0]["live"])
@@ -2080,11 +2103,20 @@ def admin_orders():
         "LEFT JOIN listings l ON l.id=o.listing_id ORDER BY o.id DESC LIMIT 200")))
 
 
-@app.post("/admin/orders/<int:order_id>/<any(approve, cancel, got, pause):action>")
+@app.post("/admin/orders/<int:order_id>/<any(approve, cancel, got, pause, sleep, wake):action>")
 @needs("manage_billing")
 def admin_order_action(order_id, action):
     if action == "cancel":
         cancel_order(order_id)
+    elif action in ("sleep", "wake"):
+        order = db.one("SELECT * FROM orders WHERE id=? AND status='reserved'", order_id) or abort(404)
+        mode = None if action == "wake" else "admin" if request.form.get("mode") == "admin" else "owner"
+        try:
+            subscriptions.set_sleep(order, mode)
+            db.audit(actor(), f"order.{action}", f"order {order_id}" + (f": {mode} can wake it" if mode else ""))
+            flash("This room is in deep sleep. Its CPU and RAM are free for others." if mode else "The whole room is reserved again.", "ok")
+        except ProvisionError as exc:
+            flash(str(exc), "error")
     elif action in ("got", "pause"):
         order = db.one("SELECT * FROM orders WHERE id=?", order_id) or abort(404)
         if subscriptions.describe(order)["can"].get(action):

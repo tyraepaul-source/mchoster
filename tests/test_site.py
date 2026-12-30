@@ -847,6 +847,37 @@ class Monthly(Paying):
         self.post(self.c, f"/orders/{oid}/keep")
         self.assertFalse(sub["cancel_at_period_end"])
 
+    def test_a_kept_room_in_deep_sleep(self):
+        oid, srv = self.started()
+        self.delete(srv)
+        self.user("root", "superadmin")
+        root, cap = self.client("root"), fleet._snap[self.hid]["capacity"]
+        size = {"vcpus": 2, "ram_gb": 4, "disk_gb": 10}
+        do = lambda action, **f: self.post(root, f"/admin/orders/{oid}/{action}", **f) and self.kept()
+        self.assertEqual(do("sleep"), {f"order-{oid}": size}, "its hoster is too old")
+        fleet.poll = lambda h: fleet._snap[h["id"]]
+        cap["sleep"] = True
+        self.assertEqual(do("sleep", mode="owner"), {f"order-{oid}": {"vcpus": 0, "ram_gb": 0, "disk_gb": 10}})
+        self.assertIn("in deep sleep", root.get("/admin/orders").text)
+        self.assertIn(f"/orders/{oid}/server", self.c.get("/servers").text)
+        cap["available_ram_gb"] = 3
+        self.assertEqual(do("wake")[f"order-{oid}"]["ram_gb"], 0, "somebody else has it now")
+        cap["available_ram_gb"] = 4
+        self.assertEqual(do("wake"), {f"order-{oid}": size})
+        do("sleep", mode="admin")
+        for page in ("/servers", "/orders"):
+            self.assertNotIn(f"/orders/{oid}/server", self.c.get(page).text)
+        self.assertIn("deep sleep", self.post(self.c, f"/orders/{oid}/server", name="again").text)
+        self.assertIsNone(db.one("SELECT 1 FROM servers"))
+        do("wake")
+        self.post(self.c, f"/orders/{oid}/server", name="again")
+        self.assertEqual(db.one("SELECT name, asleep FROM servers")["name"], "again")
+        # a server that slept keeps sleeping as a room
+        db.run("UPDATE servers SET asleep='admin'")
+        self.delete(db.one("SELECT * FROM servers"))
+        self.assertEqual(self.kept()[f"order-{oid}"]["vcpus"], 0)
+        self.assertEqual(self.post(self.c, f"/admin/orders/{oid}/wake").status_code, 403)
+
     def test_kept_room_ends_with_the_month(self):
         oid, srv = self.started()
         self.delete(srv)
@@ -1977,6 +2008,41 @@ class Access(Base):
         self.assertIn('<span class="who">full<', c.get("/servers").text)
         db.run("UPDATE users SET disabled=1 WHERE id=?", full)
         self.assertEqual(c.get("/servers").status_code, 302)
+
+    def test_deep_sleep(self):
+        gid = self.friends("ann", "ben")
+        fleet._snap[self.hid]["capacity"]["sleep"] = True
+        ann = self.client("ann")
+        self.assertTrue(self.new_server(ann, self.hid, "one", 8, 16))
+        row = lambda: db.one("SELECT * FROM servers WHERE name='one'")
+        sid = row()["id"]
+        live = {"status": "stopped", "error": None, "phase": None, "started_at": None, "live": {}, "sleep": ""}
+        fleet._snap[self.hid]["servers"][row()["hoster_server_id"]] = live
+        self.assertEqual(self.post(ann, f"/servers/{sid}/sleep", mode="owner").status_code, 403)
+        hosters.call = lambda h, m, p, *a, **k: self.sent.append((m, p)) or {"properties": {}}
+        self.assertEqual(["Put into deep sleep" in c.get(f"/servers/{sid}/settings").text for c in (ann, self.r)], [False, True])
+
+        def sleep(mode):
+            self.post(self.r, f"/servers/{sid}/sleep", mode=mode)
+            live["sleep"] = row()["asleep"]
+            return live["sleep"]
+        self.assertEqual(sleep("admin"), "admin")
+        now = ann.get(f"/api/servers/{sid}").json
+        self.assertEqual((now["label"], now["can"]["start"]), ("Deep sleep", False))
+        self.assertEqual((sleep("wake"), sleep("owner")), ("", "owner"))
+        self.assertTrue(ann.get(f"/api/servers/{sid}").json["can"]["start"])
+        # meanwhile it doesn't use up what the group has, and waking it needs that back
+        self.assertTrue(self.new_server(self.client("ben"), self.hid, "two", 2, 2))
+        r = self.post(ann, f"/api/servers/{sid}/start")
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("6 CPU threads left", r.json["error"])
+        db.run("DELETE FROM servers WHERE name='two'")
+        self.assertEqual(self.post(ann, f"/api/servers/{sid}/start").status_code, 200)
+        self.assertEqual(row()["asleep"], "")
+        self.assertFalse(self.new_server(ann, self.hid, "three", 1, 1))
+        db.run("UPDATE servers SET copy_kind='live', copy_of=1 WHERE id=?", sid)
+        live["sleep"] = ""
+        self.assertEqual(sleep("owner"), "")
 
     def test_homelab_is_admins_only(self):
         self.user("alice")

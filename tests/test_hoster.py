@@ -193,12 +193,51 @@ class Capacity(unittest.TestCase):
         self.assertIn("order-1", agent.capacity()["holds"])
         agent.create({"spec": spec, "hold": "order-1", "listing_id": 1})
         self.assertEqual((agent.capacity()["holds"], agent.capacity()["available_ram_gb"]), ({}, 4))
-        for wrong in (None, [], {"a": {}}, {"a": {"vcpus": 0, "ram_gb": 1, "disk_gb": 1}}):
+        for wrong in (None, [], {"a": {}}, {"a": {"vcpus": -1, "ram_gb": 1, "disk_gb": 1}}, {"a": {"vcpus": 1, "ram_gb": 1, "disk_gb": 0}}):
             with self.assertRaises(agent.ApiError):
                 agent.set_holds(wrong)
 
 
 class Size(Capacity):
+    def test_deep_sleep(self):
+        free = lambda: (agent.capacity()["available_threads"], agent.capacity()["available_ram_gb"])
+        self.addCleanup(setattr, agent, "in_background", agent.in_background)
+        agent.in_background = lambda rec, fn, *a: None
+        self.add("running", listing=1)
+        rec = next(iter(agent.SERVERS.values()))
+        rec.update(installed=True, spec={**rec["spec"], "preset": "paper"})
+        disk = agent.capacity()["available_disk_gb"]
+        agent.set_sleep(rec, "owner")
+        self.assertEqual((rec["status"], free()), ("stopping", (4, 16)), "not before it has stopped")
+        rec["status"] = "stopped"
+        self.assertEqual((free(), agent.capacity()["available_disk_gb"], agent.public(rec)["sleep"]), ((6, 24), disk, "owner"))
+        # starting it takes the room back, if it is there
+        agent.set_holds({"x": {"vcpus": 0, "ram_gb": 20, "disk_gb": 1}})
+        with self.assertRaisesRegex(agent.ApiError, "enough room to wake it"):
+            agent.action(rec, "start", {})
+        with self.assertRaises(agent.ApiError):
+            agent.set_sleep(rec, None)
+        self.assertEqual((rec["status"], rec["sleep"]), ("stopped", "owner"))
+        agent.start_everything()
+        self.assertEqual(rec["status"], "stopped", "not with the machine")
+        agent.set_holds({})
+        agent.action(rec, "start", {})
+        self.assertEqual((rec["status"], rec["sleep"], free()), ("starting", None, (4, 16)))
+        # only an admin
+        rec["status"] = "eula"
+        agent.set_sleep(rec, "admin")
+        for name in ("eula", "start"):
+            with self.assertRaisesRegex(agent.ApiError, "only an admin"):
+                agent.action(rec, name, {})
+        agent.set_sleep(rec, None)
+        self.assertEqual(free(), (4, 16))
+        for status in ("provisioning", "fixing", "copying"):
+            rec["status"] = status
+            with self.assertRaises(agent.ApiError):
+                agent.set_sleep(rec, "owner")
+        with self.assertRaises(agent.ApiError):
+            agent.set_sleep(rec, "x")
+
     def test_another_size(self):
         self.add("stopped", listing=1)
         self.add("running")

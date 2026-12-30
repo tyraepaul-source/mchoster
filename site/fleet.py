@@ -80,6 +80,8 @@ def poll(hoster) -> dict:
             if (pack := spec.get("modpack")) and row["preset"] == "modpack" and pack != json.loads(row["modpack"] or "null"):
                 db.run("UPDATE servers SET modpack=? WHERE id=? AND hoster_server_id=?", json.dumps(pack), row["id"],
                        row["hoster_server_id"])         # it was updated, see packs.py there
+            if live.get("sleep", row["asleep"]) != row["asleep"]:
+                db.run("UPDATE servers SET asleep=? WHERE id=? AND hoster_server_id=?", live["sleep"], row["id"], row["hoster_server_id"])
             size = tuple(spec.get(k) or row[k] for k in ("vcpus", "ram_gb", "disk_gb"))
             if size != (row["vcpus"], row["ram_gb"], row["disk_gb"]):
                 db.run("UPDATE servers SET vcpus=?, ram_gb=?, disk_gb=? WHERE id=? AND hoster_server_id=?", *size, row["id"],
@@ -151,11 +153,15 @@ def describe(srv) -> dict:
         error = "The hoster has no record of this server, so there is nothing to start. " \
                 "You can remove the entry."
     label, tone, busy = STATUS.get(status, (status, "off", False))
+    asleep = (live.get("sleep") or "") if live and status in ("stopped", "crashed", "eula", "error") else ""
+    if asleep:
+        label, tone, busy = "Deep sleep", "off", False
+    wakes = asleep != "admin"
     players = numbers.get("players")
     ram = srv["ram_gb"] * 1024 ** 3
     disk = srv["disk_gb"] * 1024 ** 3
     return {
-        "id": srv["id"], "status": status, "label": label, "tone": tone, "busy": busy,
+        "id": srv["id"], "status": status, "asleep": asleep, "label": label, "tone": tone, "busy": busy,
         "error": error, "phase": phase, "started_at": started,
         "players": players, "job": live.get("job") if live else None,
         "waiting": waiting(srv, live) if live and status == "running" else None,
@@ -167,11 +173,11 @@ def describe(srv) -> dict:
         "disk": round(100 * numbers["disk_bytes"] / disk) if "disk_bytes" in numbers else None,
         "disk_bytes": numbers.get("disk_bytes"),
         "can": {
-            "start": status in ("stopped", "crashed"),
+            "start": status in ("stopped", "crashed") and wakes,
             "stop": status in ("starting", "running", "fixing"),
             "restart": status == "running",
-            "retry": status == "error", "eula": status == "eula",
-            "fix": status == "crashed" and srv["preset"] not in WITHOUT_MODS,
+            "retry": status == "error" and wakes, "eula": status == "eula" and wakes,
+            "fix": status == "crashed" and wakes and srv["preset"] not in WITHOUT_MODS,
             "command": status in ("starting", "running"),
             "duplicate": status in ("starting", "running", "stopped", "crashed"),
         },

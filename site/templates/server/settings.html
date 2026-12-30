@@ -1,5 +1,5 @@
 {% extends "server/_layout.html" %}
-{% from "_ui.html" import icon, confirm, csrf_field with context %}
+{% from "_ui.html" import icon, confirm, csrf_field, sleep_choice with context %}
 {% block tab %}
 {% if may('settings') %}<form class="card" method="post" action="{{ url_for('server_rename', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Name</h2><p>Only shown on this site. Players see the message in the server list instead.</p></header>
@@ -150,6 +150,17 @@
   {% if srv.listing_id %}<p class="hint">This server belongs to a plan. What the customer pays stays the same.</p>{% endif %}
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Change size</button></div>
 </form></dialog>
+{% endif %}
+{% if 'manage_servers' in perms and may('power') and srv.live.status not in ('missing', 'unreachable') and not srv.copy_kind and not follower %}
+<section class="card" id="sleep">
+  <header><h2>Deep sleep</h2><p>{% if srv.asleep %}This server is in deep sleep. Its CPU and RAM are free for others, and its files are kept. {{ 'Only an admin can wake it.' if srv.asleep == 'admin' else 'Its owner can wake it by starting it.' }}{% else %}Stops the server and frees its {{ srv.vcpus|threads|replace("thread", "CPU thread") }} and {{ srv.ram_gb }} GB of RAM for others{{ ', which are otherwise kept for the customer even while it is stopped' if srv.listing_id }}. Its files and disk space stay.{% endif %}</p>
+    {% if srv.asleep %}<form method="post" style="padding:0" action="{{ url_for('server_sleep', server_id=srv.id) }}">{{ csrf_field() }}<input type="hidden" name="mode" value="wake"><button class="btn">{{ icon('sun') }}Wake it up</button></form>
+    {% else %}<button type="button" class="btn" data-open="deep-sleep">{{ icon('moon') }}Put into deep sleep</button>{% endif %}</header>
+</section>
+{% if not srv.asleep %}<dialog id="deep-sleep" class="mid"><form method="post" action="{{ url_for('server_sleep', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Put {{ srv.name }} into deep sleep?</h2><p>{% if srv.live.status in ('starting', 'running') %}It is stopped right away, and players are disconnected. {% endif %}Others can then take its CPU and RAM, so waking it only works while the machine has room for it.{% if srv.listing_id %} What the customer pays stays the same.{% endif %}</p></header>
+  {{ sleep_choice('By starting it, if there is room at that moment', 'Starting it is blocked until you wake it here') }}
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Put into deep sleep</button></div></form></dialog>{% endif %}
 {% endif %}
 {% if hosters %}
 <section class="card">
