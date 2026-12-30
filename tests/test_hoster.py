@@ -889,7 +889,7 @@ class PackUpdates(Capacity):
         self.assertEqual((self.base / "before-update/config/c.txt").read_text(), "my own")
         self.assertEqual((self.base / "server.properties").read_text(), "motd=hi\n")
         self.assertEqual((self.base / "world/level.dat").read_text(), "world")
-        self.assertEqual(plan["count"], {"added": 1, "updated": 1, "removed": 1})
+        self.assertEqual(plan["count"], {"added": 1, "updated": 1, "removed": 1, "off": 0})
         self.assertEqual(plan["notes"], ["Left out, because they were deleted from this server: Deleted"])
         self.assertEqual([p for p in os.listdir(self.base) if p.startswith(".mchoster")], [])
         self.assertEqual([p["loader_version"] for p in self.rec["packs"]], ["1", "2"])
@@ -943,6 +943,122 @@ class PackUpdates(Capacity):
             if not cut:
                 return
         self.fail("never got through")
+
+    def switched(self, world="new", mc="1.20.1", loader="forge", name="Q", **files):
+        """What moving the server from old_and_new() to an uploaded pack comes to."""
+        for folder in ("mods", "mods-disabled"):
+            shutil.rmtree(self.base / folder, ignore_errors=True)
+        self.old_and_new()
+        self.text("server.properties", "motd=hi\nlevel-type=skylands\\:islands\n")
+        uploads = Path(self.tmp.name, "up")
+        uploads.mkdir(exist_ok=True)
+        with zipfile.ZipFile(uploads / f"{'a' * 24}.zip", "w") as z:
+            z.writestr("modrinth.index.json", json.dumps({"name": name, "versionId": "5", "files": [], "dependencies": {
+                "minecraft": mc, {"fabric": "fabric-loader"}.get(loader, loader): "47"}}))
+            for m, v in (("same", "1.0.0"), ("off", "1.0.0"), ("deleted", "1.0.0"), ("quests", "1.0.0")):
+                z.write(self.jar(Path(self.tmp.name, "made"), m, v), f"overrides/mods/{m}-{v}.jar")
+            for path, text in {"config/a.txt": "q", "config/b.txt": "old", "world/icon.txt": "q", **files}.items():
+                z.writestr(f"overrides/{path}", text)
+        self.addCleanup(setattr, presets, "put_loader", presets.put_loader)
+
+        def put_loader(spec, folder, say, run_java):
+            if run_java:
+                self.text(f"libraries/{spec['loader']}-{spec['version']}", "x", folder)
+                spec.update(java=17, launch=["@run"], flags=[])
+        presets.put_loader = put_loader
+        work = packs.stage(self.rec)
+        return work, packs.prepare_pack(self.rec, {"source": "upload", "name": "f", "upload_id": "a" * 24}, work, lambda t: None,
+                                        lambda *a: None, uploads, None, {"world": world})
+
+    def test_switching_to_another_pack(self):
+        self.text("libraries/old", "x")
+        work, plan = self.switched()
+        packs.apply(self.rec, plan, work, agent.update)
+        self.text("world/level.dat", "made while testing")
+        packs.commit(self.rec, plan, agent.update)
+        self.assertEqual(self.names("mods"), ["deleted-1.0.0", "off-1.0.0", "quests-1.0.0", "same-1.0.0"])
+        self.assertEqual(self.names("mods-disabled"), ["mine-1.0.0"])
+        self.assertEqual(self.rec["packfix"]["reasons"]["mine-1.0.0.jar"], "not part of the modpack")
+        self.assertEqual([(self.base / f"config/{f}.txt").read_text() for f in "ab"], ["q", "old"])
+        self.assertEqual([(self.base / f"config/{f}.txt").exists() for f in ("c", "gone")], [False, False])
+        self.assertEqual({f.name: f.read_text() for f in (self.base / "before-update/config").iterdir()}, {"b.txt": "my own", "c.txt": "my own"})
+        self.assertEqual({f.name: f.read_text() for f in (self.base / "world").iterdir()}, {"icon.txt": "q", "level.dat": "made while testing"})
+        self.assertEqual((self.base / "world-old/level.dat").read_text(), "world")
+        self.assertEqual(os.listdir(self.base / "libraries"), ["forge-1.20.1"])
+        self.assertEqual(presets.parse_properties((self.base / "server.properties").read_text())["level-type"], "minecraft:normal", "its mod is gone")
+        spec = self.rec["spec"]
+        self.assertEqual((spec["version"], spec["loader"], spec["loader_version"], spec["java"], spec["modpack"]["name"]), ("1.20.1", "forge", "47", 17, "Q"))
+        self.assertEqual([(p["version"], p["loader"]) for p in self.rec["packs"]], [("1.21.1", "fabric"), ("1.20.1", "forge")])
+
+    def test_what_happens_to_the_world(self):
+        with self.assertRaisesRegex(presets.InstallError, "can't go back"):
+            self.switched("keep")
+        work, plan = self.switched("keep", mc="1.21.4")
+        self.assertIsNone(plan.get("world"))
+        self.assertFalse([to for _, to in plan["put"] if to.startswith("world/") or to == "server.properties"])
+        # the pack's own kind of world, but only for a new one
+        work, plan = self.switched("new", **{"server.properties": "motd=pack\nlevel-type=q\\:sky\nallow-flight=true\n"})
+        got = presets.parse_properties((work / "world/server.properties").read_text())
+        self.assertEqual((got["motd"], got["level-type"], got["allow-flight"]), ("hi", "q:sky", "true"))
+        # another version of the same pack keeps what its owner did
+        self.rec["spec"]["modpack"]["name"] = "q"
+        work, plan = self.switched("keep", mc="1.21.1", loader="fabric")
+        self.assertEqual((plan["off"], plan["count"]["off"]), ([], 0))
+        self.assertTrue(any("Deleted" in n for n in plan["notes"]))
+        work, plan = self.switched("keep", mc="1.21.4", loader="fabric")
+        self.assertEqual(plan["off"], ["mine-1.0.0.jar"])
+
+    def test_a_switch_is_undone_wherever_it_was_cut_short(self):
+        work, plan = self.switched()
+        before, spec, keep = self.snap(), json.dumps(self.rec["spec"]), work.with_name("keep")
+        shutil.copytree(work, keep)
+        for stop in range(80):
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.copytree(keep, work)
+            real, left = safefs.move, [stop]
+
+            def move(*a, **k):
+                if not left[0]:
+                    raise KeyboardInterrupt
+                left[0] -= 1
+                return real(*a, **k)
+            safefs.move = move
+            try:
+                packs.apply(self.rec, plan, work, agent.update)
+                cut = False
+                self.text("world/level.dat", "made while testing")
+                self.text("server.properties", (self.base / "server.properties").read_text())
+            except KeyboardInterrupt:
+                cut = True
+            finally:
+                safefs.move = real
+            for again in range(40):
+                left = [again]
+                safefs.move = move
+                try:
+                    packs.roll_back(self.rec, agent.update)
+                    break
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    safefs.move = real
+            self.assertEqual({k: v for k, v in self.snap().items() if not k.startswith("before-update/")}, before, stop)
+            self.assertEqual(json.dumps(self.rec["spec"]), spec)
+            if not cut:
+                return
+        self.fail("never got through")
+
+    def test_which_pack_it_might_be(self):
+        self.assertEqual(packs.hints(self.rec), {})
+        self.text("config/bcc-common.toml", '[general]\n\tmodpackProjectID = 925200\n\tmodpackName = "ATM 10"\n\tmodpackVersion = "2.31"\n')
+        self.assertEqual(packs.hints(self.rec)["marks"], {"project": "925200", "name": "ATM 10", "version_name": "2.31"})
+        self.text("config/bcc-common.toml", 'modpackProjectID = 0\nmodpackName = "CHANGE_ME"\nmodpackVersion = "CHANGE_ME"\n')
+        self.assertEqual(packs.hints(self.rec), {})
+        self.rec["spec"].update(preset="fabric", modpack=None)
+        packs.declare(self.rec, {"source": "modrinth", "project": "P", "version": "V", "name": "N", "url": "u"}, agent.update)
+        self.assertEqual((self.rec["spec"]["preset"], self.rec["spec"]["modpack"]["project"]), ("modpack", "P"))
+        packs.go_back(self.rec["spec"], {k: v for k, v in packs.at_time(self.rec, 5).items() if k != "at"})
+        self.assertEqual((self.rec["spec"]["preset"], self.rec["spec"]["modpack"]), ("fabric", None))
 
     def test_unknown_origin_removes_nothing(self):
         work, plan = self.old_and_new()

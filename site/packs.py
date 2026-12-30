@@ -331,3 +331,99 @@ def _make(srv, remote, kind, job):
 def file_name(srv, kind) -> str:
     name = re.sub(r"[^\w\- ]+", "", srv["name"], flags=re.ASCII).strip()[:60] or "modpack"
     return f"{name}.{'mrpack' if kind == 'modrinth' else 'zip'}"
+
+
+# ------------------------------------------------------ which pack it is, and others
+
+def runs(srv) -> dict:
+    """What is known for sure: {"source", "project", "version", "name", "version_name"}, or {}."""
+    pack = json.loads(srv["modpack"] or "{}") if srv["preset"] == "modpack" else {}
+    return pack or {}
+
+
+def guess(srv, remote) -> dict | None:
+    """Which public pack a server seems to run that was uploaded or imported. `sure`: by the file
+    itself. `version` is None if that can't be told."""
+    hints = remote.pack_hints()
+    tries = [lambda: _by_file(hints), lambda: _by_marks(srv, hints.get("marks") or {}), lambda: _by_name(srv, hints)]
+    for one in tries:
+        try:
+            if found := one():
+                return found
+        except (PackError, KeyError, ValueError, TypeError, StopIteration):
+            continue                                 # the next one may know
+    return None
+
+
+def _by_file(hints):
+    if hints.get("sha1"):
+        for v in _get(f"{MODRINTH}/version_files", body={"hashes": [hints["sha1"]], "algorithm": "sha1"}).values():
+            return {**modpacks.about("modrinth", v["project_id"]), "version": v["id"], "version_name": v["version_number"], "sure": True}
+    if hints.get("print") and modpacks.curseforge_enabled():
+        for m in _cf("/fingerprints/432", {"fingerprints": [hints["print"]]})["exactMatches"]:
+            f = m["file"]
+            return {**modpacks.about("curseforge", str(f["modId"])), "version": str(f.get("parentProjectFileId") or f["id"]),
+                    "version_name": f["displayName"], "sure": True}
+    return None
+
+
+def _which(srv, about, said) -> dict:
+    """The version somebody wrote down as `said`, if exactly one for this Minecraft version fits."""
+    said = str(said or "").strip().lower().lstrip("v")
+    pattern = re.compile(rf"(?<![\d.]){re.escape(said)}(?![\d]|\.\d)")
+    fits = [v for v in modpacks.versions(about["source"], about["project"], every=True)
+            if said and pattern.search(v["name"].lower()) and (not v["games"] or srv["version"] in v["games"])]
+    one = fits[0] if len(fits) == 1 else None
+    return {**about, "version": one and one["id"], "version_name": one["name"] if one else str(said), "sure": False}
+
+
+def _by_marks(srv, marks):
+    if marks.get("project") and modpacks.curseforge_enabled():
+        return _which(srv, modpacks.about("curseforge", marks["project"]), marks.get("version_name"))
+    return _named_like(srv, marks.get("name"), marks.get("version_name"))
+
+
+def _by_name(srv, hints):
+    named, now = hints.get("named") or {}, runs(srv)
+    return _named_like(srv, named.get("name") or now.get("name"), named.get("version_name") or now.get("version_name"))
+
+
+def _named_like(srv, name, version):
+    plain = lambda text: re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+    if len(plain(name)) < 4:                         # too little to go by
+        return None
+    for source in ("modrinth", *(["curseforge"] if modpacks.curseforge_enabled() else [])):
+        for p in modpacks.search(source, name)["packs"]:
+            if plain(p["name"]) == plain(name):
+                return _which(srv, modpacks.about(source, p["id"]), version)
+    return None
+
+
+_guessed: dict[tuple, tuple] = {}
+
+
+def standing(srv, remote) -> dict:
+    """What the Modpack card shows: the pack with all its versions, or a guess."""
+    now, out = runs(srv), {"now": None, "guess": None, "versions": [], "problem": None}
+    if now:
+        out["now"] = {**{k: now.get(k) for k in ("source", "project", "version", "name", "version_name")}, "icon": None, "page": None}
+    if now.get("source") in ("modrinth", "curseforge") and now.get("project"):
+        try:
+            out["now"].update({k: v for k, v in modpacks.about(now["source"], str(now["project"])).items() if k in ("icon", "page")})
+            out["versions"] = modpacks.versions(now["source"], str(now["project"]), every=True)
+        except (PackError, KeyError, ValueError, TypeError) as exc:
+            out["problem"] = f"Its versions can't be looked up right now: {exc}" if isinstance(exc, PackError) else "Its versions can't be looked up right now."
+        return out
+    key = (srv["id"], srv["modpack"], srv["version"])
+    at, found = _guessed.get(key, (0, None))
+    if time.time() - at > 600:
+        found = guess(srv, remote)
+        _guessed[key] = (time.time(), found)
+    out["guess"] = found
+    return out
+
+
+def fits(srv, version: dict) -> bool:
+    """Whether a server can be running this version."""
+    return (not version["games"] or srv["version"] in version["games"]) and (
+        not version["loaders"] or bool(set(version["loaders"]) & set(loaders(loader_of(srv), srv["version"]))))

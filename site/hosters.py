@@ -196,6 +196,12 @@ class Remote:
     def update_pack(self, **wishes):
         return self._call("POST", "/pack-update", body=wishes, timeout=60)
 
+    def pack_hints(self):
+        return self._call("GET", "/pack-hints", timeout=60)
+
+    def pack_is(self, pack):
+        return self._call("POST", "/pack-is", body={"modpack": pack})
+
     def players_pack(self):
         return self._call("GET", "/players-pack", timeout=60)
 

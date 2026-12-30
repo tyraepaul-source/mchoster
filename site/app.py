@@ -145,7 +145,7 @@ def _csrf():
 # makes sure that nothing about a server is missing here.
 NEEDS = {name: tuple(actions.split()) for actions, names in {
     "files": "server_files api_files api_file api_file_piece api_folder api_folder_zip folder_zip api_file_move api_unzip",
-    "mods": "server_mods api_mods api_pack api_players_pack players_pack api_server_pack server_pack server_plugins "
+    "mods": "server_mods api_mods api_pack api_modpack api_players_pack players_pack api_server_pack server_pack server_plugins "
             "api_plugins api_plugin_search api_plugin_install "
             "server_datapacks api_datapacks api_datapack_search api_datapack_install api_datapack_upload api_datapack_textures",
     "settings": "api_software server_rename server_page_settings server_properties server_managed_files",
@@ -641,6 +641,61 @@ def api_pack(server_id):
     return jsonify(ok=True)
 
 
+@app.route("/api/servers/<int:server_id>/modpack", methods=["GET", "POST"])
+@login_required
+def api_modpack(server_id):
+    """Which modpack a server runs. POST moves it to another version or another pack, or with
+    `is` only notes which one it is."""
+    srv, remote = modded_server(server_id)
+    f = request.form
+    problem = "It has a live copy. Unlink that first." if copies.live_copy(server_id) else \
+        "This is a copy that isn't finished or unlinked yet." if srv["copy_kind"] else \
+        f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first." \
+        if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("switch") else None
+    if request.method == "GET":
+        return jsonify(**(packs.standing(srv, remote) if not problem else {"now": packs.runs(srv) or None, "guess": None, "versions": []}),
+                       blocked=problem, backup=srv["backups"] != 0)
+    if problem:
+        return jsonify(error=problem), 409
+    if srv["live"]["job"] or srv["live"]["status"] not in ("running", "stopped", "crashed"):
+        return jsonify(error="The server is busy, or hasn't been started yet. Try again in a moment."), 409
+    source, upload, hint = f.get("pack_source", ""), request.files.get("pack_file"), {}
+    if source == "upload":
+        if not upload or not upload.filename:
+            return jsonify(error="Choose the pack's file."), 409
+        try:
+            pack = uploaded_pack(remote.hoster, upload)
+        except ProvisionError as exc:
+            return jsonify(error=str(exc)), 409
+        hint, pack = {"version": pack["version"], "loader": pack["loader"]}, pack["modpack"]
+    elif source in ("modrinth", "curseforge"):
+        try:
+            version = next(v for v in modpacks.versions(source, f.get("pack_project", ""), every=True) if v["id"] == f.get("pack_version"))
+        except (StopIteration, ValueError):
+            return jsonify(error="Pick a modpack and a version."), 409
+        pack = modpacks.resolve(source, f["pack_project"], version["id"])
+        if f.get("is"):
+            if not packs.fits(srv, version):
+                return jsonify(error=f"That version is for Minecraft {version['mc']} ({version['loader'] or 'unknown loader'}), so it can't be "
+                                     "what this server runs."), 409
+            remote.pack_is(pack)
+            fleet.poll(remote.hoster)
+            db.audit(actor(), "pack.is", f"#{server_id} {srv['name']}: {pack['name']} {pack['version_name']}")
+            return jsonify(ok=True)
+        # Only for packs that don't say it themselves.
+        hint = {"version": version["games"][0] if len(version["games"]) == 1 else "",
+                "loader": version["loaders"][0] if len(version["loaders"]) == 1 else ""}
+    else:
+        return jsonify(error="Pick a modpack and a version."), 409
+    if f.get("world") not in ("keep", "new"):
+        return jsonify(error="Choose what happens to the world."), 409
+    remote.update_pack(modpack=pack, switch={"world": f["world"], **hint}, keep=srv["backups"],
+                       backup=bool(f.get("backup")) and srv["backups"] != 0, curseforge_key=site_cfg.get("curseforge_key") or None)
+    fleet.poll(remote.hoster)
+    db.audit(actor(), "pack.switch", f"#{server_id} {srv['name']}: {pack['name']} {pack.get('version_name', '')}".strip() + f", {f['world']} world")
+    return jsonify(ok=True)
+
+
 @app.get("/api/servers/<int:server_id>/players-pack")
 @login_required
 def api_players_pack(server_id):
@@ -931,7 +986,7 @@ def server_settings(server_id):
     hosters = []
     if has_perm("manage_servers") and auth.can("create") and srv["live"]["can"].get("duplicate") and not srv["copy_kind"]:
         hosters = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
-    return render_template("server/settings.html", srv=srv, tab="settings", main=main, more=more,
+    return render_template("server/settings.html", srv=srv, tab="settings", curseforge=modpacks.curseforge_enabled(), main=main, more=more,
                            hosters=hosters, plan=backups.settings(srv), every=backups.EVERY,
                            may_delete=limits.may_delete(auth.current_user(), srv) and not (g.real and ordered(server_id)), resizing=resizing(srv, remote.hoster),
                            may_allow=has_perm("manage_servers"), may_allow_site=limits.sees_all(auth.current_user()),
@@ -1585,7 +1640,7 @@ def api_modpacks():
 def api_modpack_versions():
     try:
         return jsonify(versions=modpacks.versions(request.args.get("source", "modrinth"),
-                                                  request.args.get("project", "")))
+                                                  request.args.get("project", ""), every=bool(request.args.get("all"))))
     except ValueError:
         abort(400)
 

@@ -148,6 +148,19 @@ really takes.
 
 To change a server's CPU, RAM or disk later, use **Settings > Size** on the server. Changing CPU or RAM restarts it.
 
+## Switching modpacks
+
+**Settings > Modpack** on a modded server shows which modpack it runs, and moves it to any other version of it or to a different one, from
+Modrinth, CurseForge or a file. That can change the Minecraft version and the loader too. The new files are test-started, and if that
+fails, everything is put back.
+
+- The world can stay, or be set aside in a folder like `world-old` for a new one. With another pack, what its mods added to the
+  world is gone for good, and a world never goes to an older Minecraft version.
+- The old pack's mods are removed, and mods you added yourself are turned off. Settings files you changed are kept in `before-update`.
+- Going back to a backup from before the switch also brings back the old pack, loader and Minecraft version.
+- Packs that were uploaded or imported are recognised by the file, by what they say in the settings of Better Compatibility Checker, or by name.
+  You confirm it once, and can correct it.
+
 ## Colors and funny mode
 
 **Settings > Colors** changes the site's colors for everyone. **Funny mode**, in the same place, is off unless you turn it on. Buttons
@@ -211,7 +224,7 @@ can press **Back up now**. Backups made by hand are never replaced automatically
 
 **New server** next to a backup makes a second server from it. You get the page for a new server with everything filled in,
 and choose its size and hoster as usual. Customers choose a plan instead. The site fetches the backup right away, so it
-needs room for it until the new server has it. A server made from a modpack's backup keeps the mods, but no longer follows the pack.
+needs room for it until the new server has it. A server made from a modpack's backup keeps the mods. Tell it which pack that is under **Settings > Modpack**.
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded

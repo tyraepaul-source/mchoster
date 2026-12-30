@@ -55,6 +55,7 @@ class Base(unittest.TestCase):
         self.sent = []
         self.addCleanup(setattr, hosters, "call", hosters.call)
         self.addCleanup(setattr, fleet, "poll", fleet.poll)
+        self.real_poll = fleet.poll
         hosters.call = lambda h, m, p, *a, **k: self.sent.append((m, p)) or {}
         fleet.poll = lambda h: fleet._snap.get(h["id"], {"ok": False, "error": "x"})
 
@@ -294,6 +295,98 @@ class ModUpdates(Base):
 
     def test_versions_of_the_pack(self):
         self.assertEqual(packs.newer_packs(self.srv), {"versions": [{"id": "11", "name": "v11", "steady": True}], "other": ["1.21.4"]})
+
+
+class SwitchingPacks(Base):
+    def setUp(self):
+        super().setUp()
+        self.hid = self.hoster(switch=True)
+        pack = {"source": "modrinth", "project": "P1", "version": "a", "name": "One", "version_name": "1.0", "url": "u"}
+        self.sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, loader, version, modpack, vcpus, ram_gb, "
+                          "disk_gb, status, backups, created_at) VALUES (?,?,'srv_x','s','modpack','fabric','1.21.1',?,4,4,9,'stopped',2,"
+                          "'2020-01-01 00:00:00')", self.user("a"), self.hid, json.dumps(pack)).lastrowid
+        self.live = {"status": "stopped", "error": None, "phase": None, "started_at": None, "live": {}}
+        fleet._snap[self.hid]["servers"]["srv_x"] = self.live
+        self.hints = {}
+        hosters.call = lambda h, m, p, q=None, body=None, **k: self.sent.append((p.rpartition("/")[2], body)) or {"properties": {}, **self.hints}
+        v = lambda i, n, mc, loader="fabric": {"id": i, "version_number": n, "game_versions": [mc], "loaders": [loader], "version_type": "release",
+            "date_published": i, "files": [{"filename": "x.mrpack", "primary": True, "url": f"https://cdn.modrinth.com/{i}", "hashes": {"sha1": i}}]}
+        rows = {"P1": [v("b", "2.0", "1.21.4"), v("a", "1.0", "1.21.1")], "P2": [v("c", "7.10", "1.21.1"), v("d", "7.1", "1.21.1"), v("e", "7.1", "1.20.1", "forge")]}
+
+        def get(url, headers=None, body=None, ttl=0):
+            if url.endswith("/version_files"):
+                return {"abc": {**rows["P2"][0], "project_id": "P2"}} if body["hashes"] == ["abc"] else {}
+            if "/search?" in url:
+                return {"hits": [{"project_id": p, "title": t, "description": "", "downloads": 1} for p, t in (("P1", "One"), ("P2", "Two Towers"))]}
+            pid = url.split("/project/")[1].split("/")[0]
+            return rows[pid] if url.endswith("/version") else {"id": pid, "title": {"P1": "One", "P2": "Two Towers"}[pid], "project_type": "modpack", "slug": pid.lower(), "icon_url": None}
+        for module in (packs, modpacks):
+            self.addCleanup(setattr, module, "_get", module._get)
+            module._get = get
+        packs._guessed.clear()
+        self.c, self.url = self.client("a"), f"/api/servers/{self.sid}/modpack"
+
+    def last(self, what):
+        return next((b for p, b in reversed(self.sent) if p == what), None)
+
+    def test_the_pack_it_is_on(self):
+        got = self.c.get(self.url).json
+        self.assertEqual((got["now"]["name"], got["now"]["version"], got["now"]["page"]), ("One", "a", "https://modrinth.com/modpack/p1"))
+        self.assertEqual([v["id"] for v in got["versions"]], ["b", "a"])
+        self.assertIn('id="modpack"', self.c.get(f"/servers/{self.sid}/settings").text)
+        db.run("UPDATE servers SET preset='paper' WHERE id=?", self.sid)
+        self.assertNotIn('id="modpack"', self.c.get(f"/servers/{self.sid}/settings").text)
+        self.assertEqual(self.c.get(self.url).status_code, 404)
+
+    def test_switching(self):
+        form = dict(pack_source="modrinth", pack_project="P2", pack_version="e", backup=1)
+        self.assertIn("world", self.post(self.c, self.url, **form).json["error"])
+        self.assertIsNone(self.last("pack-update"))
+        self.assertEqual(self.post(self.c, self.url, world="new", **form).status_code, 200)
+        sent = self.last("pack-update")
+        self.assertEqual((sent["modpack"]["name"], sent["modpack"]["url"], sent["switch"], sent["backup"], sent["keep"]), (
+            "Two Towers", "https://cdn.modrinth.com/e", {"world": "new", "version": "1.20.1", "loader": "forge"}, True, 2))
+        for bad in (dict(pack_version="zzz"), dict(pack_source="x"), dict(pack_source="upload")):
+            self.assertEqual(self.post(self.c, self.url, **{**form, "world": "new", **bad}).status_code, 409, bad)
+        self.live["status"] = "starting"
+        self.assertEqual(self.post(self.c, self.url, world="new", **form).status_code, 409)
+        self.live["status"] = "stopped"
+        fleet._snap[self.hid]["capacity"]["switch"] = False
+        self.assertIn("older version", self.post(self.c, self.url, world="new", **form).json["error"])
+        self.user("b")
+        self.assertEqual(self.post(self.client("b"), self.url, world="new", **form).status_code, 404)
+
+    def test_recognised_from_what_is_there(self):
+        db.run("UPDATE servers SET preset='fabric', modpack='' WHERE id=?", self.sid)
+
+        def guess(**hints):
+            self.hints = hints
+            packs._guessed.clear()
+            got = self.c.get(self.url).json
+            return got["now"], got["guess"] and (got["guess"]["name"], got["guess"]["version"], got["guess"]["sure"])
+        self.assertEqual(guess(), (None, None))
+        self.assertEqual(guess(sha1="abc"), (None, ("Two Towers", "c", True)))
+        # 7.1 isn't 7.10, nor the 7.1 for another Minecraft version
+        self.assertEqual(guess(marks={"name": "two towers!", "version_name": "7.1"}), (None, ("Two Towers", "d", False)))
+        self.assertEqual(guess(named={"name": "Two Towers", "version_name": "9"}), (None, ("Two Towers", None, False)))
+        self.assertEqual(guess(named={"name": "Two"}), (None, None))
+        say = lambda v: self.post(self.c, self.url, **{"is": 1, "pack_source": "modrinth", "pack_project": "P2", "pack_version": v})
+        self.assertEqual(say("e").status_code, 409, "for another Minecraft version")
+        self.assertIsNone(self.last("pack-is"))
+        self.assertEqual(say("d").status_code, 200)
+        self.assertEqual(self.last("pack-is")["modpack"]["version"], "d")
+
+    def test_the_site_notices(self):
+        spec = {"preset": "modpack", "modpack": {"name": "Two Towers"}, "version": "1.20.1", "loader": "forge", "loader_version": "47"}
+        db.run("UPDATE servers SET preset='fabric', modpack='' WHERE id=?", self.sid)
+        self.addCleanup(setattr, hosters, "overview", hosters.overview)
+        hosters.overview = lambda *a, **k: {"capacity": dict(CAP), "servers": [{**self.live, "id": "srv_x", "host_port": 1, "spec": spec}]}
+        row = lambda: tuple(db.one("SELECT preset, version, loader, modpack FROM servers WHERE id=?", self.sid))
+        self.real_poll(db.one("SELECT * FROM hosters WHERE id=?", self.hid))
+        self.assertEqual(row(), ("modpack", "1.20.1", "forge", '{"name": "Two Towers"}'))
+        spec.update(preset="fabric", modpack=None, loader="fabric")
+        self.real_poll(db.one("SELECT * FROM hosters WHERE id=?", self.hid))
+        self.assertEqual(row()[::3], ("fabric", ""))
 
 
 class Backups(Base):

@@ -155,22 +155,51 @@ def search(source: str, text: str) -> dict:
                        "icon": m.get("icon_url"), "downloads": m["downloads"]} for m in rows]}
 
 
-def versions(source: str, project: str) -> list[dict]:
+def _all_files(project) -> list:
+    """Big packs have a hundred versions and more, and somebody may be on an old one."""
+    out = []
+    for at in range(0, 400, 50):
+        out += (rows := _cf(f"/mods/{int(project)}/files", pageSize=50, index=at))
+        if len(rows) < 50:
+            break
+    return out
+
+
+def versions(source: str, project: str, every=False) -> list[dict]:
+    """Newest first. `games` and `loaders` are for programs, `mc` and `loader` for people."""
     if source == "curseforge":
         out = []
-        for f in _cf(f"/mods/{int(project)}/files", pageSize=50):
+        for f in _all_files(project) if every else _cf(f"/mods/{int(project)}/files", pageSize=50):
             if f.get("isServerPack"):
                 continue
             tags = f.get("gameVersions", [])
             out.append({"id": str(f["id"]), "name": f["displayName"],
                         "client_only": not f.get("serverPackFileId"),
                         "mc": ", ".join(t for t in tags if re.match(r"\d", t)),
-                        "loader": ", ".join(t for t in tags if t in CF_LOADERS)})
-        return out
+                        "loader": ", ".join(t for t in tags if t in CF_LOADERS), "steady": f.get("releaseType", 1) == 1,
+                        "at": f.get("fileDate") or "", "games": [t for t in tags if re.fullmatch(r"\d+(\.\d+)+", t)],
+                        "loaders": [t.lower() for t in tags if t in CF_LOADERS]})
+        return sorted(out, key=lambda v: v["at"], reverse=True)
     rows = _get(f"{MODRINTH}/project/{quote(project, safe='')}/version")
     return [{"id": v["id"], "name": v["version_number"], "mc": ", ".join(v["game_versions"][-3:]),
-             "loader": ", ".join(v["loaders"])}
-            for v in rows if set(v["loaders"]) & {"fabric", "forge", "neoforge"}][:60]
+             "loader": ", ".join(v["loaders"]), "steady": v.get("version_type", "release") == "release", "at": v.get("date_published") or "",
+             "games": v["game_versions"], "loaders": [x for x in v["loaders"] if x in ("fabric", "forge", "neoforge")]}
+            for v in rows if set(v["loaders"]) & {"fabric", "forge", "neoforge"}][:None if every else 60]
+
+
+def about(source: str, project: str) -> dict:
+    """What a pack is called, its picture and its page."""
+    if source == "curseforge":
+        m = _cf(f"/mods/{int(project)}")
+        if m.get("classId") != MODPACKS:
+            raise PackError("that is not a modpack", 404)
+        page = (m.get("links") or {}).get("websiteUrl") or ""
+        return {"source": source, "project": str(m["id"]), "name": m["name"], "icon": (m.get("logo") or {}).get("thumbnailUrl"),
+                "page": page if page.startswith("https://www.curseforge.com/") else None}
+    p = _get(f"{MODRINTH}/project/{quote(project, safe='')}")
+    if p.get("project_type") != "modpack":
+        raise PackError("that is not a modpack", 404)
+    return {"source": source, "project": p["id"], "name": p["title"], "icon": p.get("icon_url"), "page": f"https://modrinth.com/modpack/{p['slug']}"}
 
 
 def resolve(source: str, project: str, version: str) -> dict:

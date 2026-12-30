@@ -216,7 +216,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -1048,9 +1048,12 @@ def safety_backup(rec, job, keep):
 
 def start_pack(rec, body):
     """A newer version of the pack ("modpack"), or of single mods ("mods"). Everything is
-    downloaded while the server runs. It is down while the files are traded and tested."""
-    pack, changes = body.get("modpack"), body.get("mods")
-    if rec["spec"]["preset"] in presets.WITHOUT_MODS or pack and rec["spec"]["preset"] != "modpack":
+    downloaded while the server runs. It is down while the files are traded and tested.
+    With "switch" it may be another pack altogether, see packs.prepare_pack."""
+    pack, changes, switch = body.get("modpack"), body.get("mods"), body.get("switch")
+    if switch and (not pack or not isinstance(switch, dict) or switch.get("world") not in ("keep", "new")):
+        raise ApiError("choose what happens to the world")
+    if rec["spec"]["preset"] in presets.WITHOUT_MODS or pack and not switch and rec["spec"]["preset"] != "modpack":
         raise ApiError("this server has no modpack" if pack else "this server has no mods", 409)
     if not (isinstance(pack, dict) or isinstance(changes, list) and changes):
         raise ApiError("nothing to update")
@@ -1070,7 +1073,7 @@ def start_pack(rec, body):
         try:
             if pack:
                 plan = packs.prepare_pack(rec, pack, work, say, lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
-                                          uploads, key)
+                                          uploads, key, switch)
             else:
                 plan = packs.prepare_mods(rec, changes, work, say, key)
                 if not plan["put"]:
@@ -1141,9 +1144,11 @@ def trade_pack(rec, plan, work, whole, again):
     if whole:
         name = rec["spec"]["modpack"]
         text = f"Now on {name.get('name', 'the new version')} {name.get('version_name', '')}".strip()
-        text += f": {n['updated']} mods updated, {n['added']} added, {n['removed']} removed."
+        text += f": {n['updated']} mods updated, {n['added']} added, {n['removed']} removed" + (f", {n['off']} turned off." if n.get("off") else ".")
+        if plan.get("world"):
+            text += f" It has a new world. The old one is in the folder {plan['world'][1]}."
         if plan["theirs"]:
-            text += (f" {len(plan['theirs'])} files you had changed were replaced by the pack's. "
+            text += (f" {len(plan['theirs'])} {'file' if len(plan['theirs']) == 1 else 'files'} you had changed got replaced by the pack's. "
                      f"Yours are in the {packs.THEIRS} folder.")
     else:
         text = f"{n['updated']} {'mod' if n['updated'] == 1 else 'mods'} updated" + (f", {n['added']} added because they need it" if n["added"] else "") + "."
@@ -1196,8 +1201,9 @@ def start_restore(rec, body):
         # The mods in the backup may belong to an earlier version of the pack.
         then = packs.at_time(rec, backup.made_at(name))
         work, loader = packs.stage(rec), []
-        if then and then["at"] != rec["packs"][-1]["at"] and then["loader_version"] != rec["spec"]["loader_version"]:
-            loader = packs.stage_loader({**rec["spec"], "loader_version": then["loader_version"]}, work, lambda _: None,
+        if then and then["at"] != rec["packs"][-1]["at"] and any(
+                k in then and then[k] != rec["spec"].get(k) for k in ("loader_version", "loader", "version")):
+            loader = packs.stage_loader({**rec["spec"], **{k: then[k] for k in ("loader_version", "loader", "version") if k in then}}, work, lambda _: None,
                                         lambda java, args, cwd: BACKEND.run_java(java, args, cwd, lambda _: None))
 
         def trade(rec):
@@ -1210,7 +1216,7 @@ def start_restore(rec, body):
                 packs._gone(rec["datadir"], to)
                 os.rename(work / src, Path(rec["datadir"], to))
             if then:
-                rec["spec"].update({k: v for k, v in then.items() if k != "at"})
+                packs.go_back(rec["spec"], {k: v for k, v in then.items() if k != "at"})
                 rec["packs"] = [p for p in rec["packs"] if p["at"] <= then["at"]]
             update(rec, error=None, crash=None)
             if again:
@@ -1855,6 +1861,18 @@ class Handler(BaseHTTPRequestHandler):
                         rec["throttle"] = str(wait)
                     presets.set_properties(Path(rec["datadir"]), changes, plain=is_bedrock(rec["spec"]))
                 return self.reply(200, {"ok": True})
+        elif rest == ["pack-hints"] and method == "GET":
+            return self.reply(200, packs.hints(rec))
+        elif rest == ["pack-is"] and method == "POST":
+            pack = self.body().get("modpack")
+            self.writable(rec, "mods")
+            if rec["spec"]["preset"] in presets.WITHOUT_MODS or not isinstance(pack, dict) or not pack.get("url"):
+                raise ApiError("this server has no modpack", 409)
+            with LOCK:
+                if rec["id"] in JOBS or rec["status"] not in ("running", "starting", "stopped", "crashed", "eula"):
+                    raise ApiError("the server is busy - try again in a moment", 409)
+                packs.declare(rec, pack, update)
+            return self.reply(200, {"ok": True})
         elif rest == ["pack-update"] and method == "POST":
             body = self.body(BIG_BODY)
             refuse_while_updating()

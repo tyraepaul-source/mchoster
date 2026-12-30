@@ -4,7 +4,7 @@
 <section class="card" id="pack" data-pack="{{ 1 if srv.preset == 'modpack' }}">
   <header><h2>Updates</h2>
     {% if srv.preset == 'modpack' %}<button type="button" class="btn push" data-open="pack-upload" data-busy>{{ icon('upload') }}Upload a new version</button>{% endif %}
-    <p style="margin-top:0">Nothing is updated until you press a button. Players need the same versions, so give them the modpack below afterwards.</p></header>
+    <p style="margin-top:0">Nothing is updated until you press a button. Players need the same versions, so give them the modpack below afterwards. To go back to an older version, or to another modpack, see <a class="link" href="{{ url_for('server_settings', server_id=srv.id) }}#modpack">Settings</a>.</p></header>
   <div class="body stack">
     <div class="note" data-last hidden></div>
     <div class="row" data-row="pack" hidden><div class="stack sm" style="flex:1 1 280px;gap:2px"><b></b><span class="soft"></span></div><button type="button" class="btn primary" data-busy>{{ icon('download') }}Update modpack</button></div>

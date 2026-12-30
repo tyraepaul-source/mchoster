@@ -1,0 +1,23 @@
+{# A modpack from Modrinth, CurseForge or a file. app.js: packPicker(). Set `uploads` before including. #}
+    <div class="segments">
+      <label><input type="radio" name="pack_source" value="modrinth" checked>Modrinth</label>
+      {% if curseforge or is_admin %}<label><input type="radio" name="pack_source" value="curseforge">CurseForge</label>{% endif %}
+      {% if uploads %}<label><input type="radio" name="pack_source" value="upload">Upload</label>{% endif %}
+    </div>
+    <div id="pack-browse" class="stack sm">
+      <input type="hidden" name="pack_project">
+      <div class="with-icon">{{ icon('search') }}<input id="pack-search" type="search" placeholder="Search modpacks" aria-label="Search modpacks" autocomplete="off"></div>
+      <p id="pack-note" class="hint" aria-live="polite"></p>
+      <div id="pack-results" class="packs"></div>
+      <div id="pack-chosen" class="stack sm" hidden>
+        <div class="card row" style="flex-wrap:nowrap;padding-right:12px"><div id="pack-face" class="pack" style="background:none;cursor:default;min-width:0"></div><button type="button" class="btn sm" id="pack-change">Change</button></div>
+        <label class="field"><span>Pack version</span><select name="pack_version"></select></label>
+      </div>
+    </div>
+    {% if uploads %}<div id="pack-upload" class="stack" hidden>
+      <label class="field"><span>Pack file</span><input type="file" name="pack_file" accept=".zip,.mrpack"><small>A Modrinth .mrpack, or a server pack .zip from CurseForge</small></label>
+      <div class="cols">
+        <label class="field"><span>Loader</span><select name="upload_loader"><option value="">Read from the pack</option><option value="fabric">Fabric</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option></select></label>
+        <label class="field"><span>Minecraft version</span><select name="upload_version"><option value="">Read from the pack</option></select></label>
+      </div><p class="hint">Most CurseForge server packs don't say which loader they need. Set both if the installation asks for them.</p>
+    </div>{% endif %}

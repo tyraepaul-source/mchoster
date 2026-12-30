@@ -24,6 +24,7 @@ NEW_GRACE = 30      # a server this young may not be on the hoster's list yet
 
 WITHOUT_MODS = ("vanilla", "paper", "folia", "bedrock")
 PLUGINS = ("paper", "folia")
+MODDED = {"modpack", "fabric", "forge", "neoforge"}      # a server can become another one of these, see packs.py
 
 # status: (label, tone, is it changing right now)
 STATUS = {
@@ -73,6 +74,9 @@ def poll(hoster) -> dict:
             if spec.get("preset") != row["preset"] and {spec.get("preset"), row["preset"]} == set(PLUGINS):
                 db.run("UPDATE servers SET preset=? WHERE id=? AND hoster_server_id=?", spec["preset"], row["id"],
                        row["hoster_server_id"])         # it was moved, see software.py there
+            elif spec.get("preset") != row["preset"] and {spec.get("preset"), row["preset"]} <= MODDED:
+                db.run("UPDATE servers SET preset=?, modpack=? WHERE id=? AND hoster_server_id=?", spec["preset"],
+                       json.dumps(spec["modpack"]) if spec["preset"] == "modpack" else "", row["id"], row["hoster_server_id"])
             if (pack := spec.get("modpack")) and row["preset"] == "modpack" and pack != json.loads(row["modpack"] or "null"):
                 db.run("UPDATE servers SET modpack=? WHERE id=? AND hoster_server_id=?", json.dumps(pack), row["id"],
                        row["hoster_server_id"])         # it was updated, see packs.py there

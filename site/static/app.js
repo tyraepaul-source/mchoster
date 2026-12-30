@@ -949,7 +949,7 @@ if (packCard) {
     if (can.left) text.push(`Checking which mods these are, ${can.left} to go. This is only slow the first time.`);
     else if (can.problem) text.push(can.problem);
     else if (!versions.length && !mods.length) text.push("Everything is up to date.");
-    if (!can.left && !versions.length && can.other?.length) text.push(`Newer versions of the pack are for Minecraft ${some(can.other.slice(-3))}. Those need a new server.`);
+    if (!can.left && !versions.length && can.other?.length) text.push(`Newer versions of the pack are for Minecraft ${some(can.other.slice(-3))}. You can move to them under Settings > Modpack.`);
     const nodes = [text.join(" ")];
     if (byHand.length) {
       nodes.push(nodes[0] ? " " : "", "Only on CurseForge's own site: ");
@@ -1053,6 +1053,150 @@ if (packCard) {
   });
   look();
 }
+
+/* ---- which modpack a server runs, and moving to another ---- */
+const modpackCard = $("#modpack");
+if (modpackCard) setTimeout(() => {                      // after packPicker below exists
+  const url = `/api/servers/${SID}/modpack`, dialog = $("#switch-pack"), form = $("form", dialog), go = $(".btn.primary", form);
+  const { mc, loader } = modpackCard.dataset, NAMES = { fabric: "Fabric", forge: "Forge", neoforge: "NeoForge" };
+  const line = $("[data-status]", modpackCard), list = $("[data-versions] select", modpackCard), change = $("[data-versions] button", modpackCard);
+  const other = $("[data-other]", modpackCard), nowRow = $("[data-now]", modpackCard), guessRow = $("[data-guess]", modpackCard);
+  const picker = packPicker($("#pack-picker"), () => effects(), true);
+  let can = null, fixed = null, busy = true, updating = false, quiet = 0;       // fixed: another version of the same pack
+
+  const nums = (v) => (v.match(/\d+/g) || []).map(Number);
+  const compare = (a, b) => { const [x, y] = [nums(a), nums(b)]; for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+  const label = (v) => `${v.name} (Minecraft ${v.mc}${v.loader ? ", " + v.loader : ""})${v.steady ? "" : ", test version"}`;
+
+  async function load() {
+    try { can = await api(url); } catch (e) { line.textContent = e.message; return; }
+    const { now, guess, versions } = can, open = !can.blocked;
+    nowRow.hidden = !now;
+    if (now) {
+      $("[data-icon]", nowRow).replaceWith(now.icon ? el("img", { src: now.icon, alt: "", width: 40, height: 40, style: "border-radius:8px", "data-icon": "" }) : el("span", { "data-icon": "", hidden: true }));
+      $("b", nowRow).replaceChildren(now.page ? el("a", { class: "link", href: now.page, target: "_blank", rel: "noreferrer" }, now.name) : now.name || "An uploaded modpack");
+      const from = { modrinth: "from Modrinth", curseforge: "from CurseForge" }[now.source] || "uploaded";
+      $("span.soft", nowRow).textContent = [now.version_name && `Version ${now.version_name}`, from, `Minecraft ${mc}`, NAMES[loader]].filter(Boolean).join(", ");
+    }
+    guessRow.hidden = !guess || !open;
+    if (guess) {
+      $("span", guessRow).replaceChildren(guess.sure ? "This is " : "This looks like ", guess.page ? el("a", { class: "link", href: guess.page, target: "_blank", rel: "noreferrer" }, guess.name) : guess.name,
+        guess.version_name ? ` ${guess.version_name}` : "", ` from ${guess.source === "modrinth" ? "Modrinth" : "CurseForge"}. `,
+        guess.version ? "Is that right? Then you can move to its other versions here." : "Tell mchoster which version it is, to move to others.");
+      $(".btn.primary", guessRow).textContent = guess.version ? "Yes, that's it" : "Choose the version";
+    }
+    const at = versions.findIndex((v) => v.id === now?.version);
+    $("[data-versions]", modpackCard).hidden = !versions.length;
+    list.replaceChildren(...(at < 0 && now ? [el("option", { value: "" }, `${now.version_name || "Now"} (no longer offered)`)] : []),
+      ...versions.map((v, i) => el("option", { value: v.id }, label(v) + (i === at ? " - now" : ""))));
+    if (at >= 0) list.value = now.version;
+    const newer = at < 0 ? [] : versions.slice(0, at).filter((v) => v.steady);
+    line.textContent = can.blocked || can.problem || (at > 0 && newer.length ? `${newer.length} newer version${newer.length === 1 ? "" : "s"}. The newest is ${newer[0].name}.`
+      : at >= 0 ? "This is the newest version." : now || guess ? "" : "mchoster doesn't know which modpack this is, if any. Choose it to move to other versions of it, or switch to a new one.");
+    line.hidden = !line.textContent;
+    other.lastChild.textContent = now ? "Switch to another modpack" : "Choose a modpack";
+    buttons();
+  }
+  function buttons() {
+    const off = busy || !can || !!can.blocked;
+    other.disabled = off;
+    $$("button", guessRow).forEach((b) => { b.disabled = off; });
+    change.disabled = off || !list.value || list.value === can.now?.version;
+  }
+  list.addEventListener("change", buttons);
+
+  /** What the choice means for this server, as far as it is known before the download. */
+  function effects() {
+    const upload = !fixed && picker.source() === "upload", v = fixed || (upload ? null : picker.version());
+    const same = !!fixed || !!v && can.now?.source === picker.source() && can.now?.project === picker.project.value;
+    const games = v?.games || [], to = !v || !games.length || games.includes(mc) ? null : games.reduce((a, b) => (compare(a, b) > 0 ? a : b));
+    const moves = v?.loaders.length && !v.loaders.includes(loader) ? v.loaders[0] : null, back = to && compare(to, mc) < 0;
+    const order = can.versions.map((x) => x.id), older = same && order.indexOf(v.id) > order.indexOf(can.now?.version) && order.includes(can.now?.version);
+    const texts = [], ready = !!v || upload;
+    if (back) texts.push([true, `This is for Minecraft ${to}. Your world was played on ${mc}, and worlds can't go back to an older version, so it needs a new one.`]);
+    else if (to) texts.push([true, `Your world is upgraded from Minecraft ${mc} to ${to} the next time it starts. Without a backup there is no way back.`]);
+    if (ready && (!same || moves) && !back) texts.push([true, "Your world was made with other mods. Blocks, items and creatures the new modpack doesn't have disappear from it for good, and new land won't match the old. A new world is the safe choice."]);
+    else if (older && !back) texts.push([true, "This version is older. If it lacks mods or blocks your world already uses, those disappear from it for good."]);
+    if (upload) texts.push([false, "If the file is for an older Minecraft version than your world, only a new world works. You are told before anything changes."]);
+    if (ready && (!same || to || moves)) texts.push([false, `Mods you added yourself are turned off${moves ? `, because it runs on ${NAMES[moves]} instead of ${NAMES[loader]}` : ""}. Settings you changed are kept in the folder “before-update”.`]);
+    if (ready) texts.push([false, "Players need the new modpack too. Afterwards you can download it for them on the Mods tab."]);
+    $("[data-effects]", form).replaceChildren(...texts.map(([bad, text]) => el("div", { class: "note" + (bad ? " bad" : "") }, icon("circle-alert"), el("span", {}, text))));
+    const [keep, fresh] = form.world, ask = ready && (!same || to || moves || older);
+    $("[data-world]", form).hidden = !ask;
+    keep.disabled = !!back;
+    $("small", keep.parentElement).textContent = back ? "Not possible with this version" : "With everything that was built";
+    const state = `${same}|${back}|${upload}|${moves}`;
+    if (form.dataset.state !== state) {                   // a different pack: they have to think about it once
+      form.dataset.state = state;
+      keep.checked = same && !back && !moves;
+      fresh.checked = !!back;
+    }
+    $("[data-is]", form).hidden = !!fixed || !v || same && v.id === can.now?.version || !!to || !!moves;
+    go.disabled = !ready;
+  }
+  function open(version) {
+    fixed = version;
+    form.backup.checked = true;
+    form.world.forEach((r) => { r.checked = false; });
+    if (picker.project.value) picker.unchoose();
+    delete form.dataset.state;
+    $("#pack-picker").hidden = !!version;
+    $("h2", dialog).textContent = version ? `Change to ${version.name}?` : can.now ? "Switch to another modpack" : "Choose a modpack";
+    go.textContent = version ? "Change version" : "Switch";
+    $("[data-backup]", form).hidden = !can.backup;
+    if (!version) picker.start();
+    effects();
+    dialog.showModal();
+  }
+  change.addEventListener("click", () => open(can.versions.find((v) => v.id === list.value)));
+  other.addEventListener("click", () => open(null));
+  form.addEventListener("change", (ev) => { if (ev.target.name !== "world" && ev.target.name !== "backup") effects(); });
+
+  async function send(body, btn, done) {
+    btn.disabled = true;
+    try { await api(url, { method: "POST", body }); done(); } catch (e) { toast(e.message, true); }
+    btn.disabled = false;
+  }
+  function remember(source, project, version, btn) {
+    const body = new FormData();
+    Object.entries({ is: 1, pack_source: source, pack_project: project, pack_version: version }).forEach(([k, v]) => body.append(k, v));
+    return send(body, btn, () => { toast("Good to know."); location.reload(); });
+  }
+  $(".btn.primary", guessRow).addEventListener("click", (ev) => {
+    const g = can.guess;
+    if (g.version) return remember(g.source, g.project, g.version, ev.currentTarget);
+    open(null);
+    $(`[name=pack_source][value=${g.source}]`, form).click();
+    picker.choose({ id: g.project, name: g.name, icon: g.icon, summary: "Choose the version this server runs, then “Just remember it”", downloads: null });
+  });
+  $(".btn.ghost", guessRow).addEventListener("click", () => { guessRow.hidden = true; });
+  $("[data-is] button", form).addEventListener("click", (ev) => remember(picker.source(), picker.project.value, picker.packVersion.value, ev.currentTarget));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const world = $("[data-world]", form);
+    if (!world.hidden && !$("[name=world]:checked", world)) return toast("Choose what happens to the world first.", true);
+    if (!fixed && picker.source() === "upload" && !form.pack_file.files.length) return toast("Choose the pack's file first.", true);
+    const body = new FormData(form);
+    if (world.hidden) body.set("world", "keep");
+    if (fixed) { body.set("pack_source", can.now.source); body.set("pack_project", can.now.project); body.set("pack_version", fixed.id); }
+    if (fixed || picker.source() !== "upload") body.delete("pack_file");
+    send(body, go, () => {
+      dialog.close();
+      updating = true;
+      toast("On its way. This can take several minutes, and you can leave this page.");
+      refresh();
+    });
+  });
+  every(3000, async () => {
+    const live = await api(`/api/servers/${SID}`);
+    busy = !!live.job || !["running", "stopped", "crashed"].includes(live.status);
+    buttons();
+    if (live.status === "eula") { line.textContent = "Accept Minecraft's terms above and let the server start once. Then you can switch."; line.hidden = false; }
+    if (live.job?.kind === "pack") { updating = true; quiet = 0; }
+    else if (updating && ++quiet > 1) location.href = `/servers/${SID}/mods`;      // says how it went
+  });
+  load();
+});
 
 /* ---- the pack players install: on the Mods tab, and on a server's public page ---- */
 async function playersPack(btn, info, get) {
@@ -1285,56 +1429,32 @@ if (addons) {
   load().then(search);
 }
 
-/* ---- choosing what a server runs ---- */
-const pick = $("#type-picker");
-if (pick) {
-  const form = pick.closest("form");
-  const val = (name) => form.querySelector(`[name="${name}"]:checked`)?.value;
-  const version = $("[name=version]", pick), loaderVersion = $("[name=loader_version]", pick);
-  const wanted = version.dataset.value;
-  const latest = new Map();
-
-  // `first` is what an optional choice offers when nothing is picked
-  async function fill(select, query, first) {
-    const mine = {}, before = select.value;
-    latest.set(select, mine);
-    select.replaceChildren(el("option", { value: "" }, first || "Loading…"));
-    try {
-      const { versions } = await api("/api/versions?" + new URLSearchParams(query));
-      if (mine !== latest.get(select)) return;
-      select.replaceChildren(...(first ? [el("option", { value: "" }, first)] : []),
-        ...versions.map((v) => el("option", { value: v }, v)));
-      const back = first ? before : wanted;
-      if (versions.includes(back)) select.value = back;
-    } catch (e) {
-      if (mine === latest.get(select) && !first) select.replaceChildren(el("option", { value: "" }, "Couldn't load versions"));
-      toast(e.message, true);
-    }
+/* ---- choosing a modpack: for a new server, and in a server's settings ---- */
+const latest = new Map();
+/** Minecraft or loader versions. `first` is what an optional choice offers when nothing is picked. */
+async function fill(select, query, first, wanted) {
+  const mine = {}, before = select.value;
+  latest.set(select, mine);
+  select.replaceChildren(el("option", { value: "" }, first || "Loading…"));
+  try {
+    const { versions } = await api("/api/versions?" + new URLSearchParams(query));
+    if (mine !== latest.get(select)) return;
+    select.replaceChildren(...(first ? [el("option", { value: "" }, first)] : []),
+      ...versions.map((v) => el("option", { value: v }, v)));
+    const back = first ? before : wanted;
+    if (versions.includes(back)) select.value = back;
+  } catch (e) {
+    if (mine === latest.get(select) && !first) select.replaceChildren(el("option", { value: "" }, "Couldn't load versions"));
+    toast(e.message, true);
   }
-  const flavour = () => (val("kind") === "modded" ? val("loader") : val("kind"));
-  let filled = null;
-  async function sync() {
-    const kind = val("kind"), online = $("#online-mode");
-    if (online) online.hidden = kind === "import";           // it comes with the server's own settings
-    $$("fieldset[data-for]", pick).forEach((f) => { f.hidden = f.disabled = !f.dataset.for.split(" ").includes(kind); });
-    if (["vanilla", "paper", "folia", "modded"].includes(kind) && filled !== flavour()) {
-      filled = flavour();
-      await fill(version, { kind: filled });
-      loaders();
-    }
-    if (kind === "modpack" && !searched) search();
-  }
-  function loaders() {
-    if (val("kind") === "modded" && version.value) fill(loaderVersion, { kind: val("loader"), mc: version.value }, "Recommended");
-  }
-  version.addEventListener("change", loaders);
-  $$("[name=kind], [name=loader]", pick).forEach((r) => r.addEventListener("change", sync));
-
-  // modpacks
+}
+/** The fields of _pack_picker.html, inside `pick`. `changed` is told about every other choice. `every`: also old versions. */
+function packPicker(pick, changed = () => {}, every = false) {
   const results = $("#pack-results"), chosen = $("#pack-chosen"), q = $("#pack-search");
   const project = $("[name=pack_project]", pick), packVersion = $("[name=pack_version]", pick);
   let searched = false, timer, round = 0;
-  const source = () => val("pack_source") || "modrinth";
+  const source = () => $("[name=pack_source]:checked", pick)?.value || "modrinth";
+  let about = [];
   async function search() {
     searched = true;
     const mine = ++round;
@@ -1368,21 +1488,26 @@ if (pick) {
   packLoader?.addEventListener("change", packVersions);
   const face = (p) => [p.icon ? el("img", { src: p.icon, alt: "", loading: "lazy" }) : el("span", { class: "ph" }),
     el("div", {}, el("b", {}, p.name), el("small", {}, p.summary)),
-    el("span", { class: "faint small nowrap" }, `${Intl.NumberFormat("en", { notation: "compact" }).format(p.downloads)} downloads`)];
+    p.downloads == null ? "" : el("span", { class: "faint small nowrap" }, `${Intl.NumberFormat("en", { notation: "compact" }).format(p.downloads)} downloads`)];
   async function choose(p) {
+    round++;                             // a search that is still on its way comes too late
     project.value = p.id;
     $("#pack-face").replaceChildren(...face(p));
     results.hidden = q.parentElement.hidden = $("#pack-note").hidden = true;
     chosen.hidden = false;
     packVersion.replaceChildren(el("option", { value: "" }, "Loading…"));
     try {
-      const { versions } = await api("/api/modpacks/versions?" + new URLSearchParams({ source: source(), project: p.id }));
+      const { versions } = await api("/api/modpacks/versions?" + new URLSearchParams({ source: source(), project: p.id, ...(every ? { all: 1 } : {}) }));
       packVersion.replaceChildren(...versions.map((v) => el("option", { value: v.id }, `${v.name} (Minecraft ${v.mc}${v.loader ? ", " + v.loader : ""})${v.client_only ? " - no server pack" : ""}`)));
       if (p.version && versions.some((v) => v.id === p.version)) packVersion.value = p.version;
+      about = versions;
+      changed();
     } catch (e) { toast(e.message, true); unchoose(); }
   }
   function unchoose() {
     project.value = "";
+    about = [];
+    changed();
     packVersion.replaceChildren();
     chosen.hidden = true;
     results.hidden = q.parentElement.hidden = $("#pack-note").hidden = false;
@@ -1391,6 +1516,38 @@ if (pick) {
   q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 400); });
   q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
   $$("[name=pack_source]", pick).forEach((r) => r.addEventListener("change", () => { unchoose(); search(); }));
+  packVersion.addEventListener("change", changed);
+  return { source, project, packVersion, unchoose, choose, version: () => about.find((v) => v.id === packVersion.value),
+    start: () => { if (!searched) search(); } };
+}
+
+/* ---- choosing what a server runs ---- */
+const pick = $("#type-picker");
+if (pick) {
+  const form = pick.closest("form");
+  const val = (name) => form.querySelector(`[name="${name}"]:checked`)?.value;
+  const version = $("[name=version]", pick), loaderVersion = $("[name=loader_version]", pick);
+  const wanted = version.dataset.value;
+  const flavour = () => (val("kind") === "modded" ? val("loader") : val("kind"));
+  let filled = null;
+  async function sync() {
+    const kind = val("kind"), online = $("#online-mode");
+    if (online) online.hidden = kind === "import";           // it comes with the server's own settings
+    $$("fieldset[data-for]", pick).forEach((f) => { f.hidden = f.disabled = !f.dataset.for.split(" ").includes(kind); });
+    if (["vanilla", "paper", "folia", "modded"].includes(kind) && filled !== flavour()) {
+      filled = flavour();
+      await fill(version, { kind: filled }, null, wanted);
+      loaders();
+    }
+    if (kind === "modpack") packs.start();
+  }
+  function loaders() {
+    if (val("kind") === "modded" && version.value) fill(loaderVersion, { kind: val("loader"), mc: version.value }, "Recommended");
+  }
+  version.addEventListener("change", loaders);
+  $$("[name=kind], [name=loader]", pick).forEach((r) => r.addEventListener("change", sync));
+
+  const packs = packPicker(pick);
   // a server brought along: sent in pieces right away, then looked into
   const bring = $("#import");
   if (bring) {
@@ -1494,7 +1651,7 @@ if (pick) {
     });
   }
   form.addEventListener("submit", (ev) => {
-    if (val("kind") === "modpack" && source() !== "upload" && !project.value) {
+    if (val("kind") === "modpack" && packs.source() !== "upload" && !packs.project.value) {
       ev.preventDefault();
       toast("Pick a modpack first.", true);
     }

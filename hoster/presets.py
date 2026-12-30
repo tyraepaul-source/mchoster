@@ -534,8 +534,8 @@ def _install_zip(zf, spec, datadir, log, run_java, key, manifest=None):
         _apply_cf_manifest(manifest or own, spec)
     loader, mc = spec.get("loader"), spec.get("version")
     if loader not in LOADERS or not mc:
-        raise InstallError("this zip does not say which loader it needs - pick the loader and "
-                           "Minecraft version when creating the server")
+        raise InstallError("this zip does not say which loader it needs - choose the loader and "
+                           "Minecraft version yourself")
     log(f"Modpack: Minecraft {mc}, {loader} {spec.get('loader_version') or '(latest)'}")
     put_loader(spec, datadir, log, run_java)
     if own and not manifest:

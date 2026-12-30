@@ -12,6 +12,11 @@ Whose file is it? What came with the installed version of the pack is remembered
 * a settings file only the pack changed is replaced, one only the owner changed stays;
 * if both did, the pack's is used, and the owner's goes to the folder "before-update".
 
+A server can also switch to another pack, or to a version for another Minecraft version. The rules
+are simpler then: the new pack's files win (what somebody had changed goes to "before-update" too),
+the old pack's mods go, and mods of the owner are switched off, because nobody knows whether they
+fit. The world stays, or is set aside in a folder of its own and a new one is made.
+
 Servers from before this was remembered: the installed version is downloaded once more to
 find out. If that is not possible, nothing is taken for the pack's, so no mod is removed.
 
@@ -107,8 +112,19 @@ def forget_old(rec):
             shutil.rmtree(path, ignore_errors=True)
 
 
+ABOUT = ("preset", "modpack", "version", "loader", "loader_version", "java", "launch", "flags", "autofix")      # in the spec
+
+
 def version_of(rec) -> dict:
-    return {k: rec["spec"][k] for k in ("modpack", "loader_version", "java", "launch", "flags") if k in rec["spec"]}
+    return {k: rec["spec"][k] for k in ABOUT if k in rec["spec"]}
+
+
+def go_back(spec, then: dict):
+    """Make a spec what version_of() said about it once."""
+    if "preset" in then:                             # else from before a server could switch packs
+        for k in set(ABOUT) - set(then):
+            spec.pop(k, None)
+    spec.update(then)
 
 
 def at_time(rec, when) -> dict | None:
@@ -123,6 +139,8 @@ def known_files(rec, say, uploads, key) -> dict | None:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         pass
+    if rec["spec"]["preset"] != "modpack":
+        return None
     say("Looking up which files came with the installed version")
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home(rec["id"])) as tmp:
@@ -183,30 +201,79 @@ def stage(rec) -> Path:
 
 # ----------------------------------------------------- getting a new version ready
 
-def prepare_pack(rec, pack, work: Path, say, run_java, uploads, key) -> dict:
-    """Download a version of the pack and work out what it changes."""
+def same_pack(a, b) -> bool:
+    """Whether two versions are of one pack."""
+    a, b = a or {}, b or {}
+    if a.get("project") or b.get("project"):
+        return (a.get("source"), str(a.get("project"))) == (b.get("source"), str(b.get("project")))
+    return bool(a.get("name")) and str(a["name"]).casefold() == str(b.get("name")).casefold()
+
+
+def prepare_pack(rec, pack, work: Path, say, run_java, uploads, key, switch=None) -> dict:
+    """Download a version of the pack and work out what it changes. `switch` allows another pack, loader
+    and Minecraft version: {"world": "keep" | "new", "version", "loader"}, the last two for
+    packs that don't say."""
     spec = json.loads(json.dumps(rec["spec"]))
+    spec["loader"] = spec.get("loader") or spec["preset"]
     old = known_files(rec, say, uploads, key)
     new = {**spec, "modpack": pack}
+    if switch:
+        new.update(preset="modpack", version=switch.get("version") or "", loader=switch.get("loader") or "", loader_version="", autofix=True)
     (work / "pack").mkdir()
     placed = presets.modpack(new, work / "pack", say, None, uploads, key, work / "client.zip")
-    if new["version"] != spec["version"]:
+    moved = (new["version"], new["loader"]) != (spec["version"], spec["loader"])
+    if not switch and new["version"] != spec["version"]:
         raise InstallError(f"that version is for Minecraft {new['version']}, and this server's world is on {spec['version']}. "
                            "Make a new server for it instead")
-    if new["loader"] != spec["loader"]:
+    if not switch and new["loader"] != spec["loader"]:
         raise InstallError(f"that version runs on {new['loader']}, and this server on {spec['loader']}. Make a new server for it instead")
     if pack.get("upload_id") and (named := _named(work / "client.zip")):
         pack.update(named)
     pack.pop("upload_id", None)                      # the file itself is thrown away
     found = tree(work / "pack", placed)
-    plan = compare(rec, work / "pack", found, old)
-    if not new.get("loader_version"):               # a server pack that doesn't say: what it has is fine
+    level = _level(rec["datadir"])
+    has_world = safefs.exists(rec["datadir"], level)
+    fresh = bool(switch) and switch["world"] == "new"
+    if has_world and not fresh and presets._vkey(new["version"]) < presets._vkey(spec["version"]):
+        raise InstallError(f"it is for Minecraft {new['version']}, and a world that was played on {spec['version']} can't go back. "
+                           "Choose a new world for it")
+    clean = bool(switch) and not same_pack(spec.get("modpack"), pack)
+    plan = compare(rec, work / "pack", found, old, clean, clean or moved, fresh)
+    if fresh:
+        plan["put"] += _new_world(rec, work, new["version"])
+        if has_world:
+            plan["world"] = [level, _free_name(rec["datadir"], f"{level}-old")]
+    if not new.get("loader_version") and not moved:  # a server pack that doesn't say: what it has is fine
         new["loader_version"] = spec["loader_version"]
-    if new["loader_version"] != spec["loader_version"]:
+    if moved or new["loader_version"] != spec["loader_version"]:
         plan["put"] += stage_loader(new, work, say, run_java)
-    plan["spec"] = {**{k: new.get(k) for k in ("loader_version", "java", "launch", "flags")}, "modpack": pack}
+    plan["spec"] = {**{k: new.get(k) for k in ABOUT if k in new}, "modpack": pack}
     plan["found"] = found
     return plan
+
+
+def _level(base) -> str:
+    return (presets.parse_properties(safefs.read_text(base, "server.properties")).get("level-name") or "world").strip("/")
+
+
+def _free_name(base, name) -> str:
+    return next(n for n in (name, *(f"{name}-{i}" for i in range(2, 10_000))) if not safefs.exists(base, n))
+
+
+def _new_world(rec, work: Path, mc) -> list:
+    """What the pack says about how its worlds are made, in the server's own server.properties."""
+    theirs = presets.parse_properties(safefs.read_text(work / "pack", "server.properties"))
+    mine = presets.parse_properties(safefs.read_text(rec["datadir"], "server.properties"))
+    change = {k: theirs[k] for k in ("level-type", "generator-settings", "allow-flight") if k in theirs}
+    if "level-type" not in change and not re.fullmatch(r"(minecraft:)?(normal|default|flat)?", mine.get("level-type", ""), re.I):
+        change |= {"level-type": "minecraft:normal" if presets._vkey(mc) >= [1, 19] else "default", "generator-settings": ""}
+    if not {k: v for k, v in change.items() if mine.get(k) != v}:
+        return []
+    folder = work / "world"
+    folder.mkdir()
+    safefs.write_text(folder, "server.properties", safefs.read_text(rec["datadir"], "server.properties"))
+    presets.set_properties(folder, change)
+    return [["world/server.properties", "server.properties"]]
 
 
 def stage_loader(spec, work: Path, say, run_java) -> list:
@@ -229,16 +296,17 @@ def _named(path) -> dict | None:
         return None
 
 
-def compare(rec, new: Path, found: dict, old: dict | None) -> dict:
+def compare(rec, new: Path, found: dict, old: dict | None, clean=False, strangers=False, fresh=False) -> dict:
     """What to put in place and what to take away, see the top of this file. Changes nothing.
-    `put`: [from (in the work folder), to]."""
+    `put`: [from (in the work folder), to]. `clean`: it is another pack, so nothing done to the old
+    one counts. `strangers`: the owner's mods are switched off. `fresh`: there will be a new world."""
     base = rec["datadir"]
     on, off, coming = packfix.scan(base), packfix.scan(base, OFF), packfix.scan(new)
     coming = {f: d for f, d in coming.items() if f in found["mods"]}
     was = (old or {}).get("mods") or {}
     old_shas, old_ids = {m["sha1"] for m in was.values()}, {i for m in was.values() for i in m["ids"]}
-    out = {"put": [], "drop": [], "theirs": [], "notes": [], "fresh": [], "reasons": {},
-           "count": {"added": 0, "updated": 0, "removed": 0}}
+    out = {"put": [], "drop": [], "theirs": [], "notes": [], "fresh": [], "reasons": {}, "off": [],
+           "count": {"added": 0, "updated": 0, "removed": 0, "off": 0}}
     settled, newer, absent = set(), [], []
 
     def same(d, f, among):
@@ -251,37 +319,50 @@ def compare(rec, new: Path, found: dict, old: dict | None) -> dict:
             continue
         if here:
             g = here[0]
-            if old and on[g].get("sha1") not in old_shas and _version(on[g], g) > _version(d, f):
+            if not strangers and old and on[g].get("sha1") not in old_shas and _version(on[g], g) > _version(d, f):
                 newer.append(packfix.title(g, on[g]))
                 continue
             out["drop"] += [f"{MODS}/{g}" for g in here]
             out["put"].append([f"pack/{MODS}/{f}", f"{MODS}/{f}"])
             out["fresh"].append(f)
             out["count"]["updated"] += 1
-        elif resting:
+        elif resting and not clean:
             if not any(off[g].get("sha1") == d["sha1"] for g in resting):
                 out["drop"] += [f"{OFF}/{g}" for g in resting]
                 out["put"].append([f"pack/{MODS}/{f}", f"{OFF}/{f}"])
                 out["reasons"][f] = resting[0]
-        elif old and (d["sha1"] in old_shas or ids(d, f) <= old_ids):
+        elif not clean and old and (d["sha1"] in old_shas or ids(d, f) <= old_ids):
             absent.append(packfix.title(f, d))
         else:
+            out["drop"] += [f"{OFF}/{g}" for g in resting]
             out["put"].append([f"pack/{MODS}/{f}", f"{MODS}/{f}"])
             out["fresh"].append(f)
             out["count"]["added"] += 1
     for folder, have in ((MODS, on), (OFF, off)):
         for f, d in have.items():
-            if f"{folder}/{f}" not in settled and (d.get("sha1") in old_shas or ids(d, f) & old_ids):
+            if f"{folder}/{f}" in settled:
+                continue
+            if d.get("sha1") in old_shas or ids(d, f) & old_ids:
                 out["drop"].append(f"{folder}/{f}")
                 out["count"]["removed"] += folder == MODS
+            elif strangers and folder == MODS:
+                out["count"]["off"] += 1
+                if f in off:
+                    out["drop"].append(f"{MODS}/{f}")            # there is one with this name already
+                else:
+                    out["off"].append(f)
 
+    if out["off"]:
+        names = [packfix.title(f, on[f]) for f in out["off"]]
+        out["notes"].append("Turned off, because they aren't in the pack and may not fit: " + ", ".join(names[:20])
+                            + (f" and {len(names) - 20} more" if len(names) > 20 else ""))
     if newer:
         out["notes"].append("Kept, because they are newer than the pack's: " + ", ".join(newer))
     if absent:
         out["notes"].append("Left out, because they were deleted from this server: " + ", ".join(absent))
 
-    level = presets.parse_properties(safefs.read_text(base, "server.properties")).get("level-name") or "world"
-    has_world = safefs.exists(base, level)
+    level = _level(base)
+    has_world = safefs.exists(base, level) and not fresh
     before = (old or {}).get("other") or {}
     for path in sorted(found["other"].keys() | before.keys()):
         top = path.split("/")[0]
@@ -291,13 +372,18 @@ def compare(rec, new: Path, found: dict, old: dict | None) -> dict:
         if theirs == mine or theirs == "odd":
             continue
         if mine is None:
+            if fresh and top == level.split("/")[0]:
+                continue
             out["drop"].append(path)
+        elif fresh and top == level.split("/")[0]:   # the old one is moved away as a whole
+            out["put"].append([f"pack/{path}", path])
+            continue
         elif theirs is None:
-            if prior == mine:
+            if prior == mine and not clean:
                 continue                             # deleted by the owner, and nothing new about it
             out["put"].append([f"pack/{path}", path])
             continue
-        elif prior == mine:
+        elif prior == mine and not clean:
             continue                                 # only the owner changed it
         else:
             out["put"].append([f"pack/{path}", path])
@@ -373,7 +459,7 @@ def apply(rec, plan, work: Path, update, again=False):
         with fh:
             safefs.write(base, f"{SETTINGS}/{path}", fh, size)
     update(rec, trade={
-        "put": plan["put"], "drop": plan["drop"], "settings": bool(settings), "again": again,
+        "put": plan["put"], "drop": plan["drop"], "world": plan.get("world"), "settings": bool(settings), "again": again,
         "had": [to for _, to in plan["put"] if safefs.exists(base, to)],
         "mods": [f"{folder}/{f}" for folder in (MODS, OFF) for f in packfix.scan(base, folder)],
         "spec": version_of(rec), "packfix": json.loads(json.dumps(rec.get("packfix")))})
@@ -384,17 +470,22 @@ def apply(rec, plan, work: Path, update, again=False):
             with fh:
                 safefs.write(base, f"{THEIRS}/{path}", fh, size)
     os.rename(work, Path(base) / FRESH)
+    if plan.get("world"):
+        safefs.move(base, *plan["world"])
     for path in dict.fromkeys([*plan["drop"], *(to for _, to in plan["put"])]):
         if safefs.exists(base, path):
             safefs.move(base, path, f"{ASIDE}/{path}")
     for src, to in plan["put"]:
         safefs.move(base, f"{FRESH}/{src}", to)
+    for f in plan.get("off", ()):
+        safefs.move(base, f"{MODS}/{f}", f"{OFF}/{f}")
+        rec.setdefault("packfix", {}).setdefault("reasons", {})[f] = "not part of the modpack"
     if plan["reasons"]:
         reasons = rec.setdefault("packfix", {}).setdefault("reasons", {})
         for new, old in plan["reasons"].items():
             reasons[new] = reasons.get(old, "switched off in the version before")
     if plan.get("spec"):
-        rec["spec"].update(plan["spec"])
+        go_back(rec["spec"], plan["spec"])
     update(rec)
 
 
@@ -411,7 +502,9 @@ def roll_back(rec, update):
     base, trade = rec["datadir"], rec.get("trade")
     if not trade:
         return
-    mods = set(trade["mods"])
+    mods, world = set(trade["mods"]), trade.get("world")
+    if world:                                        # comes back as a whole, below
+        trade = {**trade, "put": [p for p in trade["put"] if not p[1].startswith(f"{world[0]}/")]}
     if safefs.exists(base, FRESH):                   # else no file was moved yet
         for src, to in trade["put"]:
             if safefs.exists(base, f"{FRESH}/{src}"):
@@ -434,7 +527,10 @@ def roll_back(rec, update):
     if trade["settings"] and safefs.exists(base, f"{SETTINGS}/config"):
         _gone(base, "config")
         safefs.move(base, f"{SETTINGS}/config", "config")
-    rec["spec"].update(trade["spec"])
+    if world and safefs.exists(base, world[1]):
+        _gone(base, world[0])                        # one that was made for the test start
+        safefs.move(base, world[1], world[0])
+    go_back(rec["spec"], trade["spec"])
     rec["packfix"] = trade["packfix"] or {}
     update(rec, trade=None)
     _clean(base)
@@ -452,7 +548,9 @@ def commit(rec, plan, update):
     """It starts, so it stays."""
     base = rec["datadir"]
     if plan.get("found") is not None:
-        history = rec.get("packs") or [{"at": 0, **rec["trade"]["spec"]}]
+        was = {"modpack": None, **rec["trade"]["spec"]}
+        # Older entries only say what could change then.
+        history = [{**{k: was[k] for k in ("preset", "version", "loader") if k in was}, **p} for p in rec.get("packs") or [{"at": 0, **was}]]
         at = max(int(time.time()), history[-1]["at"] + 1)
         rec["packs"] = [*history, {"at": at, **version_of(rec)}][-KEPT:]
         remember(rec, plan["found"])
@@ -775,3 +873,44 @@ def _write_client(rec, base: Path | None, kind, body, dest: Path):
     finally:
         if src:
             src.close()
+
+
+# ------------------------------------------------------------- which pack is this
+
+MARKS = {"project": r'modpackProjectID"?\s*[=:]\s*"?(\d+)|"projectID"\s*:\s*"?(\d+)', "name": r'modpackName"?\s*[=:]\s*"([^"\n]{1,80})"',
+         "version_name": r'modpackVersion"?\s*[=:]\s*"([^"\n]{1,60})"'}
+HASHED = 80 << 20
+
+
+def hints(rec) -> dict:
+    """What might tell the site which pack a server runs, if it doesn't know: the uploaded pack's
+    checksums and what it calls itself, and what the pack wrote down for Better Compatibility Checker."""
+    out = {}
+    path, noted = client_file(rec), client_file(rec).with_suffix(".sums")
+    if path.exists():
+        try:
+            out = json.loads(noted.read_text())
+        except (OSError, ValueError):
+            import fingerprint
+            with open(path, "rb") as fh:
+                out["sha1"] = hashlib.file_digest(fh, "sha1").hexdigest()
+            out["print"] = fingerprint.murmur2(path.read_bytes()) if path.stat().st_size <= HASHED else None
+            noted.write_text(json.dumps(out))
+        out["named"] = _named(path)
+    for file in ("config/bcc-common.toml", "config/bcc.json"):
+        text = safefs.read_text(rec["datadir"], file)
+        said = {k: next(g for g in m.groups() if g) for k, pattern in MARKS.items() if (m := re.search(pattern, text))}
+        said = {k: v for k, v in said.items() if v not in ("0", "CHANGE_ME", "Example", "1.2.3")}
+        if said:
+            out["marks"] = said
+            break
+    return out
+
+
+def declare(rec, pack, update):
+    """The owner says which pack this is. Nothing about the files changes."""
+    history = rec.get("packs") or [{"at": 0, "modpack": None, **version_of(rec)}]
+    rec["spec"].update(preset="modpack", modpack=pack, loader=rec["spec"].get("loader") or rec["spec"]["preset"])
+    rec["packs"] = [*history, {"at": max(int(time.time()), history[-1]["at"] + 1), **version_of(rec)}][-KEPT:]
+    forget_old(rec)
+    update(rec)

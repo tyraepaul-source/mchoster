@@ -220,7 +220,7 @@ def look(row) -> dict:
             found.update({k: source[k] for k in ("preset", "version", "loader_version")})
         if source["pack"]:
             found["notes"].append("The modpack's mods and settings are in the backup, but the new server doesn't know which modpack "
-                                  "it is, so it can't look for newer versions of the pack as a whole.")
+                                  "it is. Once it runs, you can tell it under Settings > Modpack.")
     db.run("UPDATE imports SET found=? WHERE id=?", json.dumps(found), row["id"])
     return found
 
