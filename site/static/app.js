@@ -36,8 +36,24 @@ async function api(path, { method = "GET", body } = {}) {
   }
   if (resp.status === 401) { location.reload(); return new Promise(() => {}); }
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || `Something went wrong (${resp.status}).`);
+  if (!resp.ok) throw Object.assign(new Error(data.error || `Something went wrong (${resp.status}).`), { status: resp.status });
   return data;
+}
+
+/** Send a piece of a file. A short break in the connection is no reason to give up. */
+async function piece(url, blob, stopped = () => false) {
+  for (let tries = 0; ; tries++) {
+    try { return await api(url, { method: "PUT", body: blob }); }
+    catch (e) {
+      if (tries === 6 || stopped() || (e.status >= 400 && e.status < 500)) throw e;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+    }
+  }
+}
+/** "1 GB of 6 GB, about 5m left" */
+function progress(got, size, began) {
+  const speed = got / (Date.now() - began) * 1000, left = speed && got < size ? (size - got) / speed : 0;
+  return `${bytes(got)} of ${bytes(size)}${left > 60 ? `, about ${duration(left)} left` : ""}`;
 }
 
 function toast(text, bad = false) {
@@ -632,12 +648,42 @@ if (files) {
     body.append("file", blob, "file");
     return api(url(path), { method: "POST", body });
   }
+  // Large ones go in pieces: no proxy lets many GB through at once.
+  const sending = $("[data-uploading]"), LARGE = 32 << 20;
+  let stopped = false;
+  $("button", sending).addEventListener("click", () => { stopped = true; $("button", sending).disabled = true; });
+  window.addEventListener("beforeunload", (ev) => { if (!sending.hidden) ev.preventDefault(); });
+  async function sendLarge(path, f) {
+    const at = url(path, "file/piece"), body = new FormData();
+    body.append("size", f.size);
+    const up = await api(at, { method: "POST", body });
+    if (!up.id) return send(path, f);
+    const began = Date.now(), say = (got) => {
+      $("span", sending).textContent = `Uploading ${f.name}: ${progress(got, f.size, began)}`;
+      $(".bar i", sending).style.width = `${100 * got / f.size}%`;
+    };
+    stopped = $("button", sending).disabled = false;
+    say(0);
+    sending.hidden = false;
+    try {
+      for (let got = 0, done = false; !done;) {
+        ({ got, done } = await piece(`${at}&id=${up.id}&at=${got}`, f.slice(got, got + up.piece), () => stopped));
+        if (stopped && !done) throw new Error("Cancelled.");
+        say(got);
+      }
+    } catch (e) {
+      api(`${at}&id=${up.id}`, { method: "DELETE" }).catch(() => {});
+      throw e;
+    } finally { sending.hidden = true; }
+  }
   async function upload(list) {
-    const btn = $("[data-upload]");
+    const btn = $("[data-upload]"), folder = cwd;          // they may look into others meanwhile
+    if (btn.disabled) return toast("Wait until the other upload is done.", true);
     btn.classList.add("working"); btn.disabled = true;
     let done = 0;
     for (const f of list) {
-      try { await send(join(f.name), f); done++; } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+      const path = folder ? `${folder}/${f.name}` : f.name;
+      try { await (f.size > LARGE ? sendLarge : send)(path, f); done++; } catch (e) { toast(`${f.name}: ${e.message}`, true); }
     }
     btn.classList.remove("working"); btn.disabled = false;
     if (done) toast(done === 1 ? `${list[0].name} uploaded.` : `${done} files uploaded.`);
@@ -1386,22 +1432,12 @@ if (pick) {
       if (!bedrock) await versions();
     }
     function again() { round++; fetching = false; id.value = file.value = ""; about = null; only(pickBox); }
-    async function piece(url, blob) {               // a short break in the connection is no reason to give up
-      for (let tries = 0; ; tries++) {
-        try { return (await api(url, { method: "PUT", body: blob })).got; }
-        catch (e) {
-          if (tries === 6) throw e;
-          await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
-        }
-      }
-    }
     file.addEventListener("change", async () => {
       const f = file.files[0], mine = ++round;
       if (!f) return;
       const text = $("span", sending), bar = $(".bar i", sending), began = Date.now();
       const say = (got) => {
-        const speed = got / (Date.now() - began) * 1000, left = speed && got < f.size ? (f.size - got) / speed : 0;
-        text.textContent = `Uploading ${f.name}: ${bytes(got)} of ${bytes(f.size)}${left > 60 ? `, about ${duration(left)} left` : ""}`;
+        text.textContent = `Uploading ${f.name}: ${progress(got, f.size, began)}`;
         bar.style.width = `${100 * got / f.size}%`;
       };
       say(0); only(sending);
@@ -1410,7 +1446,7 @@ if (pick) {
         body.append("name", f.name); body.append("size", f.size);
         const up = await api("/api/imports", { method: "POST", body }), url = `/api/imports/${up.id}`;
         for (let got = 0; got < f.size;) {
-          got = await piece(`${url}?at=${got}`, f.slice(got, got + up.piece));
+          ({ got } = await piece(`${url}?at=${got}`, f.slice(got, got + up.piece)));
           if (mine !== round) return;
           say(got);
         }

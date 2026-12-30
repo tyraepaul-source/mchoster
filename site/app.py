@@ -142,7 +142,7 @@ def _csrf():
 # What an account needs for each page and request about servers, see config.ACTIONS. A test
 # makes sure that nothing about a server is missing here.
 NEEDS = {name: tuple(actions.split()) for actions, names in {
-    "files": "server_files api_files api_file api_folder api_folder_zip folder_zip api_file_move api_unzip",
+    "files": "server_files api_files api_file api_file_piece api_folder api_folder_zip folder_zip api_file_move api_unzip",
     "mods": "server_mods api_mods api_pack api_players_pack players_pack api_server_pack server_pack server_plugins "
             "api_plugins api_plugin_search api_plugin_install "
             "server_datapacks api_datapacks api_datapack_search api_datapack_install api_datapack_upload api_datapack_textures",
@@ -170,7 +170,7 @@ def _allowed():
     needed = NEEDS.get(request.endpoint, ())
     if not needed or request.method == "GET" and request.endpoint in LOOKING or not (user := auth.current_user()):
         return
-    if request.endpoint == "api_file" and MOD_FILE.fullmatch(request.args.get("path", "")) and auth.can("mods", user):
+    if request.endpoint in ("api_file", "api_file_piece") and MOD_FILE.fullmatch(request.args.get("path", "")) and auth.can("mods", user):
         return
     if auth.denied(user) & set(needed):
         abort(403)
@@ -1352,6 +1352,32 @@ def api_file(server_id):
         remote.upload(path, stream, size)
         db.audit(actor(), "file.write", f"#{server_id} {srv['name']}: {path}")
     return jsonify(ok=True)
+
+
+@app.route("/api/servers/<int:server_id>/file/piece", methods=["POST", "PUT", "DELETE"])
+@login_required
+def api_file_piece(server_id):
+    """A large file in pieces, which go straight on to the hoster. POST begins, PUT adds one, DELETE gives up."""
+    srv, remote = load_server(server_id)
+    number = lambda text: int(text) if text.isascii() and text.isdigit() and len(text) < 16 else -1
+    path, uid = request.args.get("path", ""), request.args.get("id", "")
+    if request.method == "POST":
+        size = number(request.form.get("size", ""))
+        if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("pieces"):
+            if size < app.config["MAX_CONTENT_LENGTH"] - (1 << 20):
+                return jsonify(id=None)                  # then it has to go in one
+            raise HosterError(f"{srv['hoster']} runs an older version of mchoster that can't take files this large. Update it first.", 409)
+        return jsonify(id=remote.begin_file(path, size), piece=imports.PIECE)
+    if request.method == "DELETE":
+        remote.drop_file(uid)
+        return jsonify(ok=True)
+    length = request.content_length or 0
+    if not 0 < length <= imports.PIECE:
+        abort(400)
+    answer = remote.file_piece(path, uid, number(request.args.get("at", "")), request.stream, length)
+    if answer["done"]:
+        db.audit(actor(), "file.write", f"#{server_id} {srv['name']}: {path}")
+    return jsonify(answer)
 
 
 @app.post("/api/servers/<int:server_id>/folder")

@@ -1427,6 +1427,32 @@ class Access(Base):
         self.assertEqual(self.post(c, f"/admin/users/{free}/perms", actions=1, action=list(config.ACTIONS)).status_code, 302)
         self.assertEqual(set(json.loads(db.one("SELECT denied FROM users WHERE id=?", free)["denied"])), {"delete", "files", "create"})
 
+    def test_large_files(self):
+        root, a = self.user("root", "superadmin"), self.hoster(pieces=True)
+        sid, seen = self.server(root, a, "s"), []
+
+        def call(h, m, p, query=None, body=None, length=None, **k):
+            seen.append((m, p, query, body.read() if m == "PUT" else body))
+            return {"id": "x" * 32} if m == "POST" else {"got": 3, "done": True}
+        hosters.call = call
+        c = self.client("root")
+        url = f"/api/servers/{sid}/file/piece?path=w.zip"
+        up = self.post(c, url, size=6 << 30).json
+        self.assertEqual((up["piece"], seen[-1][3]), (imports.PIECE, {"size": 6 << 30}))
+        r = c.put(f"{url}&id={up['id']}&at=0", data=b"abc", headers={"X-CSRF-Token": c.token})
+        self.assertEqual((r.json["done"], seen[-1][2]["path"], seen[-1][3]), (True, "w.zip", b"abc"))
+        self.assertEqual(c.put(f"{url}&id=1&at=0", data=b"abc").status_code, 400)          # no token
+        self.user("eve")
+        self.assertEqual(self.post(self.client("eve"), url, size=5).status_code, 404)
+        self.post(self.r if hasattr(self, "r") else c, "/admin/users/new", username="modder", password="password1", limits=1,
+                  lim_server=[sid], actions=1, action=["mods"])
+        m = self.client("modder")
+        self.assertEqual(self.post(m, url, size=5).status_code, 403)
+        self.assertEqual(self.post(m, f"/api/servers/{sid}/file/piece?path=mods/x.jar", size=5).status_code, 200)
+        fleet._snap[a]["capacity"]["pieces"] = False
+        self.assertIsNone(self.post(c, url, size=50 << 20).json["id"])
+        self.assertIn("older version", self.post(c, url, size=6 << 30).json["error"])
+
     def test_every_request_about_servers_has_a_rule(self):
         for rule in site.app.url_map.iter_rules():
             if "server_id" in rule.arguments:

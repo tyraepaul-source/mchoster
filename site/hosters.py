@@ -108,6 +108,17 @@ class Remote:
     def upload(self, path, stream, length):
         return self._call("PUT", "/file", {"path": path, **self.unlocked}, stream, length=length, timeout=600)
 
+    def begin_file(self, path, size):
+        """For a large file: the id to send its pieces under."""
+        return self._call("POST", "/piece", {"path": path, **self.unlocked}, {"size": size})["id"]
+
+    def file_piece(self, path, uid, at, stream, length):
+        return self._call("PUT", "/piece", {"path": path, "id": uid, "at": at, **self.unlocked}, Part(stream, length),
+                          length=length, timeout=600)
+
+    def drop_file(self, uid):
+        return self._call("DELETE", "/piece", {"id": uid})
+
     def delete_file(self, path):
         return self._call("DELETE", "/file", {"path": path, **self.unlocked})
 

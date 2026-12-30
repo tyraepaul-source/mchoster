@@ -206,7 +206,7 @@ needs room for it until the new server has it. A server made from a modpack's ba
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded
-as a `.zip` while the game runs. Tick several files and folders to download, copy, move or delete them together. **Unzip**, in the menu of a `.zip`, unpacks it there. For a world it suggests the folder your server plays. **Export**, in a server's settings, packs the whole
+as a `.zip` while the game runs. Large files are uploaded in pieces, so worlds of many GB work too, also behind a proxy. Tick several files and folders to download, copy, move or delete them together. **Unzip**, in the menu of a `.zip`, unpacks it there. For a world it suggests the folder your server plays. **Export**, in a server's settings, packs the whole
 server to run elsewhere.
 
 The site starts the backups, so none are made while it is off. To send them to an SFTP server
@@ -436,7 +436,7 @@ site/      app.py (pages, API), fleet.py (live status), provisioning.py (placeme
            theme.py, modpacks.py, packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
-           mirror.py (receiving copies), bring.py (importing), datapacks.py, backup.py (making, exporting, restoring). Standard library only
+           mirror.py (receiving copies), bring.py (importing), pieces.py (large uploads), unzip.py, datapacks.py, backup.py (making, exporting, restoring). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by mchoster-site, mchoster-hoster and mchoster-router (start-* are their old names)
 updater.py installs a new version, or puts the old one back

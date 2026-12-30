@@ -61,6 +61,7 @@ import mirror
 import packfix
 import packs
 import paper
+import pieces
 import presets
 import safefs
 import software
@@ -215,7 +216,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -1269,6 +1270,7 @@ def delete(rec):
         packs.discard(rec["id"])
         bring.discard(rec["id"])
         unzip.discard(rec["id"])
+        pieces.discard(rec["id"])
         with LOCK:
             SERVERS.pop(rec["id"], None)
             LIVE.pop(rec["id"], None)
@@ -1485,6 +1487,7 @@ def check_disks():
     packs.tidy(SERVERS)
     bring.tidy(SERVERS)
     unzip.tidy(SERVERS)
+    pieces.tidy(SERVERS)
     uploads = cfg.data_root() / ".uploads"
     for f in uploads.glob("*") if uploads.exists() else ():
         if time.time() - f.stat().st_mtime > UPLOAD_TTL:
@@ -1890,6 +1893,18 @@ class Handler(BaseHTTPRequestHandler):
             if made and rec.get("folder_zip") == q.get("path", ""):
                 return self.reply(200, {"state": "ready", "size": made["size"]})
             return self.reply(200, {"state": "none", "error": rec.get("folder_error")})
+        elif rest == ["piece"]:                          # a large file, see pieces.py
+            path, uid = q.get("path", ""), q.get("id", "")
+            if method == "PUT":
+                return self.reply(200, pieces.receive(rec, path, uid, int(q["at"]) if q.get("at", "").isdigit() else -1, self.rfile,
+                                                      self.length(pieces.LARGEST), lambda path, fn: self.place(rec, path, fn)))
+            if method == "POST":
+                size = self.body().get("size")
+                self.writable(rec, path)
+                return self.reply(201, {"id": pieces.begin(rec, path, size if type(size) is int else 0)})
+            if method == "DELETE":
+                pieces.drop(rec, uid)
+                return self.reply(200, {"ok": True})
         elif rest == ["unzip"] and method == "GET":
             if path := q.get("path"):
                 return self.reply(200, unzip.look(rec["datadir"], path, software.level(rec["datadir"])))
@@ -2035,6 +2050,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
+    def place(self, rec, path, fn):
+        """Have fn put a file somebody uploaded among the server's."""
+        self.writable(rec, path)
+        with noting_settings(rec, path):
+            fn()
+        if is_paper(rec) and safefs.split(path)[0] == paper.ON and paper.JAR.fullmatch(safefs.split(path)[-1]):
+            note_plugins(rec)
+
     def file_route(self, method, rec, path):
         base = rec["datadir"]
         if method == "GET":
@@ -2045,10 +2068,7 @@ class Handler(BaseHTTPRequestHandler):
             used = safefs.usage_bytes(base)
             if used + n > rec["spec"]["disk_gb"] * 1024 ** 3:
                 raise ApiError("not enough disk left on this server", 413)
-            with noting_settings(rec, path):
-                safefs.write(base, path, self.rfile, n)
-            if is_paper(rec) and safefs.split(path)[0] == paper.ON and paper.JAR.fullmatch(safefs.split(path)[-1]):
-                note_plugins(rec)
+            self.place(rec, path, lambda: safefs.write(base, path, self.rfile, n))
             return self.reply(200, {"ok": True})
         if method == "DELETE":
             safefs.delete(base, path)

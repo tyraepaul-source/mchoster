@@ -22,6 +22,7 @@ import packfix
 import packs
 import paper
 import presets
+import pieces
 import safefs
 import unzip
 import software
@@ -415,6 +416,47 @@ class Backups(Capacity):
             job.join(10)
         self.assertEqual(list(unzip.work(self.rec["id"]).glob("*")), [])
         return self.rec["unzip_error"]
+
+    def test_large_files_in_pieces(self):
+        placed = lambda path, fn: fn()
+        put = lambda uid, at, data, path="new/big.zip", said=None: pieces.receive(
+            self.rec, path, uid, at, io.BytesIO(data), said or len(data), placed)
+        uid = pieces.begin(self.rec, "/new//big.zip", 10)
+        self.assertEqual(put(uid, 0, b"01234"), {"got": 5, "done": False})
+        self.assertEqual(put(uid, 0, b"01234"), {"got": 5, "done": False}, "sent twice because the answer got lost")
+        self.assertEqual(put(uid, 5, b"567890"), {"got": 5, "done": False}, "more than was said")
+        with self.assertRaises(safefs.FsError):
+            put(uid, 5, b"567", said=5)                                        # the connection broke off
+        self.assertFalse((self.base / "new").exists())
+        for wrong in ("server.jar", "../x"):
+            with self.assertRaises(safefs.FsError):
+                put(uid, 5, b"56789", path=wrong)
+        self.assertEqual(put(uid, 5, b"56789"), {"got": 10, "done": True})
+        self.assertEqual((self.base / "new/big.zip").read_bytes(), b"0123456789")
+        self.assertEqual(put(uid, 5, b"56789"), {"got": 10, "done": True}, "the last answer got lost")
+        # not over a folder, and nothing stays behind when somebody gives up or starts again
+        uid = pieces.begin(self.rec, "world", 1)
+        with self.assertRaises(safefs.FsError):
+            put(uid, 0, b"x", path="world")
+        self.assertTrue((self.base / "world/r.mca").exists())
+        pieces.drop(self.rec, uid)
+        first, second = pieces.begin(self.rec, "a", 5), pieces.begin(self.rec, "a", 5)
+        with self.assertRaises(safefs.FsError):
+            put(first, 0, b"x", path="a")
+        # what is on its way counts
+        self.addCleanup(setattr, backup, "GB", backup.GB)
+        backup.GB = safefs.usage_bytes(self.base) + 8
+        self.rec["spec"]["disk_gb"] = 1
+        with self.assertRaises(safefs.FsError):
+            pieces.begin(self.rec, "b", 5)
+        pieces.drop(self.rec, second)
+        pieces.begin(self.rec, "b", 5)
+        pieces.tidy({self.rec["id"]})
+        self.assertEqual(len(list(pieces.folder(self.rec["id"]).glob("*.json"))), 2)
+        for f in pieces.folder(self.rec["id"]).glob("*"):
+            os.utime(f, (1, 1))
+        pieces.tidy({self.rec["id"]})
+        self.assertEqual(list(pieces.folder(self.rec["id"]).glob("*")), [])
 
     def test_unzipping_a_world(self):
         read = lambda path: safefs.read_text(self.base, path)
