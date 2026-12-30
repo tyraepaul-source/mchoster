@@ -1,7 +1,8 @@
 /* Funny mode, see funny.css. Nothing here changes what a button does, or gets in its way. */
 (() => {
   const root = document.documentElement, calm = matchMedia("(prefers-reduced-motion: reduce)");
-  const on = () => "funny" in root.dataset && !calm.matches && !document.hidden;
+  /** Whether this effect is on, and may be seen right now. */
+  const on = (effect) => (root.dataset.funny || "").split(" ").includes(effect) && !calm.matches && !document.hidden;
   const any = (list) => list[Math.floor(Math.random() * list.length)];
   const between = (a, b) => a + Math.random() * (b - a);
 
@@ -11,10 +12,10 @@
   const colours = document.head.appendChild(document.createElement("style"));
   let last = "";
   function swap() {
-    if (on()) {
+    if (on("colors")) {
       const choosing = document.querySelector("#theme");       // there they need to see the real ones
       last = any(SOLID.filter((c) => c !== last));
-      colours.textContent = choosing ? "" : `html[data-funny] { --solid: ${last} !important; --on-solid: #fff !important; --solid-hover: color-mix(in srgb, ${last} 80%, #000) !important; --accent: ${any(BRIGHT)} !important; }`;
+      colours.textContent = choosing ? "" : `html[data-funny~=colors] { --solid: ${last} !important; --on-solid: #fff !important; --solid-hover: color-mix(in srgb, ${last} 80%, #000) !important; --accent: ${any(BRIGHT)} !important; }`;
       document.querySelectorAll(".side nav .icon").forEach((i) => { i.style.color = any(BRIGHT); });
     }
   }
@@ -38,10 +39,9 @@
   }
 
   document.addEventListener("click", (ev) => {
-    if (!on()) return;
     const btn = ev.target.closest?.(".btn");
-    if (btn) burst(ev.clientX || btn.getBoundingClientRect().left + 20, ev.clientY || btn.getBoundingClientRect().top + 10, 9);
-    if (ev.target.closest?.("[data-theme-toggle]")) {
+    if (btn && on("blocks")) burst(ev.clientX || btn.getBoundingClientRect().left + 20, ev.clientY || btn.getBoundingClientRect().top + 10, 9);
+    if (ev.target.closest?.("[data-theme-toggle]") && on("roll")) {
       const page = document.querySelector(".shell");          // around the middle of what is on screen
       if (page) page.style.transformOrigin = `50% ${scrollY + innerHeight / 2}px`;
       root.classList.add("fun-roll");
@@ -50,7 +50,7 @@
   });
   document.addEventListener("submit", (ev) => {
     const btn = ev.submitter;
-    if (!on() || !btn?.classList.contains("btn")) return;
+    if (!on("spin") || !btn?.classList.contains("btn")) return;
     btn.classList.add("fun-go");
     setTimeout(() => btn.classList.remove("fun-go"), 550);
   });
@@ -58,7 +58,7 @@
   // good news
   const toasts = document.querySelector(".toasts");
   const cheer = (t) => {
-    if (on() && t.matches?.(".toast:not(.error, .offer)")) setTimeout(() => {
+    if (on("cheer") && t.matches?.(".toast:not(.error, .offer)")) setTimeout(() => {
       const at = t.getBoundingClientRect();
       if (at.width) burst(at.left + at.width / 2, at.top, 14, ["🎉", "💎", "⭐", "🧱", "🥕", "🍞", "🐟"]);
     }, 500);
@@ -71,7 +71,7 @@
   // somebody walks by now and then, and can be poked
   const MOBS = { "🐔": "🥚", "🐷": "🥓", "🐑": "🧶", "🐄": "🥛", "🐢": "🌱", "🐸": "💚", "🦆": "🪶", "🐝": "🍯" };
   function visit() {
-    if (on() && !document.querySelector("dialog[open], .fun-mob")) {
+    if (on("animals") && !document.querySelector("dialog[open], .fun-mob")) {
       const [who, gift] = any(Object.entries(MOBS)), mob = document.createElement("button"), body = document.createElement("span");
       mob.type = "button";
       mob.tabIndex = -1;                         // not in the way of the keyboard, or of screen readers
@@ -95,12 +95,18 @@
   }
   setTimeout(visit, 8000);
 
-  // on the settings page: try it out before saving
-  const box = document.querySelector("#theme [name=funny]");
-  const sync = () => {
-    root.toggleAttribute("data-funny", box.checked);
-    if (box.checked) swap(); else document.querySelectorAll(".side nav .icon").forEach((i) => { i.style.color = ""; });
-  };
-  box?.addEventListener("change", sync);
+  // on the settings pages: try it out before saving
+  const form = document.querySelector("#theme");
+  if (form?.fun) {
+    const ticks = [...form.fun], box = form.querySelector("[type=checkbox][name=funny]");
+    const sync = (ev) => {
+      if (ev.target === box && box.checked && !ticks.some((t) => t.checked)) ticks.forEach((t) => { t.checked = true; });
+      if (!["fun", "funny", "fun_look"].includes(ev.target.name)) return;
+      const how = form.querySelector("[name=fun_look]:checked"), chosen = ticks.filter((t) => t.checked).map((t) => t.value).join(" ");
+      root.dataset.funny = box ? (box.checked ? chosen : "") : how.value === "own" ? chosen : how.dataset.effects || "";
+      if (on("colors")) swap(); else document.querySelectorAll(".side nav .icon").forEach((i) => { i.style.color = ""; });
+    };
+    form.addEventListener("change", sync);
+  }
   swap();
 })();

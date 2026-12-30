@@ -50,6 +50,7 @@ code, .mono { font-family: var(--mono); font-size: 13px; }
 .side nav a, .side .foot a, .side .foot button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: none; color: var(--soft); font: inherit; text-align: left; cursor: pointer; }
 .side nav a:hover, .side .foot a:hover, .side .foot button:hover { background: var(--hover); color: var(--text); }
 .side nav a[aria-current] { background: var(--hover); color: var(--text); font-weight: 500; }
+.side .foot .who { min-width: 0; line-height: 1.35; overflow-wrap: anywhere; } .side .foot .who small { display: block; font-size: 12px; font-weight: 400; color: var(--faint); }
 .side .foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 2px; }
 .btn.menu-toggle { display: none; margin-left: auto; }
 .page { padding: 32px 40px 64px; }

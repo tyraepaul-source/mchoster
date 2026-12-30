@@ -1,6 +1,9 @@
-"""The site's colours. Everything has a neutral default (static/style.css); an admin can
-set an accent colour, and change any single colour for the light and the dark look."""
+"""How the site looks. Everything has a neutral default (static/style.css); an admin can
+set an accent colour, and change any single colour for the light and the dark look, and turn
+on funny mode (static/funny.js). That is what everybody gets who didn't choose something else
+for themselves: users.look has their own "theme" and "funny", if any."""
 import hashlib
+import json
 import re
 
 import config as site_cfg
@@ -18,6 +21,18 @@ COLOURS = {
 LOOKS = ("light", "dark")
 ACCENTS = (("Green", "#15803d"), ("Teal", "#0f766e"), ("Blue", "#2563eb"), ("Purple", "#7c3aed"),
            ("Pink", "#be185d"), ("Red", "#b91c1c"), ("Orange", "#c2410c"), ("Gold", "#a16207"))
+# What funny mode consists of: name: (label, what happens)
+FUNNY = {
+    "spin": ("Spinning buttons", "The whole button turns while something loads"),
+    "bars": ("Rainbow bars", "Progress bars in every color, moving"),
+    "colors": ("Changing colors", "Main buttons, the logo and menu icons change color by themselves"),
+    "blocks": ("Flying blocks", "Bits of block fly off the buttons you click"),
+    "cheer": ("Cheering messages", "Good news falls in with confetti, bad news shakes"),
+    "scared": ("Scared delete buttons", "They tremble when you point at them"),
+    "animals": ("Animals", "One walks by now and then. Click it"),
+    "roll": ("Barrel roll", "The page turns over when you switch the theme"),
+    "windows": ("Spinning windows", "Dialogs turn while they open"),
+    "wiggle": ("Wiggling", "The logo, icons, titles and checkboxes can't sit still")}
 HEX = re.compile(r"#[0-9a-f]{6}")
 
 
@@ -37,9 +52,14 @@ def contrast(a, b) -> float:
     return (b + .05) / (a + .05)
 
 
-def current() -> dict:
+def own(user) -> dict:
+    """What somebody chose for themselves: "theme", "funny", both or nothing."""
+    return json.loads(user["look"] or "{}") if user else {}
+
+
+def current(user=None) -> dict:
     """{"accent": "" or colour, "light": {name: colour}, "dark": {...}} - changed ones only"""
-    saved = site_cfg.get("theme") or {}
+    saved = own(user).get("theme") or site_cfg.get("theme") or {}
     return {"accent": saved.get("accent", ""), **{look: saved.get(look, {}) for look in LOOKS}}
 
 
@@ -68,6 +88,38 @@ def read(form) -> dict:
     return out
 
 
+def funny(user=None) -> dict:
+    """{"on": bool, "parts": the names of the effects that are chosen}"""
+    saved = own(user).get("funny")
+    if saved is None:
+        saved = site_cfg.get("funny")
+    if not isinstance(saved, dict):                      # one switch for everything, in 0.21.0
+        return {"on": bool(saved), "parts": list(FUNNY)}
+    return {"on": saved["on"], "parts": [p for p in FUNNY if p in saved["parts"]]}
+
+
+def effects(user=None) -> str:
+    chosen = funny(user)
+    return " ".join(chosen["parts"]) if chosen["on"] else ""
+
+
+def read_funny(form) -> dict:
+    parts = [p for p in FUNNY if p in form.getlist("fun")]
+    return {"on": bool(form.get("funny")) and bool(parts), "parts": parts or list(FUNNY)}
+
+
+def read_own(form) -> str:
+    """What the form on somebody's own page says, as stored."""
+    out = {}
+    if form.get("look") == "own":
+        out["theme"] = read(form)
+    if form.get("fun_look") == "own":
+        out["funny"] = read_funny(form)
+    elif form.get("fun_look") == "off":
+        out["funny"] = {"on": False, "parts": list(FUNNY)}
+    return json.dumps(out)
+
+
 def css(theme=None) -> str:
     theme, out = theme or current(), []
     for look, where in (("light", ':root:not([data-theme="dark"])'), ("dark", ':root[data-theme="dark"]')):
@@ -82,6 +134,6 @@ def css(theme=None) -> str:
     return "\n".join(out)
 
 
-def version() -> str | None:
-    text = css()
+def version(user=None) -> str | None:
+    text = css(current(user))
     return hashlib.sha256(text.encode()).hexdigest()[:12] if text else None

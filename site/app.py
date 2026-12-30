@@ -131,6 +131,8 @@ STARTUP = {      # when a hoster's machine is turned on
     "running": ("Servers that were running", "Servers that were running start again after a reboot"),
     "all": ("Every server", "Every server starts after a reboot")}
 
+LOOK_FIELDS = dict(colours=theme.COLOURS, looks=theme.LOOKS, accents=theme.ACCENTS, colour=theme.default, FUNNY=theme.FUNNY)
+
 # ----------------------------------------------------------------- plumbing
 
 @app.before_request
@@ -224,7 +226,7 @@ def _globals():
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
-                advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(), funny=bool(site_cfg.get("funny")),
+                advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(user), effects=theme.effects(user),
                 STARTUP=STARTUP)
 
 
@@ -289,8 +291,9 @@ def _backup_error(exc):
 
 @app.get("/theme.css")
 def theme_css():
-    resp = Response(theme.css(), mimetype="text/css")
-    if request.args.get("v") == theme.version():      # the address changes with the colours
+    user = auth.current_user()
+    resp = Response(theme.css(theme.current(user)), mimetype="text/css")
+    if request.args.get("v") == theme.version(user):      # the address changes with the colours, whoever's they are
         resp.headers["Cache-Control"] = "public, max-age=31536000"
     return resp
 
@@ -431,7 +434,20 @@ def account():
             db.audit(user["username"], "user.password")
             flash("Password changed. Other devices have been signed out.", "ok")
             return redirect(url_for("account"))
-    return render_template("account.html")
+    mine = auth.current_user()
+    return render_template("account.html", theme=theme.current(mine), funny=theme.funny(mine), own_look=theme.own(mine),
+                           site_effects=theme.effects(), **LOOK_FIELDS)
+
+
+@app.post("/account/look")
+@login_required
+def account_look():
+    try:
+        db.run("UPDATE users SET look=? WHERE id=?", theme.read_own(request.form), auth.current_user()["id"])
+        flash("Saved.", "ok")
+    except theme.ThemeError as exc:
+        flash(f"Not saved. {exc}", "error")
+    return redirect(url_for("account"))
 
 
 @app.post("/admin/users/<int:user_id>/become")
@@ -2225,8 +2241,8 @@ def admin_settings():
                ("curseforge_key", "stripe_secret", "stripe_webhook_secret")},
         webhook_url=url_for("stripe_webhook", _external=True), autostart=site_cfg.autostart(),
         may_choose_folders=may_choose_folders(), backup_dir=cfg.get("backup_dir", ""),
-        usual_folder=str(backups.standard_folder()), theme=theme.current(), colours=theme.COLOURS,
-        looks=theme.LOOKS, accents=theme.ACCENTS, colour=theme.default)
+        usual_folder=str(backups.standard_folder()), theme=theme.current(), funny=theme.funny(),
+        own_look=theme.own(auth.current_user()), **LOOK_FIELDS)
 
 
 def update_secrets(*keys):
@@ -2264,8 +2280,10 @@ def admin_settings_save(section):
             return redirect(url_for("admin_settings"))
     elif section == "theme":
         try:
-            form = {} if request.form.get("reset") else request.form
-            site_cfg.update(theme=theme.read(form), funny=bool(form.get("funny")))
+            if request.form.get("reset"):
+                site_cfg.update(theme={}, funny=False)
+            else:
+                site_cfg.update(theme=theme.read(request.form), funny=theme.read_funny(request.form))
         except theme.ThemeError as exc:
             flash(f"Not saved. {exc}", "error")
             return redirect(url_for("admin_settings"))

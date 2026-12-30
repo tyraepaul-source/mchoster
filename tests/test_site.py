@@ -1460,16 +1460,47 @@ class Access(Base):
         marks = lambda page: ("data-funny" in page, "funny.js" in page)
         self.assertEqual((marks(c.get("/servers").text), marks(anyone.get("/login").text)), ((False, False), (False, False)))
         self.assertEqual(marks(c.get("/admin/settings").text), (False, True))          # to try it out
-        self.post(c, "/admin/settings/theme", funny=1)
+        self.post(c, "/admin/settings/theme", funny=1, fun=list(theme.FUNNY))
         self.assertEqual((marks(c.get("/servers").text), marks(anyone.get("/login").text)), ((True, True), (True, True)))
         sid = self.server(self.row("root")["id"], self.hoster(), web_page="localhost/server/abc")
         page = anyone.get("/server/abc")
         self.assertEqual((page.status_code, marks(page.text)), (200, (False, False)), sid)
         self.post(c, "/admin/settings/theme", accent="#2563eb")                        # not ticked
         self.assertEqual(marks(c.get("/servers").text), (False, False))
-        self.post(c, "/admin/settings/theme", funny=1)
+        self.post(c, "/admin/settings/theme", funny=1, fun=["spin", "bars", "x"])
+        self.assertIn('data-funny="spin bars"', c.get("/servers").text)
         self.post(c, "/admin/settings/theme", funny=1, reset=1)
         self.assertEqual(marks(c.get("/servers").text), (False, False))
+        config.update(funny=True)                                                      # saved by 0.21.0
+        self.assertIn(f'data-funny="{" ".join(theme.FUNNY)}"', c.get("/servers").text)
+
+    def test_ones_own_look(self):
+        self.user("root", "superadmin")
+        self.user("ann")
+        self.addCleanup(config.update, funny=False, theme={})
+        r, a, anyone = self.client("root"), self.client("ann"), site.app.test_client()
+
+        def sees(c):
+            page = c.get("/account" if c is not anyone else "/login").text
+            sheet = re.search(r'/theme.css\?v=\w+', page)
+            css = c.get(sheet[0]) if sheet else None
+            if css:
+                self.assertIn("max-age", css.headers["Cache-Control"])
+            fun = re.search(r'<html[^>]*data-funny="([^"]*)"', page)
+            return next((x for x in ("#15803d", "#7c3aed") if css and x in css.text), None), fun[1] if fun else ""
+        green = dict(accent_on=1, accent="#15803d", funny=1, fun=["spin"])
+        self.post(r, "/admin/settings/theme", **green)
+        self.assertEqual([sees(c) for c in (r, a, anyone)], [("#15803d", "spin")] * 3)
+        self.post(a, "/account/look", look="site", fun_look="off")
+        self.assertEqual([sees(c) for c in (r, a, anyone)], [("#15803d", "spin"), ("#15803d", ""), ("#15803d", "spin")])
+        self.post(a, "/account/look", look="own", accent_on=1, accent="#7c3aed", fun_look="own", funny=1, fun=["roll", "bars"])
+        self.assertEqual([sees(c) for c in (r, a, anyone)], [("#15803d", "spin"), ("#7c3aed", "bars roll"), ("#15803d", "spin")])
+        self.assertNotIn("max-age", r.get(f"/theme.css?v={theme.version(self.row('ann'))}").headers["Cache-Control"], "somebody else's")
+        self.assertIn("Not saved", a.post("/account/look", data={"csrf": a.token, "look": "own", "light_text": "#ffffff"}, follow_redirects=True).text)
+        self.assertEqual(sees(a), ("#7c3aed", "bars roll"))
+        self.post(a, "/account/look", look="site", fun_look="site")
+        self.assertEqual((sees(a), self.row("ann")["look"]), (("#15803d", "spin"), "{}"))
+        self.assertEqual(self.post(anyone if hasattr(anyone, "token") else self.tokened(anyone), "/account/look").location, "/login")
 
     def test_every_request_about_servers_has_a_rule(self):
         for rule in site.app.url_map.iter_rules():
@@ -1541,6 +1572,11 @@ class Access(Base):
         Remote.online = 0
         copies._warn(Remote(), {})
         self.assertEqual((said, round(clock[0])), ([], 60))
+
+    @staticmethod
+    def tokened(c):
+        c.token = re.search(r'name="csrf" value="([^"]+)"', c.get("/login").text)[1]
+        return c
 
     def row(self, name):
         return db.one("SELECT * FROM users WHERE username=?", name)
@@ -1784,7 +1820,7 @@ class Access(Base):
         # it ends together with the right to it
         self.post(c, f"/admin/users/{uid}/become")
         db.run("UPDATE users SET perms='[]' WHERE id=?", full)
-        self.assertIn('user"></use></svg>full', c.get("/servers").text)
+        self.assertIn('<span class="who">full<', c.get("/servers").text)
         db.run("UPDATE users SET disabled=1 WHERE id=?", full)
         self.assertEqual(c.get("/servers").status_code, 302)
 

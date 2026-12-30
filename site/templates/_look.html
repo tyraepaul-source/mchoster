@@ -1,0 +1,19 @@
+{# How the site looks: for everyone (Settings) and for oneself (My settings). app.js and funny.js show it at once. #}
+{% macro colour_fields(theme, colours, looks, accents, colour) %}
+    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Accent color</legend>
+      <div class="swatches"><button type="button" class="swatch none" data-accent="" title="None" aria-label="None"></button>{% for name, value in accents %}<button type="button" class="swatch" data-accent="{{ value }}" style="background:{{ value }}" title="{{ name }}" aria-label="{{ name }}"></button>{% endfor %}
+        <label class="swatch own" title="Your own"><input type="color" name="accent" value="{{ theme.accent or '#2563eb' }}" aria-label="Your own accent color"></label></div>
+      <input type="checkbox" name="accent_on" value="1" {{ 'checked' if theme.accent }} hidden>
+    </fieldset>
+    <details class="more" {{ 'open' if theme.light or theme.dark }}><summary>Every color</summary><div class="stack" style="padding-top:16px;gap:20px">
+      <p class="hint">The page shows the light or dark look, whichever you use. “Switch theme” in the menu shows the other.</p>
+      <div class="colours"><span></span><b>Light</b><b>Dark</b>
+      {% for key, entry in colours.items() %}<span>{{ entry[0] }}</span>{% for look in looks %}<input type="color" name="{{ look }}_{{ key }}" data-default="{{ colour(key, look) }}" value="{{ theme[look].get(key) or (theme.accent if key == 'solid' and theme.accent else colour(key, look)) }}" aria-label="{{ entry[0] }}, {{ look }}">{% endfor %}{% endfor %}</div>
+    </div></details>
+    <div class="note bad" id="theme-warning" hidden><span></span></div>
+{% endmacro %}
+
+{% macro funny_parts(FUNNY, parts) %}
+<details class="more" data-fun><summary>Advanced</summary><fieldset class="stack sm" style="padding-top:12px"><legend class="label" style="padding-top:12px">What funny mode does</legend>
+  <div class="ticks open">{% for key, (label, text) in FUNNY.items() %}<label class="check"><input type="checkbox" name="fun" value="{{ key }}" {{ 'checked' if key in parts }}><span>{{ label }}<small>{{ text }}</small></span></label>{% endfor %}</div></fieldset></details>
+{% endmacro %}

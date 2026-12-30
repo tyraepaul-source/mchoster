@@ -1,6 +1,6 @@
 {% from "_ui.html" import icon with context %}
 <!doctype html>
-<html lang="en"{% if funny and not serious %} data-funny{% endif %}>
+<html lang="en"{% if effects and not serious %} data-funny="{{ effects }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=v) }}">
 {% if theme_version %}<link rel="stylesheet" href="{{ url_for('theme_css', v=theme_version) }}">
 {% endif %}
-{% if not serious and (funny or request.endpoint == 'admin_settings') %}<link rel="stylesheet" href="{{ url_for('static', filename='funny.css', v=v) }}">
+{% if not serious and (effects or request.endpoint in ('admin_settings', 'account')) %}<link rel="stylesheet" href="{{ url_for('static', filename='funny.css', v=v) }}">
 <script src="{{ url_for('static', filename='funny.js', v=v) }}" defer></script>
 {% endif %}
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2318181b'/><path d='M8 22V10l8 7 8-7v12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">

@@ -152,7 +152,10 @@ To change a server's CPU, RAM or disk later, use **Settings > Size** on the serv
 
 **Settings > Colors** changes the site's colors for everyone. **Funny mode**, in the same place, is off unless you turn it on. Buttons
 spin while they work, colors change by themselves, blocks fly off what you click, and animals walk by. Nothing works
-differently, players' public pages stay normal, and devices set to less motion don't show it.
+differently, players' public pages stay normal, and devices set to less motion don't show it. **Advanced** has a switch for every effect.
+
+That is the default for everyone. Under **My settings** (your name in the menu) each user can choose their own colors, and
+have funny mode off, or on with the effects they like, without changing it for others.
 
 ## Users and admins
 

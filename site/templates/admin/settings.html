@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_ui.html" import csrf_field, copy with context %}
+{% from "_look.html" import colour_fields, funny_parts with context %}
 {% macro secret(name, label, placeholder) %}
 <label class="field"><span>{{ label }}</span><input name="{{ name }}" type="password" autocomplete="off" placeholder="{{ 'Saved. Leave empty to keep it' if saved[name] else placeholder }}"></label>
 {% if saved[name] %}<label class="check"><input type="checkbox" name="clear_{{ name }}" value="1"><span>Remove the saved key</span></label>{% endif %}
@@ -39,20 +40,12 @@
   <footer><button class="btn primary">Save</button></footer></form>
 {% endif %}
 <form class="card" id="theme" method="post" action="{{ url_for('admin_settings_save', section='theme') }}">{{ csrf_field() }}
-  <header><h2>Colors</h2><p>For everyone who uses this site. You see changes right away, others once you save.</p></header>
+  <header><h2>Colors</h2><p>For everyone who uses this site. You see changes right away, others once you save. Anyone can choose something else for themselves under My settings.</p></header>
   <div class="body">
-    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Accent color</legend>
-      <div class="swatches"><button type="button" class="swatch none" data-accent="" title="None" aria-label="None"></button>{% for name, value in accents %}<button type="button" class="swatch" data-accent="{{ value }}" style="background:{{ value }}" title="{{ name }}" aria-label="{{ name }}"></button>{% endfor %}
-        <label class="swatch own" title="Your own"><input type="color" name="accent" value="{{ theme.accent or '#2563eb' }}" aria-label="Your own accent color"></label></div>
-      <input type="checkbox" name="accent_on" value="1" {{ 'checked' if theme.accent }} hidden>
-    </fieldset>
-    <details class="more" {{ 'open' if theme.light or theme.dark }}><summary>Every color</summary><div class="stack" style="padding-top:16px;gap:20px">
-      <p class="hint">The page shows the light or dark look, whichever you use. “Switch theme” in the menu shows the other.</p>
-      <div class="colours"><span></span><b>Light</b><b>Dark</b>
-      {% for key, entry in colours.items() %}<span>{{ entry[0] }}</span>{% for look in looks %}<input type="color" name="{{ look }}_{{ key }}" data-default="{{ colour(key, look) }}" value="{{ theme[look].get(key) or (theme.accent if key == 'solid' and theme.accent else colour(key, look)) }}" aria-label="{{ entry[0] }}, {{ look }}">{% endfor %}{% endfor %}</div>
-    </div></details>
-    <label class="check"><input type="checkbox" name="funny" value="1" {{ 'checked' if funny }}><span>Funny mode<small>Silly animations and colors that change by themselves. Tick it to try it out before you save. Nothing works differently, and people whose device is set to less motion don't get it</small></span></label>
-    <div class="note bad" id="theme-warning" hidden><span></span></div>
+    {% if own_look %}<p class="hint">You chose your own look under <a class="link" href="{{ url_for('account') }}">My settings</a>, so what you save here only shows for others.</p>{% endif %}
+    {{ colour_fields(theme, colours, looks, accents, colour) }}
+    <label class="check"><input type="checkbox" name="funny" value="1" {{ 'checked' if funny.on }}><span>Funny mode<small>Silly animations and colors that change by themselves. Tick it to try it out before you save. Nothing works differently, and people whose device is set to less motion don't get it</small></span></label>
+    {{ funny_parts(FUNNY, funny.parts) }}
   </div>
   <footer><button class="btn primary">Save</button><button class="btn ghost" name="reset" value="1">Back to the default</button></footer></form>
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='curseforge') }}">{{ csrf_field() }}

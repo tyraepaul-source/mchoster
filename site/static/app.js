@@ -836,6 +836,11 @@ if (themeForm) {
   let last = own.value;
   $$("[data-accent]", themeForm).forEach((b) => b.addEventListener("click", () => { touched.now = true; accent(b.dataset.accent); last = own.value; preview(); }));
   themeForm.addEventListener("input", (ev) => {
+    if (ev.target.name === "look" && ev.target.value === "site") {      // on one's own page: seen after saving
+      touched.now = false;
+      return root.removeAttribute("style");
+    }
+    if (ev.target.type !== "color" && ev.target.name !== "look") return;
     touched.now = true;
     if (ev.target === own) {
       const value = own.value;

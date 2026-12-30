@@ -27,7 +27,7 @@
       {% if admin_items|trim %}<span class="group">Admin</span>{{ admin_items }}{% endif %}
     </nav>
     <div class="foot">
-      <a href="{{ url_for('account') }}" {{ 'aria-current=page' if request.endpoint == 'account' }}>{{ icon('user') }}{{ user.username }}</a>
+      <a href="{{ url_for('account') }}" {{ 'aria-current=page' if request.endpoint == 'account' }}>{{ icon('user') }}<span class="who">{{ user.username }}<small>My settings</small></span></a>
       <button type="button" data-theme-toggle>{{ icon('sun') }}Switch theme</button>
       <form method="post" action="{{ url_for('logout') }}">{{ csrf_field() }}<button type="submit">{{ icon('log-out') }}Log out</button></form>
     </div>

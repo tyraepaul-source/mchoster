@@ -1,9 +1,27 @@
 {% extends "base.html" %}
 {% from "_ui.html" import csrf_field with context %}
-{% block title %}Account{% endblock %}
+{% from "_look.html" import colour_fields, funny_parts with context %}
+{% block title %}My settings{% endblock %}
 {% block width %}narrow{% endblock %}
 {% block content %}
-<div class="head"><div><h1>{{ user.username }}</h1><p>{{ {'superadmin': 'Site owner with every permission', 'admin': 'Admin', 'user': 'User'}[user.role] }}{% if group %} in the group {{ group.name }}{% endif %}</p></div></div>
+<div class="head"><div><h1>My settings</h1><p>{{ user.username }}. {{ {'superadmin': 'Site owner with every permission', 'admin': 'Admin', 'user': 'User'}[user.role] }}{% if group %} in the group {{ group.name }}{% endif %}</p></div></div>
+<form class="card" id="theme" data-conditional method="post" action="{{ url_for('account_look') }}">{{ csrf_field() }}
+  <header><h2>Look</h2><p>Only for you, on every device you sign in on. Light or dark is under “Switch theme” in the menu.</p></header>
+  <div class="body">
+    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Colors</legend>
+      <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
+        <label class="choice"><input type="radio" name="look" value="site" {{ 'checked' if not own_look.theme }}><b>Same as the site</b><small>Also when an admin changes them</small></label>
+        <label class="choice"><input type="radio" name="look" value="own" {{ 'checked' if own_look.theme }}><b>My own</b><small>Choose them here</small></label></div></fieldset>
+    <fieldset class="stack" data-when="look=own" hidden>{{ colour_fields(theme, colours, looks, accents, colour) }}</fieldset>
+    <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Funny mode</legend>
+      <span class="hint" style="margin:0 0 4px">Silly animations and colors that change by themselves. Nothing works differently.</span>
+      <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+        <label class="choice"><input type="radio" name="fun_look" value="site" data-effects="{{ site_effects }}" {{ 'checked' if not own_look.funny }}><b>Same as the site</b><small>{{ 'On right now' if site_effects else 'Off right now' }}</small></label>
+        <label class="choice"><input type="radio" name="fun_look" value="off" {{ 'checked' if own_look.funny and not funny.on }}><b>Off</b><small>Never for me</small></label>
+        <label class="choice"><input type="radio" name="fun_look" value="own" {{ 'checked' if own_look.funny and funny.on }}><b>On</b><small>Choose what it does</small></label></div></fieldset>
+    <fieldset data-when="fun_look=own" hidden><input type="hidden" name="funny" value="1">{{ funny_parts(FUNNY, funny.parts) }}</fieldset>
+  </div>
+  <footer><button class="btn primary">Save</button></footer></form>
 {% if real %}<p class="soft">Passwords can't be changed here while you use the site as somebody else. Set a new one under Users instead.</p>
 {% else %}<form class="card" method="post">{{ csrf_field() }}
   <header><h2>Change password</h2><p>Your other devices will be signed out.</p></header>
