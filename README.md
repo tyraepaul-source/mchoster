@@ -167,7 +167,7 @@ Files reach almost everything else, so take that away too if you want to keep so
 hoster, and if one member creates a server with 4 threads and 8 GB, all of them together have the other half left. The group also
 decides what its members can do. Their own hosters and limits don't apply while they are in it, but existing servers you
 gave them and actions you took from them do. A user is in one group at most, and admins in none. Under **My group** members see each other
-and what is used, and they can share servers with the group: when they create one, or under **Settings > Sharing**. Untick
+and what is used, and they can share servers with the group: when they create one, or under **Settings > Sharing**, where they can also pick single members. Untick
 **Members see each other and can share servers** to turn that off. Only admins who control every server can manage groups.
 
 **Giving a server to somebody else**: **Settings > Owner** on the server, with their exact username and your own password. Unless both are in

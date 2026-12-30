@@ -1553,22 +1553,52 @@ class Access(Base):
         sid = self.server(self.row("ann")["id"], self.hid, "castle")
         self.assertEqual(ben.get(f"/servers/{sid}").status_code, 404)
         self.assertNotIn("castle", ben.get("/group").text)
-        self.post(ann, f"/servers/{sid}/share", shared=1)
+        self.post(ann, f"/servers/{sid}/share", share="everyone")
         self.assertEqual((ben.get(f"/servers/{sid}").status_code, eve.get(f"/servers/{sid}").status_code), (200, 404))
         self.assertIn("castle", ben.get("/group").text)
         self.assertEqual(eve.get("/group").status_code, 404)
         self.assertEqual(self.post(ben, f"/api/servers/{sid}/start").status_code, 200)
-        for path, data in (("delete", {}), ("size", dict(vcpus=1, ram_gb=1, disk_gb=1)), ("share", {}),
+        for path, data in (("delete", {}), ("size", dict(vcpus=1, ram_gb=1, disk_gb=1)), ("share", {"share": "nobody"}),
                            ("owner", dict(username="ben", password="password1"))):
             self.assertEqual(self.post(ben, f"/servers/{sid}/{path}", **data).status_code, 403, path)
         # an admin turns it off
         self.post(self.r, "/admin/groups/save", id=gid, name="Friends", limits=1, member=[self.row("ann")["id"], self.row("ben")["id"]])
         self.assertEqual(ben.get(f"/servers/{sid}").status_code, 404)
         self.assertNotIn("ann", ben.get("/group").text)
-        self.assertEqual(self.post(ann, f"/servers/{sid}/share", shared=1).status_code, 403)
+        self.assertEqual(self.post(ann, f"/servers/{sid}/share", share="everyone").status_code, 403)
         # in another group, nothing is shared until they say so
         self.post(self.r, "/admin/groups/save", name="Others", limits=1, sharing=1, member=[self.row("ann")["id"], self.row("eve")["id"]])
         self.assertEqual(eve.get(f"/servers/{sid}").status_code, 404)
+
+    def test_sharing_with_one_member(self):
+        gid = self.friends("ann", "ben", "cat")
+        eve = self.user("eve")
+        ann, ben, cat = self.client("ann"), self.client("ben"), self.client("cat")
+        ids = {n: self.row(n)["id"] for n in ("ann", "ben", "cat")}
+        sid = self.server(ids["ann"], self.hid, "castle")
+        can = lambda: [c.get(f"/servers/{sid}").status_code == 200 for c in (ben, cat)]
+        self.post(ann, f"/servers/{sid}/share", share="some", member=[ids["ben"], eve, ids["ann"]])
+        self.assertEqual(([u["username"] for u in site.groups.shared_with(sid)], can()), (["ben"], [True, False]))
+        self.assertIn("Shared with you", ben.get(f"/servers/{sid}").text)
+        self.assertEqual(("castle" in ben.get("/group").text, "castle" in cat.get("/group").text), (True, False))
+        self.assertEqual(self.post(ben, f"/servers/{sid}/share", share="everyone").status_code, 403)
+        self.assertEqual(self.post(ben, f"/servers/{sid}/delete").status_code, 403)
+        self.post(ann, f"/servers/{sid}/share", share="everyone")
+        self.assertEqual(can(), [True, True])
+        self.post(ann, f"/servers/{sid}/share", share="some", member=[ids["cat"]])
+        self.assertEqual(can(), [False, True])
+        # giving it to somebody in the group leaves the rest as it is
+        self.post(ann, f"/servers/{sid}/owner", username="ben", password="password1")
+        self.assertEqual((can(), ann.get(f"/servers/{sid}").status_code), ([True, True], 404))
+        # leaving the group ends it, also after coming back
+        for group in (0, gid):
+            self.post(self.r, f"/admin/users/{ids['cat']}/perms", group=group)
+            self.assertEqual(can(), [True, False])
+        self.post(ben, f"/servers/{sid}/share", share="some", member=[ids["cat"]])
+        self.post(self.r, "/admin/groups/save", id=gid, name="Friends", limits=1, member=list(ids.values()))      # turned off
+        self.assertEqual(can(), [True, False])
+        db.run("DELETE FROM servers WHERE id=?", sid)
+        self.assertEqual(db.all("SELECT * FROM server_shares"), [])
 
     def test_giving_a_server_away(self):
         self.friends("ann", "ben")

@@ -466,7 +466,7 @@ def group():
         "group.html", mine=mine, given=given, total=limits.used(group_id=mine["id"]),
         hosters=[(h, given["hosters"][str(h["id"])], limits.used(h["id"], group_id=mine["id"])) for h in usable_hosters()],
         members=[(m, limits.used(user_id=m["id"])) for m in groups.members(mine["id"])] if mine["sharing"] else [],
-        shared=[s for s in visible_servers() if s["shared"] and s["owner_group"] == mine["id"]] if mine["sharing"] else [])
+        shared=[s for s in visible_servers() if s["owner_group"] == mine["id"] and (s["shared"] or groups.shared_with(s["id"]))] if mine["sharing"] else [])
 
 
 # ------------------------------------------------------------------ servers
@@ -509,7 +509,7 @@ def load_server(server_id):
     if not row or not limits.may_control(auth.current_user(), row):
         abort(404)
     hoster = db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"])
-    return decorate(row), Remote(hoster, row["hoster_server_id"], row["unlocked"])
+    return {**decorate(row), "shares": groups.shared_with(server_id)}, Remote(hoster, row["hoster_server_id"], row["unlocked"])
 
 
 @app.get("/servers")
@@ -923,7 +923,7 @@ def server_settings(server_id):
                            usual_folder=site_cfg.get("backup_dir") or str(backups.standard_folder()),
                            backup_text=backups.describe(srv), able=backups.able(srv["hoster_id"]),
                            kept_here=len(backups.on_site(server_id)),
-                           share_with=group_to_share_with(srv), may_give=limits.may_hand_over(auth.current_user(), srv),
+                           share_with=group_to_share_with(srv), members=groups.members(srv["owner_group"]), may_give=limits.may_hand_over(auth.current_user(), srv),
                            follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote))
 
 
@@ -964,10 +964,17 @@ def group_to_share_with(srv):
 @login_required
 def server_share(server_id):
     srv, _ = load_server(server_id)
-    group, on = group_to_share_with(srv) or abort(403), bool(request.form.get("shared"))
-    db.run("UPDATE servers SET shared=? WHERE id=? AND user_id=?", int(on), server_id, srv["user_id"])
-    db.audit(actor(), "server.share" if on else "server.unshare", f"#{server_id} {srv['name']}: {group['name']}")
-    flash(f"{group['name']} can use this server now." if on else "This server is no longer shared.", "ok")
+    group, how = group_to_share_with(srv) or abort(403), request.form.get("share")
+    if how not in ("nobody", "everyone", "some"):
+        abort(400)
+    chosen = {int(i) for i in request.form.getlist("member") if i.isascii() and i.isdigit()} if how == "some" else set()
+    groups.share(srv, how == "everyone", chosen)
+    names = group["name"] if how == "everyone" else ", ".join(u["username"] for u in groups.shared_with(server_id))
+    db.audit(actor(), "server.share" if names else "server.unshare", f"#{server_id} {srv['name']}: {names or 'nobody'}")
+    if how == "some" and not names:
+        flash("Nobody was ticked, so this server isn't shared.", "error")
+    else:
+        flash(f"Shared with {names}." if names else "This server isn't shared.", "ok")
     return redirect(url_for("server_settings", server_id=server_id) + "#share")
 
 

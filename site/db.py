@@ -84,6 +84,11 @@ CREATE TABLE IF NOT EXISTS servers (
     error TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS server_shares (       -- with single members of its owner's group
+    server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (server_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS routes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,                          -- http | redirect | java | bedrock
@@ -158,7 +163,7 @@ MIGRATIONS = [
     ("users", "denied", "TEXT NOT NULL DEFAULT '[]'"),        # JSON list of config.ACTIONS they can't do
     ("imports", "source", "TEXT NOT NULL DEFAULT ''"),        # JSON, the server whose backup it is
     ("users", "group_id", "INTEGER NOT NULL DEFAULT 0"),      # see groups.py
-    ("servers", "shared", "INTEGER NOT NULL DEFAULT 0"),      # its owner's group may use it
+    ("servers", "shared", "INTEGER NOT NULL DEFAULT 0"),      # everyone in its owner's group may use it
     # On a copy only, see copies.py:
     ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows
     ("servers", "copy_kind", "TEXT NOT NULL DEFAULT ''"),     # '' (independent) | shallow | live

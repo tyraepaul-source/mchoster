@@ -66,9 +66,10 @@ def shared_with(user) -> list[int]:
 
 
 def in_group(user, server) -> bool:
-    """Whether its owner shares it with a group this user is in."""
-    return bool(server["shared"] and user["role"] == "user" and user["group_id"]
-                and server["owner_group"] == user["group_id"] and groups.of(user)["sharing"])
+    """Whether its owner shares it with this user: with their whole group, or with some in it."""
+    return bool(user["role"] == "user" and user["group_id"] and server["owner_group"] == user["group_id"]
+                and (server["shared"] or db.one("SELECT 1 FROM server_shares WHERE server_id=? AND user_id=?", server["id"], user["id"]))
+                and groups.of(user)["sharing"])
 
 
 def may_control(user, server) -> bool:

@@ -188,6 +188,8 @@ def hand_over(server, hoster, to, by_admin=False):
         if not db.run("UPDATE servers SET user_id=?, shared=? WHERE id=? AND user_id=?", to["id"],
                       server["shared"] if same_group else 0, server["id"], server["user_id"]).rowcount:
             raise ProvisionError("This server has just changed owner.")
+        db.run("DELETE FROM server_shares WHERE server_id=?" + (" AND user_id=?" if same_group else ""),
+               server["id"], *([to["id"]] if same_group else []))
 
 
 def candidates(user, listing) -> list:

@@ -31,10 +31,27 @@ def members(group_id) -> list:
 
 def moving(user_id, group_id) -> list[tuple]:
     """The changes that put somebody in a group, or in none (0). What they shared was shared
-    with the old group, so that ends."""
-    return [("UPDATE servers SET shared=0 WHERE user_id=? AND NOT EXISTS "
+    with the old group, and so was what they were given, so that ends."""
+    return [("DELETE FROM server_shares WHERE (user_id=? OR server_id IN (SELECT id FROM servers WHERE user_id=?)) "
+             "AND NOT EXISTS (SELECT 1 FROM users WHERE id=? AND group_id=?)", user_id, user_id, user_id, group_id),
+            ("UPDATE servers SET shared=0 WHERE user_id=? AND NOT EXISTS "
              "(SELECT 1 FROM users WHERE id=? AND group_id=?)", user_id, user_id, group_id),
             ("UPDATE users SET group_id=? WHERE id=? AND role='user'", group_id, user_id)]
+
+
+def shared_with(server_id) -> list:
+    """The single members a server is shared with."""
+    return db.all("SELECT u.id, u.username FROM server_shares s JOIN users u ON u.id=s.user_id "
+                  "WHERE s.server_id=? ORDER BY u.username COLLATE NOCASE", server_id)
+
+
+def share(server, everyone: bool, member_ids=()):
+    """With everyone in the owner's group, with some of them, or with nobody."""
+    may = {m["id"] for m in members(server["owner_group"])} - {server["user_id"]}
+    db.together(("UPDATE servers SET shared=? WHERE id=? AND user_id=?", int(everyone), server["id"], server["user_id"]),
+                ("DELETE FROM server_shares WHERE server_id=?", server["id"]),
+                *(("INSERT INTO server_shares (server_id, user_id) VALUES (?,?)", server["id"], uid)
+                  for uid in sorted(may & set(member_ids)) if not everyone))
 
 
 def save(group_id, name, limits, denied, sharing, member_ids) -> int:
