@@ -625,6 +625,13 @@ if (backupTable) {
   const empty = $("#no-backups"), back = $("#restore"), del = $("#delete-backup");
   const when = (at) => new Date(at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   let chosen = null, seen = "";
+  const make = async (b, btn) => {
+    btn.disabled = true;
+    const body = new FormData();
+    body.append("place", b.place); body.append("name", b.name);
+    try { location.href = (await api(`/api/servers/${SID}/backup-server`, { method: "POST", body })).url; }
+    catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
   const ask = (dialog, b, text) => { chosen = b; $("p", dialog).textContent = text; dialog.showModal(); };
   refresh = every(3000, async () => {
     const data = await api(`/api/servers/${SID}/backups`);
@@ -640,6 +647,7 @@ if (backupTable) {
       el("td", { "data-label": "Size", class: "num nowrap" }, bytes(b.size)),
       el("td", { class: "end" }, el("div", { class: "row tight" },
         data.live.can.backup ? el("button", { type: "button", class: "btn sm", onclick: () => ask(back, b, `The server's files are replaced by the ones from ${when(b.at)}.`) }, "Go back to this") : null,
+        backupTable.closest("table").hasAttribute("data-make") ? el("button", { type: "button", class: "btn sm", title: "Make another server from this backup", onclick: (ev) => make(b, ev.currentTarget) }, icon("plus"), "New server") : null,
         el("a", { class: "btn ghost sm icon-only", href: url(b), "aria-label": "Download", title: "Download" }, icon("download")),
         el("button", { type: "button", class: "btn ghost sm icon-only", "aria-label": "Delete", title: "Delete", onclick: () => ask(del, b, `The one from ${when(b.at)} will be gone for good.`) }, icon("trash-2")))))));
   });
@@ -1290,7 +1298,7 @@ if (pick) {
   if (bring) {
     const id = form.import_id, file = $("input[type=file]", bring), [pickBox, sending, found] = ["[data-pick]", "[data-sending]", "[data-found]"].map((s) => $(s, bring));
     const kind = form.import_kind, mc = form.import_version, build = form.import_loader_version;
-    let round = 0, about = null;
+    let round = 0, about = null, fetching = false;
     const only = (box) => [pickBox, sending, found].forEach((b) => { b.hidden = b !== box; });
     const NAMED = { bedrock: "Bedrock", vanilla: "Vanilla", paper: "Paper", folia: "Folia", fabric: "Fabric", forge: "Forge", neoforge: "NeoForge" };
     const MODDED = ["fabric", "forge", "neoforge"];
@@ -1318,7 +1326,8 @@ if (pick) {
     async function show(info) {
       about = info.found;
       const bedrock = about.preset === "bedrock";
-      $("b", found).textContent = info.name;
+      const when = info.backup && new Date(info.backup.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      $("b", found).textContent = when ? `${info.name}, ${when}` : info.name;
       $("span.soft", found).textContent = `${NAMED[about.preset]}${about.version ? ` ${about.version}` : ""}, ${bytes(about.size)} unpacked`;
       $("[data-notes]", found).replaceChildren(...about.notes.map((n) => el("div", { class: "note" }, icon("circle-alert"), el("span", {}, n))));
       $(".cols", found).hidden = $("[data-guess]", found).hidden = bedrock;
@@ -1329,7 +1338,7 @@ if (pick) {
       if (disk && Number(disk.value) < need) { disk.value = need; disk.dispatchEvent(new Event("input")); }
       if (!bedrock) await versions();
     }
-    function again() { round++; id.value = file.value = ""; about = null; only(pickBox); }
+    function again() { round++; fetching = false; id.value = file.value = ""; about = null; only(pickBox); }
     async function piece(url, blob) {               // a short break in the connection is no reason to give up
       for (let tries = 0; ; tries++) {
         try { return (await api(url, { method: "PUT", body: blob })).got; }
@@ -1368,13 +1377,32 @@ if (pick) {
     $$("button", bring).forEach((b) => b.addEventListener("click", again));
     kind.addEventListener("change", versions);
     mc.addEventListener("change", builds);
-    window.addEventListener("beforeunload", (ev) => { if (!sending.hidden) ev.preventDefault(); });
-    // the form came back with a message: the file is still there
-    if (id.value) api(`/api/imports/${id.value}`).then((info) => (info.found ? show(info) : again())).catch(again);
+    window.addEventListener("beforeunload", (ev) => { if (!sending.hidden && !fetching) ev.preventDefault(); });
+    // the form came back with a message and the file is still there, or a backup is on its way here
+    async function resume() {
+      const mine = ++round, url = `/api/imports/${id.value}`;
+      try {
+        for (;;) {
+          let info = await api(url);
+          if (mine !== round) return;
+          if (info.error) throw new Error(info.error);
+          if (info.ready && !info.found) info = await api(url, { method: "POST" });
+          if (mine !== round) return;
+          if (info.found) { fetching = false; return show(info); }
+          if (!info.backup) return again();
+          fetching = true;
+          $("span", sending).textContent = `Getting the backup of ${info.backup.name}: ${bytes(info.got)} of ${bytes(info.size)}`;
+          $(".bar i", sending).style.width = `${100 * info.got / info.size}%`;
+          only(sending);
+          await new Promise((r) => setTimeout(r, 700));
+        }
+      } catch (e) { if (mine === round) { toast(e.message, true); again(); } }
+    }
+    if (id.value) resume();
     form.addEventListener("submit", (ev) => {
       if (val("kind") !== "import" || (id.value && (about?.preset === "bedrock" || mc.value))) return;
       ev.preventDefault();
-      toast(!sending.hidden ? "Wait until the upload is done." : id.value ? "Choose the Minecraft version." : "Choose the .zip with your server first.", true);
+      toast(!sending.hidden ? fetching ? "Wait until the backup is here." : "Wait until the upload is done." : id.value ? "Choose the Minecraft version." : "Choose the .zip with your server first.", true);
     });
   }
   form.addEventListener("submit", (ev) => {

@@ -150,6 +150,7 @@ NEEDS = {name: tuple(actions.split()) for actions, names in {
     "backups": "server_backups api_backups api_backup api_restore api_export server_backup_settings",
     "resources": "server_size server_unlink",
     "resources create": "server_duplicate",
+    "backups create": "api_backup_server",
     "power": "api_server_action",
     "console": "api_console",
     "delete": "server_delete",
@@ -1120,7 +1121,41 @@ def server_properties(server_id):
 def server_backups(server_id):
     srv, _ = load_server(server_id)
     return render_template("server/backups.html", srv=srv, tab="backups", text=backups.describe(srv),
-                           able=backups.able(srv["hoster_id"]))
+                           able=backups.able(srv["hoster_id"]), may_make=bool(where_new()))
+
+
+def where_new() -> str:
+    """The page where this account can make a server from a backup, if there is one."""
+    if limits.may_create(auth.current_user()):
+        return "server_new"
+    sold = auth.can("create") and not site_cfg.homelab() and db.one("SELECT 1 FROM listings WHERE enabled=1 AND archived=0 AND preset='any'")
+    return "plans" if sold else ""
+
+
+@app.post("/api/servers/<int:server_id>/backup-server")
+@login_required
+def api_backup_server(server_id):
+    """Another server from a backup of this one: gets the file ready and says where to go on."""
+    srv, remote = load_server(server_id)
+    page = where_new() or abort(403)
+    place, name, spec = request.form.get("place", ""), request.form.get("name", ""), dict(srv)
+    if place == "site":
+        backup = dict(backups.find(server_id, name))
+        if not Path(backup["path"]).is_file():
+            raise BackupError("The backup's file is gone, or its drive isn't connected.")
+        open_it = lambda: backup["path"]
+    else:
+        backup = next((b for b in remote.backups()["backups"] if b["name"] == name), None)
+        if not backup:
+            raise BackupError("There is no such backup.")
+        open_it = lambda: remote.open_backup(name)
+    try:                                 # of a modpack, only the hoster knows what it turned out to need
+        spec.update({k: v for k, v in (remote.info().get("spec") or {}).items() if v})
+    except HosterError:
+        pass
+    row_id = imports.from_backup(auth.current_user(), srv, spec, backup, open_it)
+    db.audit(actor(), "backup.server", f"#{server_id} {srv['name']}: {name} ({place})")
+    return jsonify(url=url_for(page, **{"import": row_id}))
 
 
 @app.route("/api/servers/<int:server_id>/backups", methods=["GET", "POST"])
@@ -1396,8 +1431,13 @@ def server_new():
         except (ProvisionError, HosterError, ImportProblem) as exc:
             flash(str(exc), "error")
     rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
-    return render_template("server_new.html", hosters=rows, form=request.form, room=room,
+    return render_template("server_new.html", hosters=rows, form=request.form or filled_in(), room=room,
                            curseforge=modpacks.curseforge_enabled())
+
+
+def filled_in() -> dict:
+    """The form as it starts out: empty, or as the backup it is about has it."""
+    return request.args.get("import") and imports.filled_in(auth.current_user(), request.args["import"]) or {}
 
 
 @app.post("/api/imports")
@@ -1417,8 +1457,8 @@ def api_import(import_id):
     if request.method == "PUT":
         at = request.args.get("at", "")
         return jsonify(got=imports.receive(row, int(at) if at.isascii() and at.isdigit() else -1, request.stream, request.content_length or 0))
-    found = imports.look(row) if request.method == "POST" else json.loads(row["found"] or "null")
-    return jsonify(got=imports.got(row["id"]), size=row["size"], name=row["name"], found=found)
+    found = {"found": imports.look(row)} if request.method == "POST" else {}
+    return jsonify({**imports.progress(row), **found})
 
 
 def room(hoster, state) -> dict:
@@ -1501,7 +1541,10 @@ def public_only():
 @login_required
 def plans():
     public_only()
-    return render_template("plans.html", plans=visible_plans())
+    rows, start = visible_plans(), filled_in()
+    if start:
+        rows = [p for p in rows if p["preset"] == "any"]
+    return render_template("plans.html", plans=rows, start=start)
 
 
 @app.route("/plans/<int:listing_id>", methods=["GET", "POST"])
@@ -1538,7 +1581,7 @@ def order_new(listing_id):
             return redirect(url_for("orders"))
         except (ProvisionError, RuntimeError) as exc:
             flash(str(exc), "error")
-    return render_template("order_new.html", plan=plan, form=request.form,
+    return render_template("order_new.html", plan=plan, form=request.form or (filled_in() if plan["preset"] == "any" else {}),
                            curseforge=modpacks.curseforge_enabled())
 
 

@@ -5,10 +5,10 @@
   <header><h2>Backups</h2><button type="button" class="btn sm push" id="backup-now" data-f="can" data-can="backup" {{ 'hidden' if not srv.live.can.backup }}>{{ icon('archive') }}Back up now</button>
     <p>{{ text }} <a class="link" href="{{ url_for('server_settings', server_id=srv.id) }}#backups">Change</a></p></header>
   <div class="body" data-f="backup_error" {{ 'hidden' if not srv.live.backup_error }}><div class="note bad" role="alert">{{ icon('circle-alert') }}<span>{{ srv.live.backup_error or '' }}</span></div></div>
-  <table class="table responsive"><thead><tr><th>Made</th><th>Where</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
+  <table class="table responsive" {% if may_make %}data-make{% endif %}><thead><tr><th>Made</th><th>Where</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
   <p id="no-backups" class="soft" style="padding:24px 32px 32px;text-align:center">{{ 'Loading…' if able else 'This server\'s hoster runs an older version of mchoster that can\'t make backups. Update it first.' }}</p>
 </div>
-<p class="hint">Backups hold the worlds, settings, plugins and mods. A backup made by hand stays until you delete it, and takes the place of an automatic one.</p>
+<p class="hint">Backups hold the worlds, settings, plugins and mods. A backup made by hand stays until you delete it, and takes the place of an automatic one.{% if may_make %} “New server” makes a second server from a backup, and leaves this one alone.{% endif %}</p>
 <dialog id="restore"><div class="form"><header><h2>Go back to this backup?</h2><p></p></header>
   <ul class="soft" style="padding-left:18px;display:grid;gap:6px"><li>Everything that happened since then is lost. Press “Back up now” first if you may want it back.</li><li>If the server is running, players are disconnected while it restarts.</li></ul>
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn danger primary" data-confirm>Go back</button></div></div></dialog>

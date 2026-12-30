@@ -15,8 +15,7 @@
       {{ item('orders', 'My orders', 'receipt') }}
       {% endif %}
       {% if group %}{{ item('group', 'My group', 'users') }}{% endif %}
-      {% if perms %}
-      <span class="group">Admin</span>
+      {% set admin_items %}
       {% if 'manage_hosters' in perms %}{{ item('admin_hosters', 'Hosters', 'hard-drive') }}{% endif %}
       {% if not homelab and 'manage_listings' in perms %}{{ item('admin_plans', 'Plans', 'blocks', ('admin_plan_edit',)) }}{% endif %}
       {% if not homelab and 'manage_billing' in perms %}{{ item('admin_orders', 'Orders', 'receipt') }}{% endif %}
@@ -24,7 +23,8 @@
       {% if 'manage_users' in perms or 'manage_admins' in perms %}{{ item('admin_users', 'Users', 'users') }}{% endif %}
       {% if 'manage_settings' in perms or 'manage_billing' in perms %}{{ item('admin_settings', 'Settings', 'settings', ('admin_update',)) }}{% endif %}
       {% if 'view_audit' in perms %}{{ item('admin_audit', 'Audit log', 'scroll-text') }}{% endif %}
-      {% endif %}
+      {% endset %}
+      {% if admin_items|trim %}<span class="group">Admin</span>{{ admin_items }}{% endif %}
     </nav>
     <div class="foot">
       <a href="{{ url_for('account') }}" {{ 'aria-current=page' if request.endpoint == 'account' }}>{{ icon('user') }}{{ user.username }}</a>

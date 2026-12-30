@@ -177,7 +177,7 @@ anyone. Servers from a plan and servers with a live copy can't change owner.
 **Make admin** and **Make regular user**, in an account under **Users**, need both the Users and Admins permission.
 A new admin only gets what you choose there. A former admin keeps their servers.
 
-**Become user**, in the same place, shows the site exactly as that account sees it, to find out what is wrong for them. Only the first admin,
+**Become this user**, in the same place, shows the site exactly as that account sees it, to find out what is wrong for them. Only the first admin,
 and admins with every permission, no limits and nothing taken away, can do this, and nobody can become the first admin.
 What you do is real, and the audit log shows it as "you as them". Orders, payments and their password are locked meanwhile, and so
 is deleting a server that belongs to an order.
@@ -199,6 +199,10 @@ this machine**, and a single server can have its own.
 Admins choose how many are kept in each place, per plan and per server: 0 is none, -1 is no
 limit. Plans show what they include. The owner chooses whether, how often and where, and
 can press **Back up now**. Backups made by hand are never replaced automatically.
+
+**New server** next to a backup makes a second server from it. You get the page for a new server with everything filled in,
+and choose its size and hoster as usual. Customers choose a plan instead. The site fetches the backup right away, so it
+needs room for it until the new server has it. A server made from a modpack's backup keeps the mods, but no longer follows the pack.
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded

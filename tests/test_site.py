@@ -1088,6 +1088,75 @@ class Imports(Paying):
         self.assertEqual((spec["preset"], spec["loader"], spec["loader_version"], spec["online_mode"]), ("fabric", "fabric", "0.16.9", False))
 
 
+    def test_from_a_backup(self):
+        """Another server from a backup, on the hoster or on this machine."""
+        self.user("boss", "admin", ["manage_servers"])
+        uid = db.one("SELECT id FROM users WHERE username='boss'")["id"]
+        sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, ram_gb, disk_gb) "
+                     "VALUES (?,?,'srv_x','Old','modpack','',3,7,9)", uid, self.hid).lastrowid
+        name, data = "auto_2026-01-02_03-04-05.zip", self.data
+
+        def call(h, method, path, *a, **k):
+            if path.endswith("/backups"):
+                return {"backups": [{"name": name, "size": len(data), "at": 5, "kind": "auto"}], "export": None}
+            if method == "GET" and path == "/servers/srv_x":
+                return {"spec": {"preset": "modpack", "loader": "fabric", "loader_version": "0.16.9", "version": "1.21.4"}}
+            if method == "POST" and path == "/servers":
+                self.request = k["body"]
+            return {}
+        hosters.call = call
+        self.addCleanup(setattr, hosters, "_open", hosters._open)
+        hosters._open = lambda *a, **k: io.BytesIO(data)
+        fleet.poll = lambda h: fleet._snap[h["id"]]
+        c = self.client("boss")
+
+        def start(**form):
+            r = self.post(c, f"/api/servers/{sid}/backup-server", **form)
+            for _ in range(100):
+                if r.status_code != 200 or self.newest()["id"] not in imports._fetching:
+                    break
+                time.sleep(.02)
+            return r
+        self.assertEqual(start(place="server", name="auto_2026-01-01_00-00-00.zip").status_code, 409)
+        r = start(place="server", name=name)
+        row = self.newest()
+        self.assertEqual(r.json["url"], f"/servers/new?import={row['id']}")
+        page = c.get(r.json["url"]).text
+        for text in ('value="Old (from backup)"', f'name="import_id" value="{row["id"]}"', 'name="vcpus" type="number" min="1" value="3"',
+                     'name="ram_gb" type="number" min="1" value="7"', "Made from a backup of Old"):
+            self.assertIn(text, page)
+        self.assertTrue(c.get(f"/api/imports/{row['id']}").json["ready"])
+        found = self.post(c, f"/api/imports/{row['id']}").json["found"]
+        self.assertEqual((found["preset"], found["version"], found["loader_version"]), ("fabric", "1.21.4", "0.16.9"))
+        form = dict(name="New", kind="import", import_id=row["id"], import_kind="fabric", import_version="1.21.4", vcpus=1, ram_gb=2, disk_gb=5, hoster_id=self.hid)
+        self.assertEqual(self.post(c, "/servers/new", **form).status_code, 302)
+        self.assertEqual((self.request["spec"]["ram_gb"], self.request["import"]["id"]), (2, row["id"]))
+        # one kept here: the original stays when the import is thrown away
+        kept = Path(TMP.name, "kept.zip")
+        kept.write_bytes(data)
+        db.run("INSERT INTO backups (server_id, name, path, size, at, kind) VALUES (?,?,?,?,5,'auto')", sid, name, str(kept), len(data))
+        self.assertEqual(start(place="site", name=name).status_code, 200)
+        row = self.newest()
+        self.assertEqual(imports.path(row["id"]).read_bytes(), data)
+        imports.remove(row["id"])
+        self.assertTrue(kept.exists())
+        # a hoster that breaks off
+        hosters._open = lambda *a, **k: io.BytesIO(data[:50])
+        start(place="server", name=name)
+        self.assertIn("didn't arrive", c.get(f"/api/imports/{self.newest()['id']}").json["error"])
+        self.assertEqual(self.post(c, f"/api/imports/{self.newest()['id']}").status_code, 409)
+        # customers go on to the plans, and only with their own servers and files
+        hosters._open = lambda *a, **k: io.BytesIO(data)
+        self.assertEqual(self.post(self.c, f"/api/servers/{sid}/backup-server", place="server", name=name).status_code, 404)
+        db.run("UPDATE servers SET user_id=(SELECT id FROM users WHERE username='a') WHERE id=?", sid)
+        url = self.post(self.c, f"/api/servers/{sid}/backup-server", place="server", name=name).json["url"]
+        self.assertTrue(url.startswith("/plans?import="))
+        self.assertIn(f"/plans/{self.pid}?import=", self.c.get(url).text)
+        self.assertNotIn("Made from", c.get(url.replace("/plans", "/servers/new")).text)
+        db.run("UPDATE listings SET preset='vanilla'")
+        self.assertEqual(self.post(self.c, f"/api/servers/{sid}/backup-server", place="server", name=name).status_code, 403)
+
+
 class ManagedFiles(Base):
     def test_unlocking(self):
         owner, other = self.user("a"), self.user("b")
@@ -1605,6 +1674,14 @@ class Access(Base):
         self.assertEqual(self.post(self.r, f"/admin/orders/{order}/cancel").location, "/servers")
         self.assertEqual([tuple(r) for r in db.all("SELECT * FROM orders")], before)
         self.assertIn("/cancel", self.client("ann").get("/orders").text)
+
+    def test_admin_heading_only_with_something_under_it(self):
+        self.user("root", "superadmin")
+        for name, role, perms, shown in (("u", "user", [], False), ("none", "admin", [], False), ("srv", "admin", ["manage_servers"], False),
+                                         ("log", "admin", ["view_audit"], True), ("root", "", [], True)):
+            if role:
+                self.user(name * 3, role, perms)
+            self.assertEqual('<span class="group">Admin' in self.client(name * 3 if role else name).get("/servers").text, shown, name)
 
     def test_becoming_somebody_else(self):
         self.friends("ann")

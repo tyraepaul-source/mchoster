@@ -4,8 +4,12 @@ The browser sends the file in pieces, before there is a server or an order for i
 in site-data/imports, looked into (server_zip.py), and once a server is made from it, sent on
 in the background. The hoster says how much it has, so either side can be restarted at any
 moment. A file goes away when its server has it, or after a day if nothing came of it.
+
+A backup of a server here can become another server in the same way. It is fetched as soon as it
+is chosen, because automatic backups are replaced by newer ones.
 """
 import json
+import os
 import re
 import secrets
 import shutil
@@ -35,6 +39,7 @@ _lock = threading.RLock()
 _pool = ThreadPoolExecutor(2)
 _sending: set[int] = set()
 _not_before: dict[int, float] = {}
+_fetching: dict[str, str] = {}   # import id -> '' while its backup is on the way, or what went wrong
 
 
 class ImportProblem(RuntimeError):
@@ -102,6 +107,72 @@ def begin(user, name, size) -> dict:
     return {"id": row_id, "got": 0, "piece": PIECE}
 
 
+def from_backup(user, server, spec, backup, open_it) -> str:
+    """Get a backup ready to be made into another server, and return the id of its file.
+    `backup`: its size and time. `open_it()`: a path on this machine, or a response to read."""
+    row_id = begin(user, f"Backup of {server['name']}", backup["size"])["id"]
+    db.run("UPDATE imports SET source=? WHERE id=?", json.dumps({
+        "name": server["name"], "at": backup["at"], "pack": server["preset"] == "modpack", "hoster_id": server["hoster_id"],
+        "preset": spec.get("loader") if server["preset"] == "modpack" else server["preset"],
+        **{k: spec.get(k) or "" for k in ("version", "loader_version")},
+        **{k: server[k] for k in ("vcpus", "ram_gb", "disk_gb")}}), row_id)
+    _fetching[row_id] = ""
+    threading.Thread(target=_fetch, args=(row_id, backup["size"], open_it), daemon=True).start()
+    return row_id
+
+
+def _fetch(row_id, size, open_it):
+    try:
+        source, target = open_it(), path(row_id)
+        if isinstance(source, (str, os.PathLike)):
+            try:
+                os.link(source, target)                  # the same file twice, which takes no time or space
+                source = None
+            except OSError:
+                source = open(source, "rb")
+        if source:
+            with source, open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+                n = 0
+                while chunk := source.read(1 << 20):
+                    fh.write(chunk)
+                    n += 1
+                    if n % 64 == 0 and not db.one("SELECT 1 FROM imports WHERE id=?", row_id):
+                        break                            # they chose something else
+        if not db.one("SELECT 1 FROM imports WHERE id=?", row_id):
+            target.unlink(missing_ok=True)
+        elif got(row_id) != size:
+            raise ImportProblem("The backup didn't arrive complete.")
+        _fetching.pop(row_id, None)
+    except Exception as exc:
+        if not isinstance(exc, (HosterError, ImportProblem, OSError)):
+            print(f"[site] backup for a new server: {exc!r}", flush=True)
+        _fetching[row_id] = f"The backup couldn't be fetched: {getattr(exc, 'strerror', None) or exc}"
+        path(row_id).unlink(missing_ok=True)
+
+
+def progress(row) -> dict:
+    """For the page: how far a file is, and where it comes from."""
+    source, have = json.loads(row["source"] or "null"), got(row["id"])
+    out = {"got": have, "size": row["size"], "name": row["name"], "found": json.loads(row["found"] or "null")}
+    if source:
+        out["backup"] = {k: source[k] for k in ("name", "at")}
+        out["error"] = _fetching.get(row["id"]) or (
+            "Getting the backup was interrupted. Choose it again." if have != row["size"] and row["id"] not in _fetching else None)
+        out["ready"] = have == row["size"] and row["id"] not in _fetching
+    return out
+
+
+def filled_in(user, row_id) -> dict | None:
+    """The form for a new server, as the one whose backup this is has it."""
+    row = db.one("SELECT * FROM imports WHERE id=? AND user_id=? AND source!=''", row_id, user["id"])
+    if not row:
+        return None
+    source = json.loads(row["source"])
+    return {"kind": "import", "import_id": row["id"], "name": source["name"][:46] + " (from backup)",
+            "hoster_id": str(source["hoster_id"]), "online_mode": "1", "autofix": "1", "shared": "1",
+            **{k: source[k] for k in ("vcpus", "ram_gb", "disk_gb")}, "backup_of": source["name"]}
+
+
 def find(user, row_id):
     row = db.one("SELECT * FROM imports WHERE id=? AND user_id=?", row_id, user["id"])
     if not row:
@@ -113,7 +184,7 @@ def receive(row, at, stream, length) -> int:
     """Add a piece. Returns how much is here now, which is also the answer to a wrong `at`."""
     with _lock:
         have = got(row["id"])
-        if at != have or have + length > row["size"] or not 0 < length <= PIECE:
+        if row["source"] or at != have or have + length > row["size"] or not 0 < length <= PIECE:
             return have
         with open(path(row["id"]), "ab") as fh:
             try:
@@ -136,13 +207,20 @@ def receive(row, at, stream, length) -> int:
 def look(row) -> dict:
     if row["found"]:
         return json.loads(row["found"])
-    if got(row["id"]) != row["size"]:
+    if got(row["id"]) != row["size"] or row["id"] in _fetching:
         raise ImportProblem("The file hasn't arrived completely. Choose it again.")
     try:
         found = server_zip.look(path(row["id"]))
     except server_zip.NoServer as exc:
         remove(row["id"])
         raise ImportProblem(str(exc)) from exc
+    if row["source"] and found["preset"] != "bedrock":   # no need to guess, and the software isn't in a backup
+        source = json.loads(row["source"])
+        if source["preset"] in KINDS and source["version"] and server_zip.number(source["version"]) >= server_zip.number(found["world"]):
+            found.update({k: source[k] for k in ("preset", "version", "loader_version")})
+        if source["pack"]:
+            found["notes"].append("The modpack's mods and settings are in the backup, but the new server doesn't know which modpack "
+                                  "it is, so it can't look for newer versions of the pack as a whole.")
     db.run("UPDATE imports SET found=? WHERE id=?", json.dumps(found), row["id"])
     return found
 
