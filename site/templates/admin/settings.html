@@ -51,6 +51,7 @@
       <div class="colours"><span></span><b>Light</b><b>Dark</b>
       {% for key, entry in colours.items() %}<span>{{ entry[0] }}</span>{% for look in looks %}<input type="color" name="{{ look }}_{{ key }}" data-default="{{ colour(key, look) }}" value="{{ theme[look].get(key) or (theme.accent if key == 'solid' and theme.accent else colour(key, look)) }}" aria-label="{{ entry[0] }}, {{ look }}">{% endfor %}{% endfor %}</div>
     </div></details>
+    <label class="check"><input type="checkbox" name="funny" value="1" {{ 'checked' if funny }}><span>Funny mode<small>Silly animations and colors that change by themselves. Tick it to try it out before you save. Nothing works differently, and people whose device is set to less motion don't get it</small></span></label>
     <div class="note bad" id="theme-warning" hidden><span></span></div>
   </div>
   <footer><button class="btn primary">Save</button><button class="btn ghost" name="reset" value="1">Back to the default</button></footer></form>

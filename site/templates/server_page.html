@@ -1,6 +1,7 @@
 {% extends "_root.html" %}
 {% from "_ui.html" import icon, copy, status with context %}
 {% block title %}{{ srv.name }}{% endblock %}
+{% set serious = True %}{# funny mode is for who uses the site, not for players #}
 {% block body %}
 {% set up = srv.live.status == 'running' %}{% set page = srv.page %}
 <main class="auth"><div>

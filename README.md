@@ -148,6 +148,12 @@ really takes.
 
 To change a server's CPU, RAM or disk later, use **Settings > Size** on the server. Changing CPU or RAM restarts it.
 
+## Colors and funny mode
+
+**Settings > Colors** changes the site's colors for everyone. **Funny mode**, in the same place, is off unless you turn it on. Buttons
+spin while they work, colors change by themselves, blocks fly off what you click, and animals walk by. Nothing works
+differently, players' public pages stay normal, and devices set to less motion don't show it.
+
 ## Users and admins
 
 **Users** have no admin pages. Give one a hoster under **Users**, with the most threads, RAM and disk their

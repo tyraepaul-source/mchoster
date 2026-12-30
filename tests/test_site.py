@@ -1453,6 +1453,24 @@ class Access(Base):
         self.assertIsNone(self.post(c, url, size=50 << 20).json["id"])
         self.assertIn("older version", self.post(c, url, size=6 << 30).json["error"])
 
+    def test_funny_mode_is_off_unless_chosen(self):
+        self.user("root", "superadmin")
+        self.addCleanup(config.update, funny=False, theme={})
+        c, anyone = self.client("root"), site.app.test_client()
+        marks = lambda page: ("data-funny" in page, "funny.js" in page)
+        self.assertEqual((marks(c.get("/servers").text), marks(anyone.get("/login").text)), ((False, False), (False, False)))
+        self.assertEqual(marks(c.get("/admin/settings").text), (False, True))          # to try it out
+        self.post(c, "/admin/settings/theme", funny=1)
+        self.assertEqual((marks(c.get("/servers").text), marks(anyone.get("/login").text)), ((True, True), (True, True)))
+        sid = self.server(self.row("root")["id"], self.hoster(), web_page="localhost/server/abc")
+        page = anyone.get("/server/abc")
+        self.assertEqual((page.status_code, marks(page.text)), (200, (False, False)), sid)
+        self.post(c, "/admin/settings/theme", accent="#2563eb")                        # not ticked
+        self.assertEqual(marks(c.get("/servers").text), (False, False))
+        self.post(c, "/admin/settings/theme", funny=1)
+        self.post(c, "/admin/settings/theme", funny=1, reset=1)
+        self.assertEqual(marks(c.get("/servers").text), (False, False))
+
     def test_every_request_about_servers_has_a_rule(self):
         for rule in site.app.url_map.iter_rules():
             if "server_id" in rule.arguments:

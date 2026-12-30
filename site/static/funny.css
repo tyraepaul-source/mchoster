@@ -1,0 +1,50 @@
+/* Funny mode: off unless an admin turns it on, under Settings > Colors. Only loaded then.
+   What a colour means (running, problem, delete) stays as it is, and so does the console. */
+@keyframes fun-spin { to { transform: rotate(360deg); } }
+@keyframes fun-boing { 0%, 100% { transform: translateY(0) scale(1.15, .85); } 50% { transform: translateY(-7px) scale(.9, 1.15); } }
+@keyframes fun-drop { 0% { transform: translateY(-70vh) rotate(-25deg); } 55% { transform: translateY(0) rotate(4deg); } 70% { transform: translateY(-26px) rotate(-3deg); } 85% { transform: translateY(0) rotate(1deg); } 93% { transform: translateY(-6px); } }
+@keyframes fun-shake { 20%, 60% { transform: translateX(-9px) rotate(-1.5deg); } 40%, 80% { transform: translateX(9px) rotate(1.5deg); } }
+@keyframes fun-pop { 0% { transform: scale(.1) rotate(-200deg); } 65% { transform: scale(1.07) rotate(5deg); } 82% { transform: scale(.97) rotate(-2deg); } }
+@keyframes fun-scared { 25% { transform: translate(-1.5px, 1px) rotate(-1.5deg); } 50% { transform: translate(1.5px, -1px) rotate(1deg); } 75% { transform: translate(-1px, -1.5px) rotate(1.5deg); } }
+@keyframes fun-dig { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-40deg); } 55% { transform: rotate(28deg); } }
+@keyframes fun-jelly { 30% { transform: scale(1.12, .8); } 50% { transform: scale(.92, 1.12); } 70% { transform: scale(1.04, .95); } }
+@keyframes fun-flip { from { transform: rotateY(0) scale(.6); } 60% { transform: rotateY(360deg) scale(1.5); } to { transform: rotateY(360deg) scale(1); } }
+@keyframes fun-rainbow { to { background-position: 200px 0; } }
+@keyframes fun-roll { to { transform: rotate(360deg); } }
+@keyframes fun-waddle { 0%, 100% { transform: rotate(-9deg); } 50% { transform: rotate(9deg) translateY(-5px); } }
+@keyframes fun-hop { 40% { transform: translateY(-90px) rotate(200deg); } to { transform: translateY(0) rotate(360deg); } }
+
+/* loading: not the little icon, the whole button */
+html[data-funny] .btn.working { animation: fun-spin .9s linear infinite; }
+html[data-funny] .btn.working .icon { animation: none; }
+html[data-funny] .btn.fun-go { animation: fun-spin .55s ease-in-out; }
+html[data-funny] [data-tone=busy] .dot, html[data-funny] .dot[data-tone=busy] { animation: fun-boing .6s ease-in-out infinite; }
+html[data-funny] .bar:not([data-high]) i:not(.reserve) { background: repeating-linear-gradient(100deg, #ef4444 0 20px, #f59e0b 20px 40px, #facc15 40px 60px, #22c55e 60px 80px, #3b82f6 80px 100px, #a855f7 100px 120px, #ec4899 120px 140px, #14b8a6 140px 160px, #f97316 160px 180px, #6366f1 180px 200px); background-size: 200px 100%; animation: fun-rainbow 1.6s linear infinite; }
+
+/* things arriving */
+html[data-funny] .toast { animation: fun-drop .9s ease-in both; }
+html[data-funny] .toast.error { animation: fun-shake .45s 2; }
+html[data-funny] dialog[open] { animation: fun-pop .5s ease-out; }
+html[data-funny] h1 { transform-origin: left bottom; animation: fun-jelly .7s .1s; }
+
+/* touching things */
+html[data-funny] .btn, html[data-funny] .brand .icon { transition: background .7s, border-color .7s, color .3s; }
+html[data-funny] .btn.danger:hover { animation: fun-scared .16s linear infinite; }
+html[data-funny] .brand .icon { animation: fun-dig 2.4s ease-in-out infinite; }
+html[data-funny] .brand:hover .icon { animation-duration: .35s; }
+html[data-funny] .side nav .icon { transition: color .7s; }
+html[data-funny] .side nav a:hover .icon, html[data-funny] .btn:not(.working, .danger):hover .icon { animation: fun-boing .45s ease-in-out infinite; }
+html[data-funny] input:is([type=checkbox], [type=radio]):checked { animation: fun-flip .45s ease-out; }
+html[data-funny] .choice:has(input:checked) { animation: fun-jelly .45s; }
+html[data-funny] .tabs a:hover { display: inline-block; animation: fun-scared .4s linear infinite; }
+
+/* switching the theme */
+html[data-funny].fun-roll { overflow: hidden; }
+html[data-funny].fun-roll .shell { animation: fun-roll 1s cubic-bezier(.6, -.2, .3, 1.2); }
+
+/* what funny.js puts on the page */
+.fun-bit { position: fixed; z-index: 90; width: 10px; height: 10px; pointer-events: none; font-size: 18px; line-height: 1; }
+.fun-mob { position: fixed; z-index: 40; bottom: 2px; left: 0; padding: 0; border: 0; background: none; font-size: 38px; line-height: 1; cursor: pointer; }
+.fun-mob span { display: block; animation: fun-waddle .5s ease-in-out infinite; }
+.fun-mob.hop span { animation: fun-hop .7s ease-out; }
+@media (prefers-reduced-motion: reduce) { .fun-mob, .fun-bit { display: none; } }

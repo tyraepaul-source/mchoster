@@ -224,7 +224,7 @@ def _globals():
                 homelab=site_cfg.homelab(), registration=site_cfg.registration_open(),
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
-                advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(),
+                advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(), funny=bool(site_cfg.get("funny")),
                 STARTUP=STARTUP)
 
 
@@ -2264,7 +2264,8 @@ def admin_settings_save(section):
             return redirect(url_for("admin_settings"))
     elif section == "theme":
         try:
-            site_cfg.update(theme=theme.read({} if request.form.get("reset") else request.form))
+            form = {} if request.form.get("reset") else request.form
+            site_cfg.update(theme=theme.read(form), funny=bool(form.get("funny")))
         except theme.ThemeError as exc:
             flash(f"Not saved. {exc}", "error")
             return redirect(url_for("admin_settings"))
