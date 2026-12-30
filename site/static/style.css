@@ -207,7 +207,7 @@ dialog.wide { width: min(960px, calc(100vw - 32px)); }
 dialog::backdrop { background: #0009; }
 dialog form, dialog .form { display: grid; gap: 16px; padding: 24px; }
 dialog header p { color: var(--soft); margin-top: 4px; }
-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); }
 .toast { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 24px #0003; overflow-wrap: anywhere; }
 .toast .icon { margin-top: 3px; color: var(--ok); } .toast.error .icon:first-child { color: var(--bad); }
