@@ -101,7 +101,8 @@ PY
 
 do_start() {
   if is_running; then say "already running (use ./mchoster-site restart to restart it)"; do_status; return 0; fi
-  service_move "$([[ -f "$CONFIG" ]] && cron_line status mchoster-site || echo on)"
+  # Not while something else has the port, such as mchoster started by another user.
+  { [[ -f "$CONFIG" ]] && find_python && port_busy "$(setting port 24422)"; } || service_move "$([[ -f "$CONFIG" ]] && cron_line status mchoster-site || echo on)"
   prepare start
   local p; p="$(setting port 24422)"
   port_busy "$p" && die "port $p is already in use by something else (change \"port\" in site/config.json)"

@@ -96,12 +96,16 @@ use_screen
 # Started by a service, a screen would end together with that service.
 in_screen() {  # FOLDER PROGRAM
   local apart=()
-  if grep -qE '/mchoster-[a-z]+\.service' /proc/self/cgroup 2>/dev/null; then apart=(systemd-run --user --scope --quiet --collect); fi
+  if grep -qE '/mchoster-[a-z]+\.service' /proc/self/cgroup 2>/dev/null; then
+    apart=(systemd-run --user --scope --quiet --collect)
+    (( EUID != 0 )) || apart=(systemd-run --scope --quiet --collect)
+  fi
   "${apart[@]}" screen -dmS "$SCREEN_NAME" bash -c 'cd "$1" && exec "$3" "$4" >> "$2" 2>&1' _ "$1" "$LOG" "$PY" "$2"
 }
 
 is_running() {
   if is_service && service_active; then return 0; fi
+  if was_users && user_sysd is-active --quiet "$SCREEN_NAME.service" 2>/dev/null; then return 0; fi
   in_a_screen
 }
 
@@ -152,6 +156,7 @@ undo_interrupted_update() {  # then goes on with the old version's script
 }
 
 end_it() {
+  end_users_service
   is_running || { ! is_service || service_stop; say "not running"; return 0; }
   if is_service; then service_stop; fi
   in_a_screen || return 0
@@ -160,34 +165,54 @@ end_it() {
 }
 
 launch() {  # FOLDER PROGRAM
-  if is_service; then sysd start "$SCREEN_NAME.service" || die "systemd could not start it. Try: systemctl --user status $SCREEN_NAME"
+  if is_service; then sysd start "$SCREEN_NAME.service" || die "systemd could not start it. Try: $(sysd_shown) status $SCREEN_NAME"
   else in_screen "$1" "$2"; fi
 }
 
 how_it_runs() {
   if ! is_running; then warn "not running"
   elif in_a_screen; then say "running in screen '$SCREEN_NAME'"
-  else say "running as a service (systemctl --user status $SCREEN_NAME)"; fi
+  else say "running as a service ($(sysd_shown) status $SCREEN_NAME)"; fi
 }
 
 # ------------------------------------------------------------- as a service
 # With systemd, each program is a service of this user: started with the machine,
 # and again if it crashes, without administrator rights. Elsewhere it's screen and cron.
+# For root it is an ordinary service of the machine.
 
-UNITS="$HOME/.config/systemd/user"
+USER_UNITS="$HOME/.config/systemd/user" SYSTEM_UNITS=/etc/systemd/system
 
-sysd() {  # systemctl for this user, also from cron or a bare shell
+folder_in() { sed -n 's/^# mchoster in //p' "$1" 2>/dev/null || true; }
+# Someone's own service of the same name is left alone; ours is one of root as a user then.
+for_machine() {  # [NAME]
+  local file="$SYSTEM_UNITS/${1:-$SCREEN_NAME}.service"
+  (( EUID == 0 )) && [[ ! -e "$file" || -n "$(folder_in "$file")" ]]
+}
+unit_file() { if for_machine "${1:-}"; then echo "$SYSTEM_UNITS/${1:-$SCREEN_NAME}.service"; else echo "$USER_UNITS/${1:-$SCREEN_NAME}.service"; fi; }
+
+user_sysd() {  # also from cron or a bare shell
   XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@"
 }
+sysd() {  # systemctl, where the service in the last argument is (or this script's)
+  local name="${*: -1}"; [[ "$name" == *.service ]] || name="$SCREEN_NAME"
+  if for_machine "${name%.service}"; then systemctl "$@"; else user_sysd "$@"; fi
+}
+sysd_shown() {  # what to type for that
+  if for_machine; then echo systemctl
+  elif [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then echo "systemctl --user"
+  else echo "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user"; fi
+}
 
-unit_folder() { sed -n 's/^# mchoster in //p' "$UNITS/${1:-$SCREEN_NAME}.service" 2>/dev/null || true; }
+unit_folder() { folder_in "$(unit_file "${1:-}")"; }
 is_service() { [[ "$(unit_folder "${1:-}")" == "$ROOT" ]]; }
 service_active() { sysd is-active --quiet "$SCREEN_NAME.service" 2>/dev/null; }
 service_stop() { sysd stop "$SCREEN_NAME.service"; }
 
 # Whether this user can have services that run without them being logged in.
 can_service() {
-  [[ -d /run/systemd/system ]] && command -v loginctl >/dev/null || return 1
+  [[ -d /run/systemd/system ]] || return 1
+  if for_machine; then return 0; fi
+  command -v loginctl >/dev/null || return 1
   if [[ ! -e "/var/lib/systemd/linger/$ME" ]]; then
     loginctl --no-ask-password enable-linger "$ME" 2>/dev/null || as_root loginctl enable-linger "$ME" 2>/dev/null || return 1
   fi
@@ -203,21 +228,25 @@ service_write() {
     warn "the mchoster in $other already is this user's $SCREEN_NAME service"; return 1
   fi
   script="$(quoted "$ROOT/mchoster-$NAME" | sed 's/\$/$$/g')"
-  path="$(quoted "$PATH:/usr/local/bin:/usr/bin:/bin:/snap/bin")"
-  mkdir -p "$UNITS"
+  path="$(quoted "$(tr : '\n' <<<"$PATH:/usr/local/bin:/usr/bin:/bin:/snap/bin" | awk 'NF && !seen[$0]++' | paste -sd:)")"
+  local file whose=" --user" after="" target=default.target; file="$(unit_file)"
+  if for_machine; then
+    whose="" target=multi-user.target after=$'Wants=network-online.target\nAfter=network-online.target docker.service\n'
+  fi
+  mkdir -p "$(dirname "$file")"
   # An update that is undone can bring back a version from before services (0.28).
   # Its script has no "run", so that one is started in its own way.
-  cat > "$UNITS/$SCREEN_NAME.service" <<UNIT
+  cat > "$file" <<UNIT
 # mchoster in $ROOT
 # Written by mchoster-$NAME. To run it in screen instead: ./mchoster-$NAME service off
 [Unit]
 Description=mchoster $NAME
 StartLimitIntervalSec=0
-
+$after
 [Service]
 Type=exec
 Environment="PATH=$path"
-ExecStart=/bin/sh -c 'grep -q "^  run)" "\$\$0" && exec "\$\$0" run; exec systemd-run --user --scope --quiet "\$\$0" boot' "$script"
+ExecStart=/bin/sh -c 'grep -q "^  run)" "\$\$0" && exec "\$\$0" run; exec systemd-run$whose --scope --quiet "\$\$0" boot' "$script"
 Restart=on-failure
 RestartSec=5
 KillMode=$([[ $NAME == router ]] && echo mixed || echo control-group)
@@ -225,14 +254,14 @@ TimeoutStopSec=20
 SuccessExitStatus=143
 
 [Install]
-WantedBy=default.target
+WantedBy=$target
 UNIT
   sysd daemon-reload && sysd enable --quiet "$SCREEN_NAME.service"
 }
 
 service_remove() {
   sysd disable --quiet --now "$SCREEN_NAME.service" || true
-  rm -f "$UNITS/$SCREEN_NAME.service"
+  rm -f "$(unit_file)"
   sysd daemon-reload || true
 }
 
@@ -241,12 +270,25 @@ service_remove() {
 KEEP_SCREEN="$ROOT/logs/keep-screen-$NAME"      # someone chose screen, or only that works
 MOVED="${MCHOSTER_MOVED:-}"                     # what cron did before: on or off
 service_move() {  # on|off|unavailable  whether it starts with the machine
+  [[ -e "$KEEP_SCREEN" ]] || end_users_service
+  [[ -z "$WAS_USERS" ]] || set -- "$WAS_USERS"
   ! is_service && [[ ! -e "$KEEP_SCREEN" ]] && can_service || return 0
   service_write || return 0
   MOVED=off; [[ "$1" != on ]] || MOVED=on
   export MCHOSTER_MOVED="$MOVED"
   autostart "$MOVED" "$SCREEN_NAME" || true
   [[ $NAME == router ]] || cron_line off "mchoster-$NAME"
+}
+
+# In 0.29.0 and 0.29.1, root had it as a service of a user as well.
+WAS_USERS=""
+was_users() { for_machine && [[ "$(folder_in "$USER_UNITS/$SCREEN_NAME.service")" == "$ROOT" ]]; }
+end_users_service() {
+  was_users || return 0
+  WAS_USERS=off; if user_sysd is-enabled --quiet "$SCREEN_NAME.service" 2>/dev/null; then WAS_USERS=on; fi
+  user_sysd disable --quiet --now "$SCREEN_NAME.service" || true
+  rm -f "$USER_UNITS/$SCREEN_NAME.service"
+  user_sysd daemon-reload || true
 }
 
 # It didn't start. If it only just became a service, see if screen still works.
@@ -269,6 +311,7 @@ service() {  # on|off|status START...
     on)
       can_service || die "this needs systemd, and permission to keep services running: sudo loginctl enable-linger $ME"
       if is_running; then was=yes; fi
+      end_users_service
       service_write || die "the service could not be set up"
       rm -f "$KEEP_SCREEN"
       cron_line off "mchoster-$NAME"

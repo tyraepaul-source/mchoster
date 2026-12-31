@@ -55,6 +55,7 @@ do_start() {
 
 # The router gets a normal shutdown signal, so it can close Caddy as well.
 end_it() {
+  end_users_service
   if is_service; then service_stop; fi
   in_a_screen || { rm -f "$STATUS"; return 0; }
   local pid; pid="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$STATUS" 2>/dev/null || true)"

@@ -423,6 +423,10 @@ class DockerBackend(Backend):
 
 # ------------------------------------------------------------------ process
 
+# Whose systemd limits the servers: that of the machine for root, else the user's.
+USER = ["--user"] if os.getuid() else []
+
+
 class ProcessBackend(Backend):
     name = "process"
 
@@ -446,15 +450,15 @@ class ProcessBackend(Backend):
         """Servers can't outlive the agent here (it holds their console), so
         clear anything a killed agent left behind."""
         if shutil.which("systemctl"):
-            subprocess.run(["systemctl", "--user", "stop", "mchoster-srv_*.scope"],
-                           capture_output=True)
+            for whose in {(), tuple(USER)}:
+                subprocess.run(["systemctl", *whose, "stop", "mchoster-srv_*.scope"], capture_output=True)
 
     def launch(self, rec, extra=()):
         spec, sid = rec["spec"], rec["id"]
         cmd = ["./bedrock_server"] if is_bedrock(spec) else ["java", *java_args(spec, extra)]
         env = {**os.environ, "LD_LIBRARY_PATH": "."} if is_bedrock(spec) else None
         if shutil.which("systemd-run"):
-            cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+            cmd = ["systemd-run", *USER, "--scope", "--quiet", "--collect",
                    f"--unit={self._unit(sid)}",
                    "-p", f"CPUQuota={int(spec['vcpus']) * 100}%",
                    "-p", f"MemoryMax={int(spec['ram_gb'])}G", "-p", "MemorySwapMax=0",

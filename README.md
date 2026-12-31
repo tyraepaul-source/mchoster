@@ -80,7 +80,7 @@ Run these in the `mchoster` folder.
 | `./mchoster-hoster configure` | port, isolation, and what stays free for the machine |
 
 Both are [systemd services](#running-as-a-service), so `systemctl --user status mchoster-site`
-works too.
+works too (as root without `--user`).
 
 **Updating**: when there is a new version, the site shows it to admins. Press **Update**
 and it updates every hoster and then itself. More in [Updates](#updates).
@@ -117,8 +117,12 @@ without anyone logging in, and start again within seconds after a crash.
 | `systemctl --user status mchoster-router` | the routing, if you use it. Restarting it disconnects players for a moment |
 | `./mchoster-site logs` | what it says while running. `journalctl --user -u mchoster-site` has its starts and crashes |
 
-Use `--user` and no `sudo`: these belong to your user, not to the whole machine. The `./mchoster-...` commands do
-the same and also check that it really came up.
+Use `--user` and no `sudo`: these belong to your user, not to the whole machine. If you set mchoster up as **root**,
+they are ordinary services of the machine, so leave `--user` out: `systemctl status mchoster-site`.
+
+The `./mchoster-...` commands do the same, also check that it really came up, and `status` shows the right command to type.
+If `systemctl --user` can't connect to the bus, you switched to that user with `su` or `sudo`: run
+`export XDG_RUNTIME_DIR=/run/user/$(id -u)` first, or use the `./mchoster-...` commands.
 
 Setups from before 0.29 ran in `screen` and become services when you update. The routing follows when it next
 restarts, so nobody is disconnected. If something doesn't start as a service, it goes on in `screen`.

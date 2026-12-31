@@ -399,7 +399,9 @@ def apart() -> list[str]:
         ours = re.search(r"/mchoster-[a-z]+\.service", Path("/proc/self/cgroup").read_text())
     except OSError:
         return []
-    return ["systemd-run", "--user", "--scope", "--quiet", "--collect"] if ours else []
+    if not ours:
+        return []
+    return ["systemd-run", *(["--user"] if os.geteuid() else []), "--scope", "--quiet", "--collect"]
 
 
 def begin(part, version, router=False):

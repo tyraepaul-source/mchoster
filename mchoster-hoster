@@ -156,7 +156,8 @@ prepare() {  # start|boot|run
 
 do_start() {  # start|boot
   if is_running; then say "already running (use ./mchoster-hoster restart to restart it)"; do_status; return 0; fi
-  service_move "$([[ -f "$CONFIG" ]] && cron_line status mchoster-hoster || echo on)"
+  # Not while something else has the port, such as mchoster started by another user.
+  { [[ -f "$CONFIG" ]] && find_python && port_busy "$(setting port 24423)"; } || service_move "$([[ -f "$CONFIG" ]] && cron_line status mchoster-hoster || echo on)"
   prepare "$1"
   local p; p="$(setting port 24423)"
   port_busy "$p" && die "port $p is already in use by something else (./mchoster-hoster configure changes it)"
