@@ -308,6 +308,7 @@ textarea.mono { font-size: 13px; }
   .table[data-live] .status { white-space: normal; line-height: 1.3; }
 }
 @media (min-width: 861px) and (max-width: 1240px) {
+  .plan-list td, .plan-list th { padding-inline: 10px; } .plan-list .nowrap { white-space: normal; } .card:has(> .plan-list) { overflow-x: auto; }
   .table[data-live] :is(th, td):is(:nth-child(6), :nth-child(7)) { display: none; }  /* CPU, memory */
   .table[data-live] .fit { max-width: 16ch !important; }
 }

@@ -25,7 +25,7 @@ from hosters import HosterError
 
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
 PRESETS = {"vanilla": "Vanilla", "paper": "Paper", "folia": "Folia", **LOADERS, "modpack": "Modpack", "bedrock": "Bedrock"}
-FULL = "Every server that can run this plan is full right now. Please try again later."
+FULL = "This plan is out of stock right now. Please try again later."
 
 
 _place = threading.Lock()      # so two requests can't both take the last of an allowance

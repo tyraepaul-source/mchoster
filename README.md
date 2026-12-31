@@ -99,6 +99,8 @@ run them, controlled only by the site through a token.
   uses the hosters you select for it. Switch under **Settings**. If bots create
   accounts, tick the captcha there: people then type the letters from a picture.
 
+A plan is shown as out of stock while none of its hosters has enough free CPU, RAM and disk for it, or none is selected.
+
 A plan offers customers every kind of server, or the ones you tick. With only one ticked, you can also set the exact version or modpack.
 
 Each hoster is **live** (customers and admins can create servers), **beta** (admins, and users you gave it to) or

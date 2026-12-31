@@ -1569,6 +1569,33 @@ class Access(Base):
                   kind="vanilla", version="1.21.1")
         return bool(db.one("SELECT 1 FROM servers WHERE name=?", name))
 
+    def test_out_of_stock(self):
+        self.user("root", "superadmin"), self.user("cust")
+        config.update(mode="public")
+        self.addCleanup(config.update, mode=config.get("mode"))
+        hid, r, c = self.hoster(), self.client("root"), self.client("cust")
+        form = dict(name="Lonely", price="0", vcpus=1, ram_gb=1, disk_gb=5, per_user=0, backups=1, site_backups=0, enabled=1, kind="any")
+        self.assertEqual(self.post(r, "/admin/plans/new", **form).status_code, 302)
+        pid = db.one("SELECT id FROM listings WHERE name='Lonely'")["id"]
+        def stock():
+            seen = ["Out of stock" not in c.get("/plans").text, "out of stock" not in c.get(f"/plans/{pid}").text,
+                    "Out of stock" not in r.get("/admin/plans").text]
+            self.assertEqual(len(set(seen)), 1, seen)
+            return seen[0]
+        self.assertFalse(stock())                        # no hoster is selected
+        self.post(c, f"/plans/{pid}", name="x", kind="vanilla", version="1.21.1")
+        self.assertIsNone(db.one("SELECT 1 FROM orders"))
+        self.post(r, f"/admin/plans/{pid}", **form, hoster_ids=hid)
+        self.assertTrue(stock())
+        self.post(r, f"/admin/plans/{pid}", **{**form, "ram_gb": 33}, hoster_ids=hid)      # more than it has free
+        self.assertFalse(stock())
+        db.run("UPDATE listings SET ram_gb=1")
+        for left in ("available_threads", "available_ram_gb", "available_disk_gb"):
+            fleet._snap[hid]["capacity"][left], before = 0, fleet._snap[hid]["capacity"][left]
+            self.assertFalse(stock(), left)
+            fleet._snap[hid]["capacity"][left] = before
+        self.assertTrue(stock())
+
     def test_what_stays_free_on_a_hoster(self):
         self.user("root", "superadmin")
         hid, bodies = self.hoster(reserve_least=[2, 8], reserve_threads=2, reserve_ram_gb=8, total_threads=16, total_ram_gb=64), []

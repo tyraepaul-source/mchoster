@@ -2235,8 +2235,6 @@ def admin_plan_edit(plan_id):
             if plan:                 # hosters this admin can't use stay as they were
                 ids += [i for i in json.loads(plan["hoster_ids"]) if i in valid
                         and not limits.may_use(auth.current_user(), i)]
-            if not ids:
-                raise ProvisionError("Select at least one hoster that can run this plan.")
             if not re.fullmatch(r"\d{1,6}([.,]\d{1,2})?", f.get("price", "").strip()):
                 raise ProvisionError("Enter the price like 5 or 4.99.")
             cents = round(float(f["price"].strip().replace(",", ".")) * 100)
@@ -2272,7 +2270,7 @@ def admin_plan_edit(plan_id):
                 db.run(f"INSERT INTO listings ({', '.join(values)}) "
                        f"VALUES ({', '.join('?' * len(values))})", *values.values())
             db.audit(actor(), "plan.update" if plan else "plan.create", name)
-            flash("Plan saved.", "ok")
+            flash("Plan saved." if ids else "Plan saved. It is out of stock until you select a hoster for it.", "ok")
             return redirect(url_for("admin_plans"))
         except (ProvisionError, RoutingError, ValueError) as exc:
             flash(str(exc), "error")

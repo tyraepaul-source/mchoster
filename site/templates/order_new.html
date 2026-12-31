@@ -5,7 +5,7 @@
 {% block content %}
 <div class="head"><div><h1>{{ plan.name }}</h1><p>{{ plan.vcpus|threads|replace("thread", "CPU thread") }}, {{ plan.ram_gb }} GB RAM, {{ plan.disk_gb }} GB disk{% if plan.preset != 'any' %}, running {{ type_label(plan) }}{% endif %}{% for line in advertise(plan) %}. {{ line }}{% endfor %}</p></div></div>
 {% if order %}<div class="note"><span>This is already paid for. The server runs until {{ order.until }}. To keep it after that, press <b>Keep it after all</b> under My orders once it is created.</span></div>{% endif %}
-{% if not order and not plan.available %}<div class="note"><span>Every server that can run this plan is full right now. Please try again later.</span></div>
+{% if not order and not plan.available %}<div class="note"><span>This plan is out of stock right now. Please try again later.</span></div>
 {% elif not order and plan.limit_reached %}<div class="note"><span>You already have as many of this plan as it allows.</span></div>
 {% else %}
 <form method="post" class="stack" style="gap:24px">{{ csrf_field() }}

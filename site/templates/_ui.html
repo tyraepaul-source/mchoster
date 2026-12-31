@@ -102,7 +102,7 @@
       {% for line in advertise(p) %}<li>{{ icon('archive') }}{{ line }}</li>{% endfor %}
     </ul>
   </div>
-  {% if not p.available %}<button class="btn" disabled>Fully used right now</button>
+  {% if not p.available %}<button class="btn" disabled>Out of stock</button>
   {% elif p.limit_reached %}<button class="btn" disabled>You already have this plan</button>
   {% else %}<a class="btn primary" href="{{ href }}">{{ button }}</a>{% endif %}
 </article>
