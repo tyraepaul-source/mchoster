@@ -23,6 +23,15 @@
   --bad-bg: #2a1215; --bad-line: #5c1f24; --bad-text: #fca5a5;
   --console: #050506; --shadow: none;
 }
+:root[data-theme="dim"] {                 /* in between */
+  color-scheme: dark;
+  --bg: #2f3036; --side: #292a2f; --raised: #38393f; --hover: #45464e; --line: #4b4c55; --line-strong: #666773;
+  --text: #f4f4f5; --soft: #c9c9d1; --faint: #acacb7;
+  --solid: #f4f4f5; --on-solid: #18181b; --solid-hover: #d4d4d8;
+  --ok: #4ade80; --busy: #fbbf24; --bad: #f98585; --off: #93939e;
+  --bad-bg: #4a2a2e; --bad-line: #7d3f45; --bad-text: #fecaca;
+  --console: #1d1e22; --shadow: none;
+}
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -51,6 +60,9 @@ code, .mono { font-family: var(--mono); font-size: 13px; }
 .side nav a, .side .foot a, .side .foot button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: none; color: var(--soft); font: inherit; text-align: left; cursor: pointer; }
 .side nav a:hover, .side .foot a:hover, .side .foot button:hover { background: var(--hover); color: var(--text); }
 .side nav a[aria-current] { background: var(--hover); color: var(--text); font-weight: 500; }
+.side .foot .themes { display: flex; gap: 2px; padding: 2px; margin: 4px 0; border: 1px solid var(--line); border-radius: 8px; }
+.side .foot .themes button { justify-content: center; padding: 4px 0; font-size: 13px; }
+.side .foot .themes button[aria-pressed=true] { background: var(--hover); color: var(--text); font-weight: 500; }
 .side .foot .who { min-width: 0; line-height: 1.35; overflow-wrap: anywhere; } .side .foot .who small { display: block; font-size: 12px; font-weight: 400; color: var(--faint); }
 .side .foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 2px; }
 .btn.menu-toggle { display: none; margin-left: auto; }
@@ -331,8 +343,15 @@ textarea.mono { font-size: 13px; }
 .swatch.own { background: conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #6366f1, #ec4899, #ef4444); }
 .swatch.own input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .swatch[aria-pressed=true], .swatch.on, .swatch.own:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
-.colours { display: grid; grid-template-columns: minmax(0, 1fr) 72px 72px; gap: 8px 12px; align-items: center; max-width: 420px; }
+.colours { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 60px); gap: 8px 12px; align-items: center; max-width: 420px; }
 .colours b { font-weight: 500; font-size: 13px; }
+.colour-picker { position: absolute; z-index: 60; width: 232px; display: grid; gap: 12px; padding: 12px; border: 1px solid #a1a1aa; border-radius: 10px; background: #fff; color: #09090b; box-shadow: 0 8px 28px #0005; }
+.colour-picker .shade { position: relative; height: 140px; border-radius: 6px; cursor: crosshair; touch-action: none; background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent), hsl(var(--hue) 100% 50%); }
+.colour-picker .shade i { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #0008; pointer-events: none; }
+.colour-picker input[type=range] { appearance: none; height: 14px !important; margin: 0; padding: 0 !important; border: 0 !important; border-radius: 7px !important; box-shadow: none !important; cursor: pointer; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00) !important; }
+.colour-picker input[type=range]::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; border: 2px solid #fff; border-radius: 50%; background: hsl(var(--hue) 100% 50%); box-shadow: 0 0 0 1px #0008; }
+.colour-picker input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 2px solid #fff; border-radius: 50%; background: hsl(var(--hue) 100% 50%); box-shadow: 0 0 0 1px #0008; }
+.colour-picker input[type=text] { background: #fff !important; color: #09090b !important; border-color: #d4d4d8 !important; font-family: var(--mono) !important; }
 input[type=color] { padding: 3px !important; cursor: pointer; }
 legend { padding: 0; }
 input:disabled:not([type=checkbox], [type=radio]) { color: var(--faint); background: var(--hover); cursor: not-allowed; }

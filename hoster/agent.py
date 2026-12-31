@@ -242,7 +242,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "usage": dict(USAGE) or None, "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "sleep": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "sleep": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -334,7 +334,7 @@ def do_install(rec, curseforge_key=None):
     update(rec, installed=True, phase=None)
     bring.discard(rec["id"])
     if rec.get("eula"):
-        first_start(rec)
+        first_start(rec, curseforge_key)
     else:
         update(rec, status="eula")
 
@@ -353,31 +353,31 @@ def files_arrived(rec):
         update(rec, phase="Preparing")
 
 
-def accept_eula(rec):
+def accept_eula(rec, curseforge_key=None):
     """Someone pressed the button. A Bedrock server is only downloaded after that,
     because Mojang asks for it before the download."""
     with LOCK:
         require_room(rec["spec"], excluding=rec["id"])
         if rec.get("installed"):
-            in_background(rec, first_start)
+            in_background(rec, first_start, curseforge_key)
             update(rec, status="starting", eula=True, error=None)
         else:
-            in_background(rec, do_install)
+            in_background(rec, do_install, curseforge_key)
             update(rec, status="provisioning", eula=True, error=None, phase="Preparing")
 
 
-def first_start(rec):
+def first_start(rec, curseforge_key=None):
     if not is_bedrock(rec["spec"]):
         presets.set_eula(Path(rec["datadir"]), True)
     if rec["spec"]["preset"] == "modpack" and rec["spec"].get("autofix"):
         # An author's own server pack is only touched if it fails to start.
         official = bool((rec["spec"].get("modpack") or {}).get("manifest_url"))
-        do_fix(rec, client_only=not official and not rec.get("adopted"))
+        do_fix(rec, client_only=not official and not rec.get("adopted"), curseforge_key=curseforge_key)
     else:
         do_start(rec)
 
 
-def do_fix(rec, client_only=True):
+def do_fix(rec, client_only=True, curseforge_key=None):
     CANCEL.discard(rec["id"])
     update(rec, status="fixing", error=None, started_at=now_iso())
     path = backends.log_path(rec["id"])
@@ -389,8 +389,9 @@ def do_fix(rec, client_only=True):
             fh.write(f"[mchoster] {msg}\n")
         log(f"{rec['id']}: fix: {msg}")
 
-    fixer = packfix.Fixer(rec, BACKEND, ping, say, save_state, lambda: rec["id"] in CANCEL)
+    fixer = packfix.Fixer(rec, BACKEND, ping, say, save_state, lambda: rec["id"] in CANCEL, curseforge_key, packs.client_file(rec))
     try:
+        fixer.complete()
         if client_only:
             fixer.remove_client_only()
         ok = fixer.repair()
@@ -562,7 +563,7 @@ def act(rec, name, body):
         if name != status:
             raise ApiError("Minecraft's EULA has to be accepted first" if status == "eula" else
                            "Minecraft's EULA is already accepted", 409)
-        return accept_eula(rec)
+        return accept_eula(rec, body.get("curseforge_key"))
     if bring.waiting(rec):
         raise ApiError("its files are still on their way", 409)
     if name in ("start", "stop", "restart", "retry"):
@@ -590,7 +591,7 @@ def act(rec, name, body):
             raise ApiError("stop the server first", 409)
         with LOCK:
             require_room(rec["spec"], excluding=rec["id"], disk=False)
-            in_background(rec, do_fix)
+            in_background(rec, do_fix, True, body.get("curseforge_key"))
             update(rec, status="fixing", phase="Preparing", error=None)
     elif name == "start":
         if status in ("starting", "running"):
@@ -1158,7 +1159,7 @@ def start_pack(rec, body):
                 if wanted:
                     safety_backup(rec, job, keep)
                 job.text = "Updating the mods" if not pack else "Updating the modpack"
-                holding(rec, lambda rec: trade_pack(rec, plan, work, bool(pack), again))
+                holding(rec, lambda rec: trade_pack(rec, plan, work, bool(pack), again, key))
             finally:
                 if again and rec["status"] == "stopped" and rec["id"] in SERVERS and not job.stop.is_set() \
                         and rec["id"] not in CANCEL:
@@ -1171,7 +1172,7 @@ def start_pack(rec, body):
     begin_job(rec, "pack", "Downloading the new version", run)
 
 
-def trade_pack(rec, plan, work, whole, again):
+def trade_pack(rec, plan, work, whole, again, key=None):
     """Put an update in place and see if the server starts with it. If not, undo it."""
     if rec["status"] not in ("stopped", "crashed"):
         raise ApiError("the server was started in the middle of it", 409)
@@ -1189,7 +1190,7 @@ def trade_pack(rec, plan, work, whole, again):
     try:
         update(rec, status="fixing", error=None, phase="Putting the new files in place", started_at=now_iso())
         packs.apply(rec, plan, work, save, again)
-        fixer = packfix.Fixer(rec, BACKEND, ping, say, save_state, lambda: rec["id"] in CANCEL)
+        fixer = packfix.Fixer(rec, BACKEND, ping, say, save_state, lambda: rec["id"] in CANCEL, key)
         if whole:
             pack = rec["spec"].get("modpack") or {}
             if rec["spec"].get("autofix") and not pack.get("manifest_url"):
@@ -1853,7 +1854,7 @@ class Handler(BaseHTTPRequestHandler):
                         "version": d["mods"][0]["version"] if d["mods"] else ""} for folder, f, d in packs.jars(rec)],
                         "refused": rec.get("refused") or {}, "last": rec.get("packupdate"),
                         **(packs.prints(rec) if q.get("prints") else {})})
-                return self.reply(200, {"mods": packfix.listing(rec), "report": {
+                return self.reply(200, {"mods": packfix.listing(rec), "by_hand": packfix.by_hand(rec), "report": {
                     k: report.get(k) for k in ("state", "steps", "summary")} if report else None})
             if method == "POST":
                 self.writable(rec, "mods")
@@ -1869,6 +1870,16 @@ class Handler(BaseHTTPRequestHandler):
                 reasons.pop(file, None) if on else reasons.update({file: "switched off by hand"})
                 save_state()
                 return self.reply(200, {"ok": True})
+        elif rest == ["mods", "install"] and method == "POST":
+            if rec["spec"]["preset"] in presets.WITHOUT_MODS:
+                raise ApiError("this server has no mods", 409)
+            self.writable(rec, "mods")
+            if rec["status"] in ("fixing", "provisioning", "copying") or rec["id"] in JOBS:
+                raise ApiError("the server is busy, try again in a moment", 409)
+            try:
+                return self.reply(200, {"ok": True} if packs.add_mod(rec, self.body()) else {"there": True})
+            except presets.InstallError as exc:
+                raise ApiError(str(exc), 502) from exc
         elif rest[:1] == ["plugins"] and is_paper(rec):
             if method == "GET":
                 return self.reply(200, {"plugins": paper.listing(rec["datadir"])})

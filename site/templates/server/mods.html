@@ -1,6 +1,21 @@
 {% extends "server/_layout.html" %}
 {% from "_ui.html" import icon with context %}
 {% block tab %}
+<section class="card" id="by-hand" hidden>
+  <header><h2></h2><button type="button" class="btn push" data-upload>{{ icon('upload') }}Upload them</button><input type="file" accept=".jar" multiple hidden>
+    <p style="margin-top:0">Their authors only allow downloads from CurseForge's own site, so mchoster can't get them. If somebody has this pack installed on their PC, press Upload and select everything in its mods folder: only the missing ones are sent. Then press Fix pack.</p></header>
+  <div class="body"><ul class="ticks" style="list-style:none"></ul></div>
+</section>
+<section class="card" id="add-mods" data-from="{{ mod_source }}">
+  <header><h2>Add mods</h2><button type="button" class="btn push" data-upload>{{ icon('upload') }}Upload .jar</button><input type="file" accept=".jar" multiple hidden>
+    <p style="margin-top:0">For {{ {'neoforge': 'NeoForge'}.get(srv.loader or srv.preset, (srv.loader or srv.preset)|capitalize) }} {{ srv.version }}. Mods they need are installed too. Most have to be installed by players as well, so give them the modpack below afterwards.</p></header>
+  <div class="body">
+    {% if curseforge %}<div class="segments" role="group" aria-label="Where to get mods">{% for key, label in [('modrinth', 'Modrinth'), ('curseforge', 'CurseForge')] %}<button type="button" data-from="{{ key }}" aria-pressed="{{ 'true' if key == mod_source else 'false' }}">{{ label }}</button>{% endfor %}</div>{% endif %}
+    <div class="with-icon">{{ icon('search') }}<input data-search type="search" placeholder="Search mods to add" aria-label="Search mods to add" autocomplete="off"></div>
+    <div class="note" data-sending hidden><span></span></div>
+    <div data-results class="packs"></div>
+  </div>
+</section>
 <section class="card" id="pack" data-pack="{{ 1 if srv.preset == 'modpack' }}">
   <header><h2>Updates</h2>
     {% if srv.preset == 'modpack' %}<button type="button" class="btn push" data-open="pack-upload" data-busy>{{ icon('upload') }}Upload a new version</button>{% endif %}

@@ -157,12 +157,20 @@ def _tidy(version) -> str:
 
 
 def home_of(srv) -> str:
+    """Where a server's mods come from first."""
+    import mods                  # which needs this module
+    return mods.source_of(srv)
+
+
+def origin(srv) -> str:
     return "curseforge" if json.loads(srv["modpack"] or "{}").get("source") == "curseforge" else "modrinth"
 
 
-def needed(srv, wanted, known) -> list[dict]:
+def needed(srv, wanted, known, left=None) -> list[dict]:
     """Mods the new versions can't do without and the server doesn't have. The hoster
-    leaves out what turns out to be there already, from another place."""
+    leaves out what turns out to be there already, from another place. `left` collects what
+    can't be had: {"project", "name", "page", "shut": only by hand}"""
+    left = [] if left is None else left
     mc, loader = srv["version"], loader_of(srv)
     have = {(on, str(k[on]["project"])) for k in known.values() for on in k}
     queue = [(w["on"], str(p), w["name"]) for w in wanted for p in w["needs"]]
@@ -178,6 +186,8 @@ def needed(srv, wanted, known) -> list[dict]:
                     {"loaders": json.dumps(loaders(loader, mc)), "game_versions": json.dumps([mc])}))
                 v = next((v for v in versions if v["version_type"] == "release"), versions[0] if versions else None)
                 if not v:
+                    p = _get(f"{MODRINTH}/project/{quote(project, safe='')}")
+                    left.append({"project": project, "name": p["title"], "page": f"https://modrinth.com/mod/{quote(p['slug'], safe='')}", "shut": False})
                     continue
                 f = next((f for f in v["files"] if f["primary"]), v["files"][0])
                 row = {"on": on, "to": v["version_number"], "file": f["filename"], "url": f["url"], "hashes": f["hashes"],
@@ -187,10 +197,14 @@ def needed(srv, wanted, known) -> list[dict]:
                 mod = _cf(f"/mods/{int(project)}")
                 new = _newest_index(mod, mc, loader, 1) or _newest_index(mod, mc, loader, 3)
                 row, name = new and _cf_file(_cf(f"/mods/{int(project)}/files/{new}")), mod["name"]
+                if not row or not row["url"]:
+                    page = (mod.get("links") or {}).get("websiteUrl") or ""
+                    left.append({"project": project, "name": name, "shut": bool(row),
+                                 "page": page if page.startswith("https://www.curseforge.com/") else None})
         except (PackError, KeyError, IndexError):
             continue                                # the test start will tell if it matters
         if row and row["url"] and JAR.fullmatch(row["file"]):
-            out.append({**row, "name": name, "from": "", "replaces": None})
+            out.append({**row, "project": project, "name": name, "from": "", "replaces": None})
             queue += [(on, str(p), name) for p in row["needs"]]
     return out
 

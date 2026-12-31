@@ -34,7 +34,7 @@ SOFTWARE = {"libraries", "versions", "cache", "server.jar", "fabric-server-launc
 TEXT = re.compile(r"[\w.+\-]{1,64}")
 LAUNCH = re.compile(r"@libraries/(?!.*\.\./)[\w.+/\-]{1,300}\.txt|[\w.+\-]{1,200}\.jar")
 FLAG = re.compile(r"-XX:[+-]?\w+(=\w+)?")
-PACK = {"source": 20, "project": 100, "version": 100, "name": 300, "version_name": 300, "url": 2000, "manifest_url": 2000}
+PACK = {"source": 20, "project": 100, "version": 100, "name": 300, "version_name": 300, "url": 2000, "manifest_url": 2000, "mods_from": 20}
 MOST = 64 << 20
 
 

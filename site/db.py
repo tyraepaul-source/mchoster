@@ -166,6 +166,7 @@ MIGRATIONS = [
     ("users", "look", "TEXT NOT NULL DEFAULT ''"),            # JSON, their own colours, see theme.py
     ("users", "group_id", "INTEGER NOT NULL DEFAULT 0"),      # see groups.py
     ("servers", "asleep", "TEXT NOT NULL DEFAULT ''"),        # deep sleep; who can wake it: owner | admin
+    ("servers", "mods_from", "TEXT NOT NULL DEFAULT ''"),     # modrinth | curseforge, '' = as its pack says, see mods.py
     ("servers", "shared", "INTEGER NOT NULL DEFAULT 0"),      # everyone in its owner's group may use it
     # On a copy only, see copies.py:
     ("servers", "copy_of", "INTEGER NOT NULL DEFAULT 0"),     # the server it follows

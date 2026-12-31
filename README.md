@@ -15,6 +15,7 @@ for friends, or for paying customers.
   what each of them can do.
 - **Own addresses** for every server, without nginx, if you want.
 - **Add plugins** to Paper and Folia servers from Modrinth with one click, and update them.
+- **Add mods** to modded servers and modpacks from Modrinth or CurseForge the same way.
 - **Data packs** for every Java server, from Modrinth or your own, with their textures sent to players.
 - **A public page** for every server: how to join, or a map of the world to zoom around in.
 - **Sell plans** with Stripe, or leave that off.
@@ -173,6 +174,8 @@ fails, everything is put back.
   You confirm it once, and can correct it.
 
 ## Colors and funny mode
+
+Everyone chooses **Light**, **Dim** or **Dark** at the bottom of the menu.
 
 **Settings > Colors** changes the site's colors for everyone. **Funny mode**, in the same place, is off unless you turn it on. Buttons
 spin while they work, colors change by themselves, blocks fly off what you click, and animals walk by. Nothing works
@@ -336,13 +339,30 @@ hoster:
    Modrinth lists that exact file as such, or they are well known. A mod that
    another server mod needs always stays.
 2. starts the server for real, and if it fails, reads the crash and changes one
-   thing: downloads a missing library, tries a newer version, or takes the mod
+   thing: downloads a missing mod, tries a newer version, or takes the mod
    out along with whatever depends on it. Then it tries again, up to 25 times.
+   Missing mods come from CurseForge if you set an API key for it, else from Modrinth.
+
+A start that hangs counts as a failure too: the hoster looks at what the server waits for, and
+which mod is behind it. Packs get 3 minutes instead of 1 before Minecraft calls itself frozen,
+because big ones do a lot right after they start.
+
+Some authors only allow downloads from CurseForge's own site. mchoster respects that. It takes the same
+file from Modrinth if it is there, and lists the others on the server's **Mods** page. Download those
+yourself, or press **Upload them** there and select the whole mods folder of a PC that has the pack: only the missing
+ones are sent. Press **Fix pack** afterwards, and mods that were waiting for them come back.
 
 Mods move to `mods-disabled/` and can be switched back on. A server that already
 has a world is tested with a scratch world. An author's own CurseForge server pack
 is only changed if it fails to start. It can't repair a mod's code, broken scripts
 or configs, or problems that only show up while playing.
+
+## Adding mods
+
+**Mods > Add mods** searches Modrinth or CurseForge (which needs an API key) for mods that fit the server's Minecraft
+version and loader, and installs them with everything they need. You choose where to get mods when you upload a
+pack, and can change it there. They are loaded the next time the server starts. Players usually need them too, so
+give them the **Modpack for players** again.
 
 ## Updating modpacks and mods
 
@@ -477,9 +497,9 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           theme.py, modpacks.py, packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           theme.py, modpacks.py, mods.py (adding single mods), packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
-           (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
+           (installers), packfix.py (modpack repair), curseforge.py, packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
            mirror.py (receiving copies), bring.py (importing), pieces.py (large uploads), unzip.py, datapacks.py, backup.py (making, exporting, restoring), whole.py (software and modpack in a backup). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by mchoster-site, mchoster-hoster and mchoster-router (start-* are their old names)

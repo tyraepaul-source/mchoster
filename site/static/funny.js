@@ -41,7 +41,7 @@
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest?.(".btn");
     if (btn && on("blocks")) burst(ev.clientX || btn.getBoundingClientRect().left + 20, ev.clientY || btn.getBoundingClientRect().top + 10, 9);
-    if (ev.target.closest?.("[data-theme-toggle]") && on("roll")) {
+    if (ev.target.closest?.("[data-theme-set]") && on("roll")) {
       const page = document.querySelector(".shell");          // around the middle of what is on screen
       if (page) page.style.transformOrigin = `50% ${scrollY + innerHeight / 2}px`;
       root.classList.add("fun-roll");

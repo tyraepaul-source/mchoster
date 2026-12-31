@@ -117,6 +117,8 @@ class Backend:
         self.stop(rec)
         log_path(rec["id"]).unlink(missing_ok=True)
     def command(self, rec, cmd: str): ...
+    def threads(self, rec):
+        """Have Java write down what every thread is doing, in the console."""
     def states(self) -> dict:
         """{server id: {"running": bool, "exit": int, "oom": bool}}"""
         return {}
@@ -342,6 +344,9 @@ class DockerBackend(Backend):
         except OSError as exc:
             self._detach(rec["id"])
             raise BackendError("the server is not running") from exc
+
+    def threads(self, rec):
+        _docker("kill", "--signal", "QUIT", self._names(rec["id"])[0], check=False)
 
     def _running(self, sid) -> bool:
         return _docker("inspect", "-f", "{{.State.Running}}", self._names(sid)[0],

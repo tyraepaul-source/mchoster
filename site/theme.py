@@ -1,5 +1,5 @@
 """How the site looks. Everything has a neutral default (static/style.css); an admin can
-set an accent colour, and change any single colour for the light and the dark look, and turn
+set an accent colour, and change any single colour for the light, dim and dark look, and turn
 on funny mode (static/funny.js). That is what everybody gets who didn't choose something else
 for themselves: users.look has their own "theme" and "funny", if any."""
 import hashlib
@@ -8,17 +8,17 @@ import re
 
 import config as site_cfg
 
-# variable: (label, light, dark) - the same values as in style.css
+# variable: (label, light, dim, dark) - the same values as in style.css
 COLOURS = {
-    "bg": ("Page", "#ffffff", "#0a0a0b"), "side": ("Menu", "#fafafa", "#0a0a0b"),
-    "raised": ("Cards and fields", "#ffffff", "#0f0f11"), "hover": ("Highlight", "#f4f4f5", "#1b1b1f"),
-    "line": ("Lines", "#e4e4e7", "#27272a"), "line-strong": ("Strong lines", "#d4d4d8", "#3f3f46"),
-    "text": ("Text", "#09090b", "#fafafa"), "soft": ("Softer text", "#52525b", "#a1a1aa"),
-    "faint": ("Faint text", "#71717a", "#8b8b94"), "solid": ("Main buttons", "#18181b", "#fafafa"),
-    "ok": ("Running", "#16a34a", "#22c55e"), "busy": ("In progress", "#d97706", "#f59e0b"),
-    "bad": ("Problem", "#dc2626", "#ef4444"), "off": ("Stopped", "#a1a1aa", "#71717a"),
-    "console": ("Console", "#0a0a0b", "#050506")}
-LOOKS = ("light", "dark")
+    "bg": ("Page", "#ffffff", "#2f3036", "#0a0a0b"), "side": ("Menu", "#fafafa", "#292a2f", "#0a0a0b"),
+    "raised": ("Cards and fields", "#ffffff", "#38393f", "#0f0f11"), "hover": ("Highlight", "#f4f4f5", "#45464e", "#1b1b1f"),
+    "line": ("Lines", "#e4e4e7", "#4b4c55", "#27272a"), "line-strong": ("Strong lines", "#d4d4d8", "#666773", "#3f3f46"),
+    "text": ("Text", "#09090b", "#f4f4f5", "#fafafa"), "soft": ("Softer text", "#52525b", "#c9c9d1", "#a1a1aa"),
+    "faint": ("Faint text", "#71717a", "#acacb7", "#8b8b94"), "solid": ("Main buttons", "#18181b", "#f4f4f5", "#fafafa"),
+    "ok": ("Running", "#16a34a", "#4ade80", "#22c55e"), "busy": ("In progress", "#d97706", "#fbbf24", "#f59e0b"),
+    "bad": ("Problem", "#dc2626", "#f98585", "#ef4444"), "off": ("Stopped", "#a1a1aa", "#93939e", "#71717a"),
+    "console": ("Console", "#0a0a0b", "#1d1e22", "#050506")}
+LOOKS = ("light", "dim", "dark")
 ACCENTS = (("Green", "#15803d"), ("Teal", "#0f766e"), ("Blue", "#2563eb"), ("Purple", "#7c3aed"),
            ("Pink", "#be185d"), ("Red", "#b91c1c"), ("Orange", "#c2410c"), ("Gold", "#a16207"))
 # What funny mode consists of: name: (label, what happens)
@@ -58,7 +58,7 @@ def own(user) -> dict:
 
 
 def current(user=None) -> dict:
-    """{"accent": "" or colour, "light": {name: colour}, "dark": {...}} - changed ones only"""
+    """{"accent": "" or colour, "light": {name: colour}, "dim": {...}, "dark": {...}} - changed ones only"""
     saved = own(user).get("theme") or site_cfg.get("theme") or {}
     return {"accent": saved.get("accent", ""), **{look: saved.get(look, {}) for look in LOOKS}}
 
@@ -68,7 +68,7 @@ def default(name, look) -> str:
 
 
 def read(form) -> dict:
-    out = {"accent": "", "light": {}, "dark": {}}
+    out = {"accent": "", **{look: {} for look in LOOKS}}
     if form.get("accent_on"):
         out["accent"] = form.get("accent", "").lower()
         if not HEX.fullmatch(out["accent"]):
@@ -122,8 +122,9 @@ def read_own(form) -> str:
 
 def css(theme=None) -> str:
     theme, out = theme or current(), []
-    for look, where in (("light", ':root:not([data-theme="dark"])'), ("dark", ':root[data-theme="dark"]')):
-        rules = dict(theme[look])
+    for look in LOOKS:
+        where = f':root[data-theme="{look}"]' if look != "light" else ':root:not([data-theme="dim"], [data-theme="dark"])'
+        rules = dict(theme.get(look) or {})
         if theme["accent"]:
             rules = {"solid": theme["accent"], **rules, "accent": theme["accent"]}
         if solid := rules.get("solid"):

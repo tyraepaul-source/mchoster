@@ -51,6 +51,28 @@ async function piece(url, blob, stopped = () => false) {
   }
 }
 /** "1 GB of 6 GB, about 5m left" */
+/** Upload a file to a server's folder. Large ones go in pieces: no proxy lets many GB through at once. */
+async function sendFile(path, f, say = () => {}, stopped = () => false) {
+  const url = (what) => `/api/servers/${SID}/${what}?${new URLSearchParams({ path })}`, body = new FormData();
+  const whole = () => { const b = new FormData(); b.append("file", f, "file"); return api(url("file"), { method: "POST", body: b }); };
+  if (f.size <= 32 << 20) return whole();
+  const at = url("file/piece");
+  body.append("size", f.size);
+  const up = await api(at, { method: "POST", body });
+  if (!up.id) return whole();
+  const began = Date.now();
+  say(0, began);
+  try {
+    for (let got = 0, done = false; !done;) {
+      ({ got, done } = await piece(`${at}&id=${up.id}&at=${got}`, f.slice(got, got + up.piece), stopped));
+      if (stopped() && !done) throw new Error("Cancelled.");
+      say(got, began);
+    }
+  } catch (e) {
+    api(`${at}&id=${up.id}`, { method: "DELETE" }).catch(() => {});
+    throw e;
+  }
+}
 function progress(got, size, began) {
   const speed = got / (Date.now() - began) * 1000, left = speed && got < size ? (size - got) / speed : 0;
   return `${bytes(got)} of ${bytes(size)}${left > 60 ? `, about ${duration(left)} left` : ""}`;
@@ -115,19 +137,21 @@ $$("time[data-ago]").forEach((t) => {
   t.textContent = sec < 60 ? "just now" : sec < 86400 * 14 ? `${duration(sec).split(" ")[0]} ago` : date.toLocaleDateString();
 });
 document.addEventListener("click", (ev) => {
-  const t = ev.target.closest("[data-open], [data-close], [data-copy], [data-theme-toggle], [data-menu], [data-action]");
+  const t = ev.target.closest("[data-open], [data-close], [data-copy], [data-theme-set], [data-menu], [data-action]");
   if (!t) return;
   if (t.dataset.open) $("#" + t.dataset.open).showModal();
   else if ("close" in t.dataset) t.closest("dialog").close();
   else if (t.dataset.copy) copy(t);
-  else if ("themeToggle" in t.dataset) {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem("theme", next); } catch {}
+  else if (t.dataset.themeSet) {
+    document.documentElement.dataset.theme = t.dataset.themeSet;
+    try { localStorage.setItem("theme", t.dataset.themeSet); } catch {}
+    markTheme();
   } else if ("menu" in t.dataset) {
     t.setAttribute("aria-expanded", t.closest(".side").classList.toggle("open"));
   } else if (t.dataset.action) act(t);
 });
+const markTheme = () => $$("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.themeSet === document.documentElement.dataset.theme));
+markTheme();
 $$("dialog").forEach((d) => d.addEventListener("mousedown", (ev) => { if (ev.target === d) d.close(); }));
 async function copy(btn) {
   const text = btn.dataset.copy;
@@ -649,32 +673,18 @@ if (files) {
     body.append("file", blob, "file");
     return api(url(path), { method: "POST", body });
   }
-  // Large ones go in pieces: no proxy lets many GB through at once.
-  const sending = $("[data-uploading]"), LARGE = 32 << 20;
+  const sending = $("[data-uploading]");
   let stopped = false;
   $("button", sending).addEventListener("click", () => { stopped = true; $("button", sending).disabled = true; });
   window.addEventListener("beforeunload", (ev) => { if (!sending.hidden) ev.preventDefault(); });
-  async function sendLarge(path, f) {
-    const at = url(path, "file/piece"), body = new FormData();
-    body.append("size", f.size);
-    const up = await api(at, { method: "POST", body });
-    if (!up.id) return send(path, f);
-    const began = Date.now(), say = (got) => {
-      $("span", sending).textContent = `Uploading ${f.name}: ${progress(got, f.size, began)}`;
-      $(".bar i", sending).style.width = `${100 * got / f.size}%`;
-    };
+  async function sendOne(path, f) {
     stopped = $("button", sending).disabled = false;
-    say(0);
-    sending.hidden = false;
     try {
-      for (let got = 0, done = false; !done;) {
-        ({ got, done } = await piece(`${at}&id=${up.id}&at=${got}`, f.slice(got, got + up.piece), () => stopped));
-        if (stopped && !done) throw new Error("Cancelled.");
-        say(got);
-      }
-    } catch (e) {
-      api(`${at}&id=${up.id}`, { method: "DELETE" }).catch(() => {});
-      throw e;
+      await sendFile(path, f, (got, began) => {
+        $("span", sending).textContent = `Uploading ${f.name}: ${progress(got, f.size, began)}`;
+        $(".bar i", sending).style.width = `${100 * got / f.size}%`;
+        sending.hidden = false;
+      }, () => stopped);
     } finally { sending.hidden = true; }
   }
   async function upload(list) {
@@ -684,7 +694,7 @@ if (files) {
     let done = 0;
     for (const f of list) {
       const path = folder ? `${folder}/${f.name}` : f.name;
-      try { await (f.size > LARGE ? sendLarge : send)(path, f); done++; } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+      try { await sendOne(path, f); done++; } catch (e) { toast(`${f.name}: ${e.message}`, true); }
     }
     btn.classList.remove("working"); btn.disabled = false;
     if (done) toast(done === 1 ? `${list[0].name} uploaded.` : `${done} files uploaded.`);
@@ -800,6 +810,75 @@ $$("[data-filter]").forEach((box) => {
   }, true);
 });
 
+/* ---- choosing a colour: the browsers' own windows for it close too early on some systems ---- */
+document.addEventListener("click", (ev) => {
+  const input = ev.target.closest?.("input[type=color]");
+  if (!input) return;
+  ev.preventDefault();
+  pickColour(input);
+});
+let closePicker = () => {};
+function pickColour(input) {
+  closePicker();
+  let [h, s, v] = hsv(input.value);
+  const dot = el("i"), shade = el("div", { class: "shade", tabindex: "0", role: "group", "aria-label": "Shade. Use the arrow keys to change it" }, dot);
+  const hue = el("input", { type: "range", min: "0", max: "360", "aria-label": "Color" }), code = el("input", { type: "text", maxlength: "7", spellcheck: "false", "aria-label": "Color code" });
+  const box = el("div", { class: "colour-picker", role: "dialog", "aria-label": input.getAttribute("aria-label") || "Color" }, shade, hue, code);
+  function draw() {
+    box.style.setProperty("--hue", h);
+    dot.style.left = `${s * 100}%`; dot.style.top = `${(1 - v) * 100}%`; dot.style.background = input.value;
+    hue.value = h;
+    if (document.activeElement !== code) code.value = input.value;
+  }
+  function set() {
+    input.value = hex(h, s, v);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    draw();
+  }
+  const clamp = (n) => Math.min(1, Math.max(0, n));
+  const at = (ev) => { const r = shade.getBoundingClientRect(); s = clamp((ev.clientX - r.left) / r.width); v = clamp(1 - (ev.clientY - r.top) / r.height); set(); };
+  shade.addEventListener("pointerdown", (ev) => { shade.setPointerCapture(ev.pointerId); at(ev); });
+  shade.addEventListener("pointermove", (ev) => { if (shade.hasPointerCapture(ev.pointerId)) at(ev); });
+  shade.addEventListener("keydown", (ev) => {
+    const step = { ArrowLeft: [-.02, 0], ArrowRight: [.02, 0], ArrowUp: [0, .02], ArrowDown: [0, -.02] }[ev.key];
+    if (!step) return;
+    ev.preventDefault();
+    s = clamp(s + step[0]); v = clamp(v + step[1]); set();
+  });
+  // Not the form's business: it only hears about the field itself.
+  hue.addEventListener("input", (ev) => { ev.stopPropagation(); h = +hue.value; set(); });
+  code.addEventListener("input", (ev) => {
+    ev.stopPropagation();
+    const m = code.value.trim().toLowerCase().match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/);
+    if (!m) return;
+    [h, s, v] = hsv(`#${m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1]}`); set();
+  });
+  const outside = (ev) => { if (!box.contains(ev.target)) closePicker(); };
+  const keys = (ev) => {
+    if (ev.key !== "Escape" && !(ev.key === "Enter" && box.contains(ev.target))) return;
+    ev.preventDefault();
+    closePicker(); input.focus();
+  };
+  closePicker = () => { box.remove(); document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", keys, true); closePicker = () => {}; };
+  document.addEventListener("pointerdown", outside, true);
+  document.addEventListener("keydown", keys, true);
+  document.body.append(box);
+  draw();
+  const r = input.getBoundingClientRect(), under = r.bottom + 6 + box.offsetHeight <= innerHeight;
+  box.style.left = `${scrollX + Math.max(8, Math.min(r.left, document.documentElement.clientWidth - box.offsetWidth - 8))}px`;
+  box.style.top = `${scrollY + (under ? r.bottom + 6 : Math.max(8, r.top - 6 - box.offsetHeight))}px`;
+  shade.focus({ preventScroll: true });
+}
+function hsv(c) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255), top = Math.max(r, g, b), d = top - Math.min(r, g, b);
+  const h = !d ? 0 : top === r ? (g - b) / d % 6 : top === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [Math.round(h * 60 + 360) % 360, top ? d / top : 0, top];
+}
+function hex(h, s, v) {
+  const part = (n) => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, "0"); };
+  return `#${part(5)}${part(3)}${part(1)}`;
+}
+
 /* ---- colours: try them out before saving ---- */
 const themeForm = $("#theme");
 if (themeForm) {
@@ -808,9 +887,17 @@ if (themeForm) {
   const light = (c) => { const [r, g, b] = rgb(c); return .2126 * r + .7152 * g + .0722 * b; };
   const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => p - q); return (y + .05) / (x + .05); };
   const field = (look, name) => themeForm[`${look}_${name}`];
-  const touched = { now: false };
+  const touched = { now: false }, LOOKS = ["light", "dim", "dark"], UNDER = ["bg", "side", "raised", "hover"], save = $("footer .btn.primary", themeForm);
+  const label = (look, name) => field(look, name).getAttribute("aria-label").split(",")[0];
+  /** Text that can't be read any more on what was just changed becomes light or dark by itself. */
+  function readable(look) {
+    const worst = (c) => Math.min(...UNDER.map((n) => contrast(c, field(look, n).value)));
+    if (worst(field(look, "text").value) >= 3) return;
+    const from = LOOKS.filter((l) => l !== "dim").find((l) => worst(field(l, "text").dataset.default) >= 3);
+    if (from) for (const n of ["text", "soft", "faint"]) field(look, n).value = field(from, n).dataset.default;
+  }
   function preview() {
-    const look = root.dataset.theme === "dark" ? "dark" : "light";
+    const look = LOOKS.includes(root.dataset.theme) ? root.dataset.theme : "light";
     const names = $$(`[name^="${look}_"]`, themeForm).map((i) => i.name.slice(look.length + 1));
     if (touched.now) {
       for (const n of names) root.style.setProperty(`--${n}`, field(look, n).value);
@@ -821,13 +908,16 @@ if (themeForm) {
     }
     $$("[data-accent]", themeForm).forEach((b) => b.setAttribute("aria-pressed", on.checked ? b.dataset.accent === own.value : b.dataset.accent === ""));
     $(".swatch.own", themeForm).classList.toggle("on", on.checked && !$(`[data-accent="${own.value}"]`, themeForm));
-    const hard = ["light", "dark"].find((l) => ["bg", "side", "raised", "hover"].some((n) => contrast(field(l, "text").value, field(l, n).value) < 4.5));
+    const under = (l, least) => UNDER.filter((n) => contrast(field(l, "text").value, field(l, n).value) < least);
+    const no = LOOKS.find((l) => under(l, 3).length), hard = no || LOOKS.find((l) => under(l, 4.5).length);
     warning.hidden = !hard;
-    if (hard) $("span", warning).textContent = `Text in the ${hard} look is hard to read with these colors.`;
+    if (hard) $("span", warning).textContent = no ? `Not ready to save: in the ${no} look, text can't be read on ${under(no, 3).map((n) => `“${label(no, n)}”`).join(", ")}. Make those colors all light or all dark, or change “Text”.`
+      : `Text in the ${hard} look is hard to read with these colors.`;
+    save.disabled = !!no && !field("light", "text").matches(":disabled");
   }
   function accent(value) {
     const before = on.checked ? own.value : null;
-    for (const look of ["light", "dark"]) {
+    for (const look of LOOKS) {
       const solid = field(look, "solid");
       if (solid.value === (before ?? solid.dataset.default) || solid.value === solid.dataset.default) solid.value = value || solid.dataset.default;
     }
@@ -839,6 +929,7 @@ if (themeForm) {
   themeForm.addEventListener("input", (ev) => {
     if (ev.target.name === "look" && ev.target.value === "site") {      // on one's own page: seen after saving
       touched.now = false;
+      save.disabled = false;
       return root.removeAttribute("style");
     }
     if (ev.target.type !== "color" && ev.target.name !== "look") return;
@@ -849,6 +940,8 @@ if (themeForm) {
       accent(value);
       last = value;
     }
+    const [, look, name] = ev.target.name.match(/^(light|dim|dark)_(.+)$/) || [];
+    if (UNDER.includes(name)) readable(look);
     preview();
   });
   new MutationObserver(preview).observe(root, { attributeFilter: ["data-theme"] });
@@ -867,8 +960,90 @@ function updateFor(m) {
 const modsCard = $("#mods");
 if (modsCard) {
   const list = $("#mods-list"), empty = $("#mods-empty"), find = $("#mods-search");
-  let mods = [], seen = "";
+  let mods = [], seen = "", waiting = [];
   drawMods = draw;
+
+  // the pack's mods that only a person can download
+  const byHand = $("#by-hand"), adding = $("#add-mods"), sending = $("[data-sending]", adding);
+  function drawWaiting() {
+    byHand.hidden = !waiting.length;
+    $("h2", byHand).textContent = `${waiting.length} ${waiting.length === 1 ? "mod is" : "mods are"} missing from this pack`;
+    $("ul", byHand).replaceChildren(...waiting.map((w) => el("li", {}, w.page ? el("a", { class: "link", href: w.page, target: "_blank", rel: "noreferrer" }, w.name) : w.name, el("small", { class: "faint", style: "display:block;overflow-wrap:anywhere" }, w.file))));
+  }
+  async function send(list, box) {
+    const jars = list.filter((f) => f.name.toLowerCase().endsWith(".jar"));
+    const wanted = new Set(waiting.map((w) => w.file.toLowerCase())), mine = box === byHand ? jars.filter((f) => wanted.has(f.name.toLowerCase())) : jars;
+    if (!mine.length) return toast(box === byHand && jars.length ? "None of those are missing. If you renamed one, upload it under Add mods." : "Choose .jar files.", true);
+    const btns = [$("[data-upload]", byHand), $("[data-upload]", adding)];
+    btns.forEach((b) => { b.disabled = true; });
+    let done = 0;
+    for (const [i, f] of mine.entries()) {
+      const say = (got, began) => { $("span", sending).textContent = `Uploading ${i + 1} of ${mine.length}: ${f.name}${began ? `, ${progress(got, f.size, began)}` : ""}`; };
+      sending.hidden = false;
+      say(0);
+      try { await sendFile(`mods/${f.name}`, f, say); done++; } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+    }
+    sending.hidden = true;
+    btns.forEach((b) => { b.disabled = false; });
+    if (done) toast(`${done === 1 ? mine[0].name : `${done} mods`} uploaded.${box === byHand ? " Press Fix pack to put back the mods that were waiting for them." : after()}`);
+    await load();
+  }
+  const after = () => ($("#server").dataset.status === "running" ? " Restart the server to apply it." : "");
+  for (const box of [byHand, adding]) {
+    const file = $("input[type=file]", box);
+    $("[data-upload]", box).addEventListener("click", () => file.click());
+    file.addEventListener("change", () => { const list = [...file.files]; file.value = ""; send(list, box); });
+  }
+
+  // adding single mods
+  const results = $("[data-results]", adding), q = $("[data-search]", adding);
+  let from = adding.dataset.from, found = [], turn = 0, timer, busy = null;
+  const line = (text) => el("div", { class: "pack soft", style: "cursor:default" }, text);
+  const where = () => ({ modrinth: "Modrinth", curseforge: "CurseForge" })[from];
+  function drawFound() {
+    results.replaceChildren(...found.map((p) => el("div", { class: "pack", style: "cursor:default" }, p.icon ? el("img", { src: p.icon, alt: "", loading: "lazy" }) : el("span", { class: "ph" }),
+      el("div", {}, p.page ? el("a", { class: "name", href: p.page, target: "_blank", rel: "noreferrer" }, p.name) : el("span", { class: "name" }, p.name), el("small", {}, p.shut && !p.have ? `Only by hand: download it on CurseForge, then upload it here. ${p.summary}` : p.summary)),
+      p.shut && !p.have && p.page ? el("a", { class: "btn sm", href: p.page, target: "_blank", rel: "noreferrer" }, icon("external-link"), "Open") :
+        el("button", { type: "button", class: "btn sm", disabled: p.have || p.shut || busy !== null, onclick: () => add(p) }, p.have ? "Installed" : busy === p.id ? "Installing…" : "Install"))));
+    if (!found.length) results.replaceChildren(line(`Nothing found on ${where()} for this version.`));
+  }
+  async function search() {
+    const mine = ++turn;
+    try {
+      const data = await api(`/api/servers/${SID}/mods/search?${new URLSearchParams({ q: q.value, from })}`);
+      if (mine !== turn) return;
+      found = data.found;
+      drawFound();
+    } catch (e) { if (mine === turn) { found = []; results.replaceChildren(line(e.message)); } }
+  }
+  async function add(p) {
+    busy = p.id;
+    drawFound();
+    const body = new FormData();
+    body.append("project", p.id); body.append("from", from);
+    try {
+      const { installed, missing } = await api(`/api/servers/${SID}/mods/install`, { method: "POST", body }), others = installed.filter((n) => n !== p.name);
+      p.have = true;
+      toast(`${p.name} is installed${others.length ? `, with ${others.join(", ")}` : ""}.${after()}`);
+      if (missing.length) toast(`It also needs ${missing.map((m) => m.name).join(", ")}, which can't be installed from here. Download that yourself and upload it.`, true);
+    } catch (e) { toast(e.message, true); }
+    busy = null;
+    drawFound();
+    load();
+  }
+  $$("button[data-from]", adding).forEach((b) => b.addEventListener("click", () => {
+    if (from === b.dataset.from) return;
+    from = b.dataset.from;
+    $$("button[data-from]", adding).forEach((x) => x.setAttribute("aria-pressed", x === b));
+    results.replaceChildren(line("Searching…"));
+    search();
+    const body = new FormData();
+    body.append("from", from);
+    api(`/api/servers/${SID}/mods/source`, { method: "POST", body }).catch((e) => toast(e.message, true));
+  }));
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 400); });
+  results.replaceChildren(line("Searching…"));
+  search();
   function draw() {
     const q = find.value.trim().toLowerCase();
     const rows = mods.filter((m) => !q || `${m.name} ${m.file}`.toLowerCase().includes(q));
@@ -882,7 +1057,7 @@ if (modsCard) {
         el("button", { type: "button", class: "btn sm", onclick: (ev) => toggle(m, ev.currentTarget) }, m.enabled ? "Turn off" : "Turn on"),
         el("a", { class: "btn ghost sm icon-only", href: `/api/servers/${SID}/file?` + new URLSearchParams({ path: `${m.enabled ? "mods" : "mods-disabled"}/${m.file}` }), title: "Download", "aria-label": `Download ${m.name}` }, icon("download")))))));
     empty.hidden = rows.length > 0;
-    empty.textContent = mods.length ? "No mods match." : "This server has no mods yet. Upload .jar files to the mods folder under Files.";
+    empty.textContent = mods.length ? "No mods match." : "This server has no mods yet. Add some above.";
   }
   async function toggle(m, btn) {
     btn.disabled = true;
@@ -905,7 +1080,9 @@ if (modsCard) {
     if (text === seen) return;
     seen = text;
     mods = data.mods;
+    waiting = data.by_hand || [];
     draw();
+    drawWaiting();
     const r = data.report?.state ? data.report : null;
     $("#fix-report").hidden = !r;
     if (!r) return;
@@ -916,7 +1093,7 @@ if (modsCard) {
     const steps = $(".steps");
     steps.replaceChildren(...r.steps.map((t) => el("li", {}, t)));
     steps.scrollTop = steps.scrollHeight;
-    $("#fix-players").hidden = !mods.some((m) => !m.enabled && m.reason && !/client-only|game client|second copy|by hand/.test(m.reason));
+    $("#fix-players").hidden = !mods.some((m) => !m.enabled && m.reason && !/client-only|game client|second copy|by hand|CurseForge/.test(m.reason));
   }
   find.addEventListener("input", draw);
   every(5000, async () => {

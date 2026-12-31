@@ -161,6 +161,9 @@ class Remote:
     def set_mod(self, file, enabled):
         return self._call("POST", "/mods", body={"file": file, "enabled": enabled})
 
+    def install_mod(self, wanted):
+        return self._call("POST", "/mods/install", body=wanted, timeout=300)
+
     def plugins(self):
         return self._call("GET", "/plugins", timeout=60)["plugins"]
 

@@ -24,6 +24,8 @@ import urllib.parse
 import zipfile
 from pathlib import Path
 
+import curseforge
+import fingerprint
 import presets
 import safefs
 
@@ -31,7 +33,13 @@ MODS, OFF = "mods", "mods-disabled"
 MAX_STARTS = 25
 MAX_SECONDS = 2 * 3600
 START_TIMEOUT = 25 * 60     # big packs take many minutes the first time
+IDLE_SECONDS = 150          # a start that uses no CPU for this long waits for something that never comes
+IDLE_CPU = 20               # percent of one thread: being asked for its status costs a little
+TICK_MS = 180_000           # big packs do a lot right after "Done", and Minecraft ends itself after 60 s of that
+FROZEN = 200                # how long it may take to answer after "Done"
 HANG_SECONDS = 25           # Forge often reports a fatal error and never exits
+MAX_TRIES = 6               # downloads to find one missing mod
+MAX_MOD = 200 << 20
 MAX_CASCADE = 6             # a "culprit" more mods than this need is likely innocent
 SCRATCH = ".mchoster-test"
 
@@ -42,6 +50,10 @@ BUILTIN = {"minecraft", "forge", "neoforge", "java", "fabricloader", "fabric-loa
 CLIENT_ONLY = {"optifine", "oculus", "iris", "embeddium", "rubidium", "sodium", "magnesium",
                "betterf3", "entityculling", "modmenu", "reeses_sodium_options", "drippyloadingscreen",
                "sodiumextra", "notenoughanimations", "fancymenu"}
+
+
+# Why a mod is off that can come back once the other one is there.
+LACKED = re.compile(r"^needs .*(?:missing from the pack|which was removed|from CurseForge by hand)$")
 
 
 class Stopped(Exception):
@@ -172,6 +184,16 @@ def title(file, d) -> str:
     return d["mods"][0]["name"] if d["mods"] else file
 
 
+def by_hand(rec) -> list[dict]:
+    """The pack's mods that are missing because only a person can download them."""
+    waiting = rec["spec"].get("by_hand") or []
+    if not waiting:
+        return []
+    have = {k: d for folder in (OFF, MODS) for k, d in scan(rec["datadir"], folder).items()}
+    sums, names = {d.get("sha1") for d in have.values()}, {f.lower() for f in have}
+    return [w for w in waiting if w["sha1"] not in sums and w["file"].lower() not in names]
+
+
 def listing(rec) -> list[dict]:
     reasons = (rec.get("packfix") or {}).get("reasons", {})
     rows = []
@@ -212,11 +234,14 @@ def lookup(mods: dict) -> dict:
 # ---------------------------------------------------------------- reading crashes
 
 DONE = re.compile(r"\bDone \([\d.,]+ ?s\)!")
+LISTED = re.compile(r"There are \d+ ?(?:/|of a max)")       # what it says to "list"
 FATAL = re.compile(
     r"Failed to start the minecraft server|[Cc]rash report (?:has been )?saved|Preparing crash report"
     r"|Encountered an unexpected exception|Loading errors encountered|Incompatible mods? (?:set )?found"
     r"|Missing or unsupported mandatory dependencies|Mod [Ll]oading has failed"
-    r"|Exception in thread \"main\"|Could not execute entrypoint stage")
+    r"|Exception in thread \"main\"|Could not execute entrypoint stage"
+    r"|Failed to load datapacks, can't proceed")
+STUCK = "-- Stuck --\n"
 _JAR = re.compile(r"[~\[(/]([^\[\]()~/%!:\n]+?\.jar)")
 
 
@@ -286,6 +311,17 @@ class Evidence:
                 out.append((fa, fb))
         return out
 
+    def bad_data(self) -> list[str]:
+        """Mods whose data pack this Minecraft can't read. It gives up before the world is loaded
+        then, without a crash report, and often doesn't even exit."""
+        if "Failed to load datapacks" not in self.text and "Registry loading errors" not in self.text:
+            return []
+        packs = [re.sub(r"^mod[:/]", "", p) for p in re.findall(r"Failed to parse [\w.-]+:\S+ from pack ([\w.:/-]+)", self.text)]
+        found = [self.file_of(p) or self.file_of(p.split(":")[0]) for p in packs]
+        if not any(found):
+            found = [self.file_of(n) for n in re.findall(r"Errors in element ([\w.-]+):", self.text)]
+        return list(dict.fromkeys(f for f in found if f))
+
     # -- suspects, strongest evidence first
 
     def named(self) -> list[tuple[str, str]]:
@@ -304,7 +340,7 @@ class Evidence:
                         r"provided by '([\w-]+)'",
                         r"Mixin apply for mod ([\w-]+) failed",
                         r"from mod ([\w-]+) failed",
-                        r"Suspected Mods?: [^\n(]*\(([\w-]+)\)"):
+                        r"Suspected Mods?:\s*[^\n(]*\(([\w-]+)\)"):
             hits = list(re.finditer(pattern, self.text))
             for m, after in zip(hits, [*hits[1:], None]):
                 if f := self.file_of(m[1]):
@@ -340,7 +376,17 @@ def _unique(rows):
     return list({f: (f, why) for f, why in reversed(rows)}.values())[::-1]
 
 
+def waiting(text) -> str:
+    """From what Java wrote about its threads, the ones that start the server. Others,
+    like those that watch a mod's settings files, always wait."""
+    blocks = re.split(r"\n\s*\n", text.rpartition("Full thread dump")[2])
+    names = ('"Server thread"', '"main"', '"Worker-', '"modloading-worker')
+    return "\n\n".join(b.strip("\n") for n in names for b in blocks if b.lstrip("\n").startswith(n))
+
+
 def _why(text) -> str:
+    if text.startswith(STUCK):
+        return "makes the server freeze while it starts"
     if re.search(r"invalid dist DEDICATED_SERVER|environment type SERVER|"
                  r"(?:NoClassDefFoundError|ClassNotFoundException): net[/.]minecraft[/.]client", text):
         return "needs the game client, so it can't run on a server"
@@ -358,7 +404,8 @@ class Fixer:
     """Works on one server. ``say`` reports progress, ``save`` persists the
     report, ``cancelled`` is polled so a person can stop a long run."""
 
-    def __init__(self, rec, backend, ping, say, save, cancelled):
+    def __init__(self, rec, backend, ping, say, save, cancelled, key=None, client=None):
+        """`key`: for CurseForge. `client`: the pack as players get it, if there is one."""
         self.rec, self.dir = rec, Path(rec["datadir"])
         self.backend, self.ping = backend, ping
         self._say, self.save, self.cancelled = say, save, cancelled
@@ -369,6 +416,8 @@ class Fixer:
         self.mc = rec["spec"].get("version") or ""
         self.tried = set()
         self.known = None
+        self.key, self.client = key, client
+        self._listed, self._recognised = None, {}
 
     def say(self, text, step=False):
         self._say(text)
@@ -378,6 +427,8 @@ class Fixer:
         self.save()
 
     def finish(self, ok, summary):
+        if n := len(by_hand(self.rec)):
+            summary += f" {n} {'mod' if n == 1 else 'mods'} of the pack can only be downloaded by hand, see the list under Mods."
         self.report.update(state="fixed" if ok else "stuck", summary=summary)
         self.say(summary)
 
@@ -413,6 +464,43 @@ class Fixer:
         safefs.move(self.dir, f"{OFF}/{file}", f"{MODS}/{file}")
         self.report["reasons"].pop(file, None)
         self.say(f"Put {name} back: {why}", step=True)
+
+    # -- step 0: mods that were missing before
+
+    def complete(self):
+        """Get what else there is of the pack, and put back what was only off because of it."""
+        spec, pack = self.rec["spec"], self.rec["spec"].get("modpack") or {}
+        if self.key and "by_hand" not in spec and not pack.get("manifest_url") and (listed := self.listed()):
+            # Installed before anybody kept track of this.
+            elsewhere, spec["by_hand"] = curseforge.locked(list(listed.values()), self.key)
+            mods = {**scan(self.dir, OFF), **scan(self.dir)}
+            sums = {d.get("sha1") for d in mods.values()}
+            for name, url, hashes in elsewhere:
+                if name not in mods and hashes["sha1"] not in sums and self.put(url, name, hashes):
+                    self.say(f"Added {name}: it belongs to the pack and was missing", step=True)
+        while True:
+            on, back = scan(self.dir), []
+            have = BUILTIN | {x.lower() for d in on.values() for x in (*d["provides"], *(m["id"] for m in d["mods"]))}
+            for f, d in scan(self.dir, OFF).items():
+                if LACKED.search(self.report["reasons"].get(f, "")) and d["requires"] and f not in on \
+                        and not {m["id"].lower() for m in d["mods"]} & have and all(r.lower() in have for r in d["requires"]):
+                    back.append((f, d))
+            for f, d in back:
+                self.enable(f, title(f, d), "what it needs is here now")
+            if not back:
+                return
+
+    def listed(self) -> dict:
+        """{sha1: what CurseForge says about the file} for the files a CurseForge pack lists."""
+        if self._listed is None:
+            self._listed = {}
+            try:
+                with zipfile.ZipFile(self.client) as zf:
+                    ids = [int(f["fileID"]) for f in json.loads(zf.read("manifest.json")).get("files", []) if f.get("required", True)]
+                self._listed = {curseforge.sha1(f): f for f in curseforge.files(ids, self.key)}
+            except (OSError, KeyError, TypeError, ValueError, AttributeError, zipfile.BadZipFile, presets.InstallError):
+                pass            # not a CurseForge pack, or it can't be asked: only nice to have
+        return self._listed
 
     # -- step 1
 
@@ -463,7 +551,8 @@ class Fixer:
                                           "server-ip": ""})
         began = time.time()
         self.backend.launch(self.rec, ["--universe", SCRATCH] if scratch else [])
-        bad_since = answered = None
+        bad_since = answered = done = idle = None
+        stuck, looked = False, began
         while True:
             if self.cancelled():
                 raise Stopped
@@ -474,9 +563,19 @@ class Fixer:
             said = "\n".join(self.backend.tail(self.rec, 3000))
             # Minecraft can answer pings before the world has loaded, which is
             # too early to call it a success.
-            if DONE.search(said):
-                return True, ""
-            if not self.ping(self.rec["host_port"]):
+            if done is None and DONE.search(said):
+                # A mod may still freeze it right after that, so it has to answer something first.
+                done = time.time()
+                try:
+                    self.backend.command(self.rec, "list")
+                except (OSError, RuntimeError):
+                    pass
+            if done:
+                after = said[m.end():] if (m := DONE.search(said)) else said
+                if LISTED.search(after) or time.time() - done > FROZEN and not bad_since:
+                    return True, ""
+                said = after
+            elif not self.ping(self.rec["host_port"]):
                 answered = None
             elif not (answered := answered or time.time()) or time.time() - answered > 90:
                 return True, ""
@@ -484,13 +583,23 @@ class Fixer:
                 bad_since = time.time()
             if bad_since and time.time() - bad_since > HANG_SECONDS:
                 break
-            if time.time() - began > START_TIMEOUT:
+            if time.time() - looked > 12:
+                looked = time.time()
+                cpu = (self.backend.stats([self.rec["id"]]).get(self.rec["id"]) or {}).get("cpu_pct")
+                idle = (idle or looked) if cpu is not None and cpu < IDLE_CPU else None
+            stuck = idle and time.time() - idle > IDLE_SECONDS or time.time() - began > START_TIMEOUT
+            if stuck:
+                self._say("It got stuck. Looking for what it waits for")
+                self.backend.threads(self.rec)
+                time.sleep(3)
                 break
         text = "\n".join(self.backend.tail(self.rec, 6000))
         self.backend.kill(self.rec)
         if state and state.get("oom") or "java.lang.OutOfMemoryError" in text:
             raise presets.InstallError("The server ran out of memory while starting. Give it more "
                                        "RAM; removing mods is not the answer.")
+        if stuck and (asleep := waiting(text)):
+            return False, STUCK + asleep
         return False, self.crash_report(began) + "\n-- Console --\n" + text
 
     def crash_report(self, since) -> str:
@@ -507,8 +616,11 @@ class Fixer:
 
     def repair(self, leave_running=True) -> bool:
         """Whether the server starts. Leaves it running then, if asked to."""
-        level = presets.parse_properties(
-            safefs.read_text(self.dir, "server.properties")).get("level-name") or "world"
+        settings = presets.parse_properties(safefs.read_text(self.dir, "server.properties"))
+        level = settings.get("level-name") or "world"
+        if settings.get("max-tick-time", "60000") == "60000":       # else somebody chose it
+            presets.set_properties(self.dir, {"max-tick-time": TICK_MS})
+            self.say("Gave slow mods more time: the server may be busy for 3 minutes at once before it counts as frozen", step=True)
         try:
             safefs.listdir(self.dir, level)
             scratch = True
@@ -553,7 +665,7 @@ class Fixer:
         new = sum(s.startswith("Added") for s in self.report["steps"])
         upd = sum(s.startswith("Updated") for s in self.report["steps"])
         if not off and not new and not upd:
-            return "The pack starts as it is. Nothing had to change."
+            return "The pack starts, and no mod had to change."
         parts = [f"{off} {'mod' if off == 1 else 'mods'} removed"] if off else []
         parts += [f"{upd} updated"] if upd else []
         parts += [f"{new} added"] if new else []
@@ -582,6 +694,16 @@ class Fixer:
                 drop, keep = sorted((a, b), key=lambda f: len(self.needed_by(f, mods)))
                 self.disable(drop, f"conflicts with {title(keep, mods[keep])}", mods)
                 return True
+        why = f"has data that Minecraft {self.mc} can't read"
+        for file in ev.bad_data():
+            if file in mods and len(self.needed_by(file, mods)) <= MAX_CASCADE:
+                if self.update(file, why, mods):
+                    mods = scan(self.dir)
+                else:
+                    self.disable(file, why, mods)
+                changed = True
+        if changed:
+            return True
         named = ev.named()
         # Several client-only mods can be reported at once. For other errors
         # only the first counts: the rest are often knock-on failures.
@@ -596,6 +718,10 @@ class Fixer:
                 if "game client" in why or not self.update(file, why, mods):
                     self.disable(file, why, mods)
                 return True
+        if text.startswith(STUCK) and STUCK not in self.tried:
+            self.tried.add(STUCK)
+            self.say("It got stuck, and no mod is to blame for sure. Trying the same again", step=True)
+            return True
         return False
 
     def update(self, file, why, mods) -> bool:
@@ -603,10 +729,15 @@ class Fixer:
         if self.known is None:
             self.known = lookup(mods)
         entry, d = self.known.get(file), mods[file]
-        if not entry or not d["mods"] or ("update", d["mods"][0]["id"]) in self.tried:
+        if not d["mods"] or ("update", d["mods"][0]["id"]) in self.tried:
             return False
         self.tried.add(("update", d["mods"][0]["id"]))
-        name, new = title(file, d), self.fetch(entry[1]["id"], d["mods"][0]["id"], mods)
+        name, mid = title(file, d), d["mods"][0]["id"]
+        new = self.fetch(entry[1]["id"], mid, mods) if entry else None
+        if not new and (mine := self.recognise(file, mods)):
+            best = next(iter(curseforge.newest(mine["modId"], self.mc, self.loader, self.key)), None)
+            if best and best["id"] > mine["id"] and best.get("downloadUrl"):
+                new = self.put(best["downloadUrl"], best["fileName"], {"sha1": curseforge.sha1(best)}, mid, mods, best.get("fileLength"))
         if not new:
             return False
         safefs.move(self.dir, f"{MODS}/{file}", f"{OFF}/{file}")
@@ -641,13 +772,16 @@ class Fixer:
                 mods.clear()
                 mods.update(scan(self.dir))
                 return True
-        self.disable(file, f"needs {need}, which is "
-                     + ("installed in a different version" if wrong else "missing from the pack"), mods)
+        shut = next((w for w in self.rec["spec"].get("by_hand") or [] if curseforge.alike(need, w["file"], w["name"])), None)
+        self.disable(file, f"needs {shut['name']}, which has to be downloaded from CurseForge by hand" if shut else
+                     f"needs {need}, which is " + ("installed in a different version" if wrong else "missing from the pack"), mods)
         return True
 
     def download(self, file, need, mods) -> str | None:
-        """Fetch a missing mod from Modrinth: first what the mod's own page
-        lists as required, then a project of that name."""
+        """Fetch a missing mod: first what the mod's own page lists as required, then a
+        project of that name. On CurseForge if there is a key for it, then on Modrinth."""
+        if self.key and (new := self.from_curseforge(file, need, mods)):
+            return new
         if self.known is None:
             self.known = lookup(mods)
         entry = self.known.get(file)
@@ -656,6 +790,46 @@ class Fixer:
         if re.fullmatch(r"[\w-]{2,64}", need):
             projects += [need, need.replace("_", "-")]
         return next((n for p in dict.fromkeys(projects) if (n := self.fetch(p, need, mods))), None)
+
+    def recognise(self, file, mods) -> dict | None:
+        """What CurseForge says about an installed mod."""
+        if not self.key or file not in mods:
+            return None
+        if file not in self._recognised:
+            found = self.listed().get(mods[file].get("sha1"))
+            if not found and mods[file]["size"] <= 40 << 20:          # the number takes long to work out
+                fh, _ = safefs.open_read(self.dir, f"{MODS}/{file}")
+                with fh:
+                    number = fingerprint.murmur2(fh.read())
+                got = curseforge.attempt(f"/fingerprints/{curseforge.MINECRAFT}", self.key, {"fingerprints": [number]}) or {}
+                found = next((m["file"] for m in got.get("exactMatches") or []), None)
+            self._recognised[file] = found
+        return self._recognised[file]
+
+    def from_curseforge(self, file, need, mods) -> str | None:
+        mine = self.recognise(file, mods) or {}
+        # Authors often list what their mod can't do without as optional.
+        linked = [d["modId"] for kind in (3, 2) for d in mine.get("dependencies") or [] if d["relationType"] == kind]
+        found = curseforge.projects(linked, self.key)
+        found += [p for p in curseforge.search(need, self.key) if p["id"] not in linked and curseforge.alike(need, p["slug"], p["name"])]
+        found.sort(key=lambda p: not curseforge.alike(need, p["slug"], p["name"]))
+        tries = 0
+        for p in found[:12]:
+            newest = curseforge.newest(p["id"], self.mc, self.loader, self.key)
+            named = [f for f in newest if curseforge.alike(need, f["fileName"])]
+            for f in {f["id"]: f for f in (*newest[:1], *named[:1])}.values():
+                if not f.get("downloadUrl"):
+                    if curseforge.alike(need, p["slug"], p["name"], f["fileName"]):
+                        listed = self.rec["spec"].setdefault("by_hand", [])
+                        if not any(curseforge.alike(need, w["file"], w["name"]) for w in listed):
+                            listed.append(curseforge.by_hand(f, p))
+                    continue
+                if tries == MAX_TRIES:
+                    return None
+                tries += 1
+                if new := self.put(f["downloadUrl"], f["fileName"], {"sha1": curseforge.sha1(f)}, need, mods, f.get("fileLength")):
+                    return new
+        return None
 
     def fetch(self, project, need, mods) -> str | None:
         """Put the newest fitting version of a Modrinth project into mods/, if
@@ -666,19 +840,22 @@ class Fixer:
         if not versions:
             return None
         f = next((x for x in versions[0]["files"] if x["primary"]), versions[0]["files"][0])
-        name = Path(f["filename"]).name
-        if name in mods or not re.fullmatch(r"[^/\\\0]{1,200}\.jar", name) or f["size"] > 200 << 20:
+        return self.put(f["url"], f["filename"], f["hashes"], need, mods, f["size"])
+
+    def put(self, url, name, hashes, need=None, mods=(), size=0) -> str | None:
+        """Download a mod into mods/, if it really contains the mod id `need`."""
+        name = Path(name).name
+        if name in mods or not re.fullmatch(r"[^/\\\0]{1,200}\.jar", name) or (size or 0) > MAX_MOD:
             return None
         with tempfile.TemporaryDirectory() as tmp:
             # Not straight into the server's folder: its owner controls that.
             path = Path(tmp, "mod.jar")
             try:
-                presets._download(presets._pack_url(f["url"]), path, f["hashes"])
+                presets._download(presets._pack_url(url), path, hashes, self.key)
                 d = _describe(path)
             except (presets.InstallError, zipfile.BadZipFile, OSError):
                 return None
-            if need.lower() not in {m["id"].lower() for m in d["mods"]} | \
-                    {x.lower() for x in d["provides"]}:
+            if need and need.lower() not in {m["id"].lower() for m in d["mods"]} | {x.lower() for x in d["provides"]}:
                 return None
             with open(path, "rb") as fh:
                 safefs.write(self.dir, f"{MODS}/{name}", fh, path.stat().st_size)

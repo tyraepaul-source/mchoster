@@ -6,7 +6,7 @@
 {% block content %}
 <div class="head"><div><h1>My settings</h1><p>{{ user.username }}. {{ {'superadmin': 'Site owner with every permission', 'admin': 'Admin', 'user': 'User'}[user.role] }}{% if group %} in the group {{ group.name }}{% endif %}</p></div></div>
 <form class="card" id="theme" data-conditional method="post" action="{{ url_for('account_look') }}">{{ csrf_field() }}
-  <header><h2>Look</h2><p>Only for you, on every device you sign in on. Light or dark is under “Switch theme” in the menu.</p></header>
+  <header><h2>Look</h2><p>Only for you, on every device you sign in on. Light, dim or dark is chosen at the bottom of the menu, for each device.</p></header>
   <div class="body">
     <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Colors</legend>
       <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">

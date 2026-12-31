@@ -32,6 +32,7 @@ import hosters
 import imports
 import kinds
 import modpacks
+import mods
 import billing
 import packs
 import pages
@@ -242,7 +243,7 @@ class ModUpdates(Base):
     """Two mods: one known to both places, one only to CurseForge."""
     def setUp(self):
         super().setUp()
-        self.srv = {"id": 1, "name": "S", "version": "1.21.1", "loader": "fabric", "preset": "modpack", "hoster": "h",
+        self.srv = {"id": 1, "name": "S", "version": "1.21.1", "loader": "fabric", "preset": "modpack", "hoster": "h", "mods_from": "",
                     "modpack": json.dumps({"source": "curseforge", "project": "7", "version": "10"})}
         self.files = [{"file": f"{n}-1.jar", "on": True, "sha1": n, "name": n, "version": "1"} for n in ("a", "b", "nobody")]
         self.addCleanup(setattr, packs, "_get", packs._get)
@@ -284,6 +285,23 @@ class ModUpdates(Base):
                         for i, mc in ((9, "1.21.1"), (11, "1.21.1"), (12, "1.21.4"), (13, "1.21.1"))]
             raise AssertionError(path)
         packs._get, packs._cf = get, ask
+
+    def test_adding_a_mod(self):
+        self.srv["mods_from"] = "modrinth"
+        self.assertEqual(mods.source_of(self.srv), "modrinth")
+        self.srv["mods_from"] = ""
+        self.assertEqual(mods.source_of({**self.srv, "modpack": '{"source": "upload", "mods_from": "curseforge"}'}), "curseforge")
+        remote = type("R", (), {"mod_files": lambda s, prints: {"mods": self.files, "prints": {"b": 22}}})()
+        rows, left = mods.resolve(self.srv, remote, "curseforge", "33")
+        self.assertEqual(([(r["name"], r["file"]) for r in rows], left), ([("Lib", "lib.jar")], []))
+        with self.assertRaisesRegex(modpacks.PackError, "already has"):
+            mods.resolve(self.srv, remote, "curseforge", "22")
+        ask = packs._cf
+        packs._cf = lambda path, *a, **k: {**ask(path), "downloadUrl": None} if path.endswith("/files/6") else ask(path, *a, **k)
+        with self.assertRaisesRegex(modpacks.PackError, "Lib can only be downloaded from curseforge.com"):
+            mods.resolve(self.srv, remote, "curseforge", "33")
+        config.update(curseforge_key="")
+        self.assertEqual((mods.source_of(self.srv), mods.chosen("curseforge")), ("modrinth", ""))
 
     def test_the_newest_that_fits(self):
         known = packs.recognise(self.files, {"a": 21, "b": 22})
@@ -524,6 +542,15 @@ class Settings(unittest.TestCase):
         self.assertEqual(theme.css({"accent": "", "light": {}, "dark": {}}), "")
         css = theme.css(theme.read({"accent_on": "1", "accent": "#2563eb"}))
         self.assertIn("--on-solid: #ffffff", css)
+        self.assertEqual(css.count('[data-theme="dim"] {'), 1)
+        self.assertEqual(theme.read({"dim_bg": "#303030"})["dim"], {"bg": "#303030"})
+        for look in theme.LOOKS:                    # what the site ships can be read
+            for on in ("bg", "side", "raised", "hover"):
+                for name, least in (("text", 7), ("soft", 4.5), ("faint", 4)):
+                    self.assertGreaterEqual(theme.contrast(theme.default(name, look), theme.default(on, look)), least, (look, name, on))
+        style = (Path(theme.__file__).parent / "static/style.css").read_text()
+        for name in theme.COLOURS:
+            self.assertIn(f"--{name}: {theme.default(name, 'dim')};", style)
         for bad in ({"light_text": "#ffffff"}, {"dark_bg": "red;}"}, {"accent_on": "1", "accent": "x"}):
             with self.assertRaises(theme.ThemeError):
                 theme.read(bad)

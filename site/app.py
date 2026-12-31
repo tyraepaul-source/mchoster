@@ -37,6 +37,7 @@ import kinds
 import hosters as hoster_api
 import limits
 import modpacks
+import mods
 import packs
 import pages
 import properties
@@ -146,7 +147,7 @@ def _csrf():
 # makes sure that nothing about a server is missing here.
 NEEDS = {name: tuple(actions.split()) for actions, names in {
     "files": "server_files api_files api_file api_file_piece api_folder api_folder_zip folder_zip api_file_move api_unzip",
-    "mods": "server_mods api_mods api_pack api_modpack api_players_pack players_pack api_server_pack server_pack server_plugins "
+    "mods": "server_mods api_mods api_mod_search api_mod_source api_mod_install api_pack api_modpack api_players_pack players_pack api_server_pack server_pack server_plugins "
             "api_plugins api_plugin_search api_plugin_install "
             "server_datapacks api_datapacks api_datapack_search api_datapack_install api_datapack_upload api_datapack_textures",
     "settings": "api_software server_rename server_page_settings server_properties server_managed_files",
@@ -587,7 +588,7 @@ def server_mods(server_id):
     srv = load_server(server_id)[0]
     if srv["preset"] in fleet.WITHOUT_MODS:
         abort(404)
-    return render_template("server/mods.html", srv=srv, tab="mods")
+    return render_template("server/mods.html", srv=srv, tab="mods", mod_source=mods.source_of(srv), curseforge=modpacks.curseforge_enabled())
 
 
 @app.route("/api/servers/<int:server_id>/mods", methods=["GET", "POST"])
@@ -600,6 +601,51 @@ def api_mods(server_id):
     remote.set_mod(file, on)
     db.audit(actor(), "mod.on" if on else "mod.off", f"#{server_id} {srv['name']}: {file}")
     return jsonify(ok=True)
+
+
+@app.get("/api/servers/<int:server_id>/mods/search")
+@login_required
+def api_mod_search(server_id):
+    srv, remote = modded_server(server_id)
+    source = mods.chosen(request.args.get("from")) or mods.source_of(srv)
+    found = mods.search(srv, source, request.args.get("q", "").strip()[:200])
+    try:
+        have = {str(k[source]["project"]) for k in mods.installed(srv, remote).values() if source in k}
+    except (PackError, KeyError):
+        have = set()                                     # the search works without
+    return jsonify(found=[{**p, "have": p["id"] in have} for p in found], source=source)
+
+
+@app.post("/api/servers/<int:server_id>/mods/source")
+@login_required
+def api_mod_source(server_id):
+    """Where this server gets its mods from, going forward."""
+    srv, _ = modded_server(server_id)
+    source = mods.chosen(request.form.get("from")) or abort(400)
+    db.run("UPDATE servers SET mods_from=? WHERE id=?", source, server_id)
+    db.audit(actor(), "mods.source", f"#{server_id} {srv['name']}: {mods.SOURCES[source]}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/servers/<int:server_id>/mods/install")
+@login_required
+def api_mod_install(server_id):
+    srv, remote = modded_server(server_id)
+    source, project = mods.chosen(request.form.get("from")) or abort(400), request.form.get("project", "")
+    if not re.fullmatch(mods.PROJECT[source], project):
+        abort(400)
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("add_mods"):
+        return jsonify(error=f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first."), 409
+    rows, left = mods.resolve(srv, remote, source, project)
+    done = []
+    for row in rows:
+        got = remote.install_mod({"url": row["url"], "file": row["file"], "hashes": row["hashes"], "needed": row["project"] != project,
+                                  "curseforge_key": site_cfg.get("curseforge_key") or None if source == "curseforge" else None})
+        if got.get("there"):
+            continue
+        done.append(row["name"])
+        db.audit(actor(), "mod.install", f"#{server_id} {srv['name']}: {row['name']} {row['to']}")
+    return jsonify(installed=done, missing=left)
 
 
 def modded_server(server_id):
@@ -698,6 +744,7 @@ def api_modpack(server_id):
         return jsonify(error="Choose what happens to the world."), 409
     remote.update_pack(modpack=pack, switch={"world": f["world"], **hint}, keep=srv["backups"],
                        backup=bool(f.get("backup")) and srv["backups"] != 0, curseforge_key=site_cfg.get("curseforge_key") or None)
+    db.run("UPDATE servers SET mods_from='' WHERE id=?", server_id)       # the new pack says it
     fleet.poll(remote.hoster)
     db.audit(actor(), "pack.switch", f"#{server_id} {srv['name']}: {pack['name']} {pack.get('version_name', '')}".strip() + f", {f['world']} world")
     return jsonify(ok=True)
@@ -1165,7 +1212,7 @@ def api_server_action(server_id, action):
         abort(409, srv["live"]["phase"] or "This server stands by for another one. Unlink it first.")
     if srv["live"]["paused"] and action != "stop":
         abort(409, "This server is paused because it isn't paid for. It can start again after a payment.")
-    extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action == "retry" else {}
+    extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action in ("retry", "fix", "eula") else {}
     extra["public_host"] = provisioning.public_host(remote.hoster)
     if srv["asleep"] and action != "stop" and not limits.sees_all(auth.current_user()):
         try:
@@ -1642,7 +1689,7 @@ def uploaded_pack(hoster, upload) -> dict:
     if version and not re.fullmatch(r"\d+(\.\d+)+", version):
         raise ProvisionError("Choose a Minecraft version, or leave it to the pack.")
     return {"preset": "modpack", "version": version, "loader": loader, "loader_version": "",
-            "modpack": send_pack(hoster, upload)}
+            "modpack": {**send_pack(hoster, upload), **({"mods_from": place} if (place := mods.chosen(request.form.get("mods_from"))) else {})}}
 
 
 def send_pack(hoster, upload) -> dict:

@@ -112,7 +112,7 @@ def forget_old(rec):
             shutil.rmtree(path, ignore_errors=True)
 
 
-ABOUT = ("preset", "modpack", "version", "loader", "loader_version", "java", "launch", "flags", "autofix")      # in the spec
+ABOUT = ("preset", "modpack", "version", "loader", "loader_version", "java", "launch", "flags", "autofix", "by_hand")      # in the spec
 
 
 def version_of(rec) -> dict:
@@ -434,6 +434,32 @@ def prepare_mods(rec, changes, work: Path, say, key) -> dict:
                                   "from": str(c.get("from") or "")[:60], "to": str(c.get("to") or "")[:60]})
             plan["count"]["updated" if old else "added"] += 1
     return plan
+
+
+def add_mod(rec, wanted: dict):
+    """Put a single mod in place: {"url", "file", "hashes", "needed", "curseforge_key"}, looked up by the site.
+    False: it is `needed` by another one, and the server has it already."""
+    base, file, hashes = rec["datadir"], str(wanted.get("file", "")), wanted.get("hashes")
+    if not JAR.fullmatch(file) or file.startswith("."):
+        raise InstallError("invalid mod")
+    if not isinstance(hashes, dict) or not any(hashes.get(k) for k in ("sha512", "sha1")):
+        raise InstallError(f"{file} has no checksum")
+    with tempfile.TemporaryDirectory() as tmp:           # not in the server's folder: its owner controls that
+        path = Path(tmp, MODS, file)
+        path.parent.mkdir()
+        presets._download(presets._pack_url(str(wanted.get("url", ""))), path, hashes, wanted.get("curseforge_key"))
+        new, on, size = packfix.scan(tmp)[file], packfix.scan(base), path.stat().st_size
+        if new["broken"]:
+            raise InstallError(f"{file} can't be used")
+        if twin := next((d for d in on.values() if ids(d) & ids(new)), None):
+            if wanted.get("needed"):
+                return False
+            raise InstallError(f"the server already has {packfix.title(file, twin)}")
+        if size > min(MAX_JAR, int(rec["spec"]["disk_gb"]) * 1024 ** 3 - safefs.usage_bytes(base)):
+            raise FsError("not enough disk left on this server", 413)
+        with open(path, "rb") as fh:
+            safefs.write(base, f"{MODS}/{file}", fh, size)
+    return True
 
 
 # -------------------------------------------------------------- trading the files

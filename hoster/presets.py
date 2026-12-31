@@ -34,6 +34,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
+import curseforge
 import safefs
 
 UA = {"User-Agent": "mchoster/0.2 (self-hosted Minecraft hosting)"}
@@ -504,27 +505,26 @@ def _apply_cf_manifest(manifest, spec):
         spec["version"] = mc["version"]
 
 
-def _cf_download_mods(manifest, datadir, log, key):
+def _cf_download_mods(manifest, spec, datadir, log, key):
     if not key:
         raise InstallError("this is a CurseForge client pack; a CurseForge API key is needed to "
                            "download its mods. Add one in Settings, or upload the server pack.")
     ids = [f["fileID"] for f in manifest.get("files", []) if f.get("required", True)]
-    found = []
-    for i in range(0, len(ids), 200):
-        found += _json("https://api.curseforge.com/v1/mods/files",
-                       {"x-api-key": key, "Content-Type": "application/json"},
-                       json.dumps({"fileIds": ids[i:i + 200]}).encode())["data"]
-    jobs = []
+    found = curseforge.files(ids, key)
+    elsewhere, spec["by_hand"] = curseforge.locked(found, key)
+    jobs = [(_pack_url(url), _pack_path(datadir, f"mods/{name}"), hashes, None) for name, url, hashes in elsewhere]
     for f in found:
         if not f.get("downloadUrl"):
-            log(f"WARNING: {f['fileName']} may only be downloaded from curseforge.com - "
-                "add it to mods/ yourself")
             continue
         sha1 = next((h["value"] for h in f.get("hashes", []) if h["algo"] == 1), None)
         folder = "mods" if f["fileName"].endswith(".jar") else "resourcepacks"
         jobs.append((_pack_url(f["downloadUrl"]), _pack_path(datadir, f"{folder}/{f['fileName']}"),
                      {"sha1": sha1}, key))
-    return _fetch_all(jobs, log)
+    placed = _fetch_all(jobs, log)
+    if n := len(spec["by_hand"]):
+        log(f"{n} {'mod' if n == 1 else 'mods'} of this pack can only be downloaded from curseforge.com by hand. "
+            "The list is under Mods")
+    return placed
 
 
 def _install_zip(zf, spec, datadir, log, run_java, key, manifest=None):
@@ -539,7 +539,7 @@ def _install_zip(zf, spec, datadir, log, run_java, key, manifest=None):
     log(f"Modpack: Minecraft {mc}, {loader} {spec.get('loader_version') or '(latest)'}")
     put_loader(spec, datadir, log, run_java)
     if own and not manifest:
-        return _cf_download_mods(own, datadir, log, key) \
+        return _cf_download_mods(own, spec, datadir, log, key) \
             + _extract(zf, datadir, (own.get("overrides") or "overrides").rstrip("/") + "/")
     names = [n for n in zf.namelist() if not n.startswith("__MACOSX/")]
     tops = {n.split("/")[0] for n in names}
@@ -564,6 +564,7 @@ def modpack(spec, datadir, log, run_java, uploads: Path, key, client_to: Path | 
     """Install a pack. Returns the files that came with it. What players install, where
     the pack has that, is kept as `client_to`."""
     pack = spec.get("modpack") or {}
+    spec.pop("by_hand", None)
     work = datadir / ".mchoster-pack.zip"
     manifest = None
     try:
