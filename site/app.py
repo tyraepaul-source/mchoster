@@ -2139,6 +2139,8 @@ def admin_hoster_save():
         for key in ("host", "public_host"):
             if (key == "host" or f[key]) and not re.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", f[key]):
                 raise ProvisionError("Enter an IP address or hostname, without http:// or a path.")
+        reserve = {k: form_int(f"reserve_{k}", 1, 100000, label) for k, label in
+                   (("threads", "Threads for the machine"), ("ram_gb", "RAM for the machine")) if f"reserve_{k}" in request.form}
         old = db.one("SELECT * FROM hosters WHERE id=?", f["id"]) if f["id"] else None
         if limits.of(auth.current_user()) and not (
                 old and limits.may_use(auth.current_user(), old["id"])):
@@ -2168,6 +2170,14 @@ def admin_hoster_save():
                 flash("What starts with the machine was not changed: " + (
                     "update this hoster's files and run ./mchoster-hoster restart there first."
                     if exc.status == 404 else str(exc)), "error")
+        if state["ok"] and len(reserve) == 2 and any(n != state["capacity"].get(f"reserve_{k}") for k, n in reserve.items()):
+            hoster = db.one("SELECT * FROM hosters WHERE id=?", hid)
+            try:
+                hoster_api.call(hoster, "POST", "/reserve", body=reserve)
+                db.audit(actor(), "hoster.reserve", f"{name}: {reserve['threads']} threads, {reserve['ram_gb']} GB of RAM")
+                fleet.poll(hoster)
+            except HosterError as exc:
+                flash(f"What stays free for the machine was not changed: {exc}", "error")
         if state["ok"]:
             flash(f"{name} is connected.", "ok")
         else:

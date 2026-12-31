@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_ui.html" import icon, status, meter, usage, ago, confirm, csrf_field with context %}
-{% macro editor(id, h=None, startup=None) %}
+{% macro editor(id, h=None, c=None) %}{% set startup = c.startup if c %}
 <dialog id="{{ id }}"><form method="post" action="{{ url_for('admin_hoster_save') }}">{{ csrf_field() }}
   <header><h2>{{ 'Edit ' ~ h.name if h else 'Add a hoster' }}</h2>{% if not h %}<p>Run <code>./mchoster-hoster</code> on the machine first. It prints the token you need here.</p>{% endif %}</header>
   <input type="hidden" name="id" value="{{ h.id if h else '' }}">
@@ -10,6 +10,10 @@
   <label class="field"><span>Control token</span><input name="token" type="password" autocomplete="off" {{ 'required' if not h }} placeholder="{{ 'Saved. Leave empty to keep it' if h }}"></label>
   <label class="field"><span>Who can use it</span><select name="status">{% for key, (label, text) in HOSTER_STATUS.items() %}<option value="{{ key }}" {{ 'selected' if (h.status if h else 'beta') == key }}>{{ label }}: {{ text|lower }}</option>{% endfor %}</select></label>
   {% if startup or not h %}<label class="field"><span>Start when this machine is turned on</span><select name="startup">{% for key, (label, text) in STARTUP.items() %}<option value="{{ key }}" {{ 'selected' if (startup or 'running') == key }}>{{ label }}</option>{% endfor %}</select></label>{% endif %}
+  {% if c and c.reserve_least %}<fieldset class="field"><legend class="label" style="margin-bottom:8px">Always leave free for the machine itself</legend><div class="cols" style="grid-template-columns:1fr 1fr">
+    <label class="field"><span>CPU threads</span><input name="reserve_threads" type="number" min="{{ c.reserve_least[0] }}" max="{{ [c.total_threads, c.reserve_threads]|max }}" value="{{ c.reserve_threads }}" required></label>
+    <label class="field"><span>RAM in GB</span><input name="reserve_ram_gb" type="number" min="{{ c.reserve_least[1] }}" max="{{ [c.total_ram_gb, c.reserve_ram_gb]|max }}" value="{{ c.reserve_ram_gb }}" required></label></div>
+    <small>Servers can use the rest of its {{ c.total_threads|threads }} and {{ c.total_ram_gb }} GB. At least {{ c.reserve_least[0]|threads }} and {{ c.reserve_least[1] }} GB stay free. Running servers aren't restarted</small></fieldset>{% endif %}
   <label class="field"><span>Address players join on <span class="faint">(optional)</span></span><input name="public_host" value="{{ h.public_host if h else '' }}" placeholder="{{ h.host if h else 'mc.example.com' }}"><small>Set this when players use a different address than the site does</small></label>
   <label class="field"><span>Notes <span class="faint">(optional)</span></span><input name="notes" value="{{ h.notes or '' if h else '' }}" maxlength="500"></label>
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">{{ 'Save' if h else 'Add hoster' }}</button></div>
@@ -49,7 +53,7 @@
     {% if x.unknown %}<div class="note">{{ icon('circle-alert') }}<span>This hoster has {{ x.unknown|length }} server{{ 's' if x.unknown|length > 1 }} that this site doesn't know about: <code>{{ x.unknown|join(', ') }}</code></span></div>{% endif %}
   </div>
 </section>
-{{ editor('edit-' ~ h.id, h, c.startup if state.ok) }}
+{{ editor('edit-' ~ h.id, h, c if state.ok) }}
 {{ confirm('remove-' ~ h.id, url_for('admin_hoster_delete', hoster_id=h.id), 'Remove ' ~ h.name ~ '?', 'The site stops managing this machine. Hosters that still have servers can\'t be removed.', 'Remove hoster') }}
 {% endfor %}
 </div>

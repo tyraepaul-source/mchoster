@@ -61,7 +61,7 @@ forward that port on your router, or see [Routing](#routing-domains-without-ngin
 
 - Prefer git? Clone this repository and run `./mchoster-site` and `./mchoster-hoster` in it.
 - A hoster always keeps 2 threads and 8 GB of RAM for the machine itself, so it needs
-  more than 8 GB to run anything.
+  more than 8 GB to run anything. **Hosters > Edit** can leave more free.
 - Tried on bare Ubuntu 22.04 and 24.04, Debian 12 and Arch. The site also on Fedora.
 - Hosters use Docker, and `mchoster-hoster` lets your user control it. That is as powerful as
   administrator rights on that machine.
@@ -170,7 +170,8 @@ Disk use is measured every minute, and a server over its allowance is stopped.
 ## Capacity
 
 A hoster always keeps at least 2 threads and 8 GB of RAM for itself, and checks
-every create and start against what is left. Servers from a plan keep their share
+every create and start against what is left. **Hosters > Edit** sets how much stays free, without
+restarting anything. It can't be more than the servers there leave. Servers from a plan keep their share
 while stopped, so a customer can always start again. Servers an admin created only
 count while active, so you can have more of them than fit at once.
 

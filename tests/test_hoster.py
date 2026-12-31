@@ -166,6 +166,28 @@ class Capacity(unittest.TestCase):
         with self.assertRaises(agent.ApiError):
             agent.require_room({"vcpus": 1, "ram_gb": 25, "disk_gb": 0})
 
+    def test_the_reserve_can_be_changed(self):
+        saved = {}
+        for name, fake in (("load", lambda: dict(saved)), ("save", saved.update)):
+            self.addCleanup(setattr, agent.cfg, name, getattr(agent.cfg, name))
+            setattr(agent.cfg, name, fake)
+        start = agent.capacity()
+        self.add("stopped", listing=1)                   # 2 threads and 8 GB, sold
+        most = {k: start[f"total_{k}"] - n for k, n in (("threads", 2), ("ram_gb", 8))}
+        for wrong in ({}, {"threads": 1, "ram_gb": 8}, {"threads": 2, "ram_gb": 7}, {"threads": "4", "ram_gb": 8}, {"threads": True, "ram_gb": 8},
+                      {**most, "threads": most["threads"] + 1}, {**most, "ram_gb": most["ram_gb"] + 1}):
+            with self.assertRaises(agent.ApiError):
+                agent.set_reserve(wrong)
+        self.assertEqual(saved, {})
+        agent.set_reserve(most)
+        now = agent.capacity()
+        self.assertEqual([now[k] for k in ("reserve_threads", "reserve_ram_gb", "available_threads", "available_ram_gb")],
+                         [most["threads"], most["ram_gb"], 0, 0])
+        sid = list(agent.SERVERS)[-1]
+        agent.require_room(agent.SERVERS[sid]["spec"], excluding=sid, disk=False)      # it can still start
+        agent.set_reserve({"threads": 2, "ram_gb": 8})
+        self.assertEqual(agent.capacity()["reserve_threads"], 2)
+
     def test_sold_servers_keep_their_share_while_stopped(self):
         self.add("stopped")
         self.assertEqual(agent.capacity()["available_ram_gb"], 24)

@@ -1569,6 +1569,19 @@ class Access(Base):
                   kind="vanilla", version="1.21.1")
         return bool(db.one("SELECT 1 FROM servers WHERE name=?", name))
 
+    def test_what_stays_free_on_a_hoster(self):
+        self.user("root", "superadmin")
+        hid, bodies = self.hoster(reserve_least=[2, 8], reserve_threads=2, reserve_ram_gb=8, total_threads=16, total_ram_gb=64), []
+        hosters.call = lambda h, m, p, body=None, **k: bodies.append((p, body)) or {}
+        c = self.client("root")
+        self.assertIn('name="reserve_threads"', c.get("/admin/hosters").text)
+        form = dict(id=hid, name="h", host="127.0.0.1", port=1, status="live")
+        for more in ({}, {"reserve_threads": 2, "reserve_ram_gb": 8}, {"reserve_threads": "x", "reserve_ram_gb": 9}):
+            self.post(c, "/admin/hosters/save", **form, **more)
+        self.assertEqual(bodies, [])                     # nothing new, or nonsense
+        self.post(c, "/admin/hosters/save", **form, reserve_threads=4, reserve_ram_gb=16)
+        self.assertEqual(bodies, [("/reserve", {"threads": 4, "ram_gb": 16})])
+
     def test_admin_limits(self):
         root, a, b = self.user("root", "superadmin"), self.hoster(), self.hoster()
         shared, hidden = self.server(root, a, "shared"), self.server(root, a, "topsecret")

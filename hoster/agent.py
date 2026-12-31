@@ -254,7 +254,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "usage": dict(USAGE) or None, "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "ask": True, "sleep": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "ask": True, "sleep": True, "datapacks": True, "holds": holds, "reserve_least": [cfg.MIN_RESERVE_THREADS, cfg.MIN_RESERVE_RAM_GB], "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -1728,6 +1728,24 @@ def set_startup(mode):
     cfg.save({**cfg.load(), "startup": mode})
 
 
+def set_reserve(body):
+    """How much always stays free for the machine itself. Not more than servers leave: one that
+    was promised its share has to be able to start again."""
+    with LOCK:
+        cap, new = capacity(), {}
+        for k, least, unit in (("threads", cfg.MIN_RESERVE_THREADS, "threads"), ("ram_gb", cfg.MIN_RESERVE_RAM_GB, "GB of RAM")):
+            n = body.get(k)
+            if type(n) is not int or n < least:
+                raise ApiError(f"at least {least} {unit} have to stay free for the machine")
+            most = cap[f"total_{k}"] - cap[f"allocated_{k}"]
+            if n > cap[f"reserve_{k}"] and n > most:
+                raise ApiError(f"its servers need {cap[f'allocated_{k}']} of the {cap[f'total_{k}']} {unit}, "
+                               f"so at most {max(0, most)} can stay free. Stop or delete servers first", 409)
+            new[f"reserve_{k}"] = n
+        cfg.save({**cfg.load(), **new})
+    log(f"keeping {new['reserve_threads']} threads / {new['reserve_ram_gb']} GiB RAM free for the machine")
+
+
 # --------------------------------------------------------------------- http
 
 def is_protected(rel: str) -> bool:
@@ -1827,6 +1845,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(202, {"ok": True})
         if (method, parts) == ("POST", ["startup"]):
             set_startup(self.body().get("mode"))
+            return self.reply(200, {"ok": True})
+        if (method, parts) == ("POST", ["reserve"]):
+            set_reserve(self.body())
             return self.reply(200, {"ok": True})
         if (method, parts) == ("POST", ["holds"]):
             set_holds(self.body().get("holds"))
