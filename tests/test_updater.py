@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import updater as up
@@ -157,6 +158,40 @@ class Scripts(unittest.TestCase):
         self.assertEqual((table.read_text(), cron("status", "site")), ("@daily mine\n", "off"))
         table.write_text("@reboot cd '/m' && ./start-site\n")
         self.assertEqual(cron("status", "site"), "on")
+
+    def test_a_service(self):
+        """With a systemd that only writes down what it is asked."""
+        source, home, log = Path(__file__).resolve().parent.parent, self.root / "home", self.root / "asked"
+        here = self.root / 'my 100% "own" $folder'
+        here.mkdir()
+        self.script(self.root / "systemctl", f'echo "$*" >> "{log}"; [[ "$*" != *is-active* ]]')
+        self.script(self.root / "screen", "exit 0")
+
+        def run(what, folder=here):
+            return subprocess.run(["bash", "-c", 'NAME=site SCREEN_NAME=mchoster-site LOG=x; source "$1/common.sh"; '
+                                   'can_service() { :; }; ' + what, "_", str(source)], capture_output=True, text=True,
+                                  env={**os.environ, "ROOT": str(folder), "HOME": str(home), "XDG_CONFIG_HOME": "",
+                                       "PATH": f"{self.root}:{os.environ['PATH']}"})
+        self.assertNotEqual(run("is_service").returncode, 0)
+        r = run("service_write && is_service && autostart status mchoster-site")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "on"), r.stderr)
+        unit = (home / ".config/systemd/user/mchoster-site.service").read_text()
+        self.assertIn('/my 100%% \\"own\\" $$folder/mchoster-site"\n', unit)
+        self.assertIn("--user enable --quiet mchoster-site.service", log.read_text())
+        # Another copy leaves it alone, unless this one is gone.
+        other = self.root / "other"
+        other.mkdir()
+        self.script(here / "mchoster-site", "")
+        self.assertNotEqual(run("service_write", other).returncode, 0)
+        self.assertNotEqual(run("is_service", other).returncode, 0)
+        (here / "mchoster-site").unlink()
+        self.assertEqual(run("service_write && is_service", other).returncode, 0)
+
+    def test_an_update_leaves_the_service_it_restarts(self):
+        for group, wanted in (("0::/user.slice/user@1000.service/app.slice/mchoster-site.service\n", "systemd-run"),
+                              ("0::/user.slice/user-1000.slice/session-3.scope\n", None)):
+            with mock.patch.object(Path, "read_text", return_value=group):
+                self.assertEqual((up.apart() or [None])[0], wanted)
 
 
 if __name__ == "__main__":

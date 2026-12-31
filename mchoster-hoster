@@ -4,8 +4,8 @@
 #
 # The first time, it installs whatever the machine lacks (Docker included) and
 # prints the address and token to enter in the site. Whatever already exists is
-# kept. Then the agent starts in a screen session. Restarting the agent does not
-# stop the Minecraft servers.
+# kept. Then the agent starts as a service of this user, or in a screen session
+# where there is no systemd. Restarting it does not stop the Minecraft servers.
 #
 #   ./mchoster-hoster                    start (or report that it is already running)
 #   ./mchoster-hoster restart            restart the agent, e.g. after an update
@@ -16,6 +16,7 @@
 #   ./mchoster-hoster token              make a new token, if you lost the old one
 #   ./mchoster-hoster configure          choose the port, isolation and what to keep free
 #   ./mchoster-hoster autostart on|off   start with the machine (also in the site)
+#   ./mchoster-hoster service on|off     run as a systemd service, or in screen
 set -euo pipefail
 
 NAME=hoster
@@ -135,38 +136,44 @@ need_docker() {
         exit
       fi
     fi
-    (( i == 1 )) && [[ "$how" != boot ]] && service_on docker
+    (( i == 1 )) && [[ "$how" == start ]] && service_on docker
     sleep 1
   done
   die "Docker does not answer. Try: sudo systemctl start docker"
 }
 
-do_start() {  # start|boot
-  if is_running; then say "already running (use ./mchoster-hoster restart to restart it)"; do_status; return 0; fi
+prepare() {  # start|boot|run
   need_basics
   undo_interrupted_update "$1"
   TOKEN=""
   [[ -f "$CONFIG" ]] || first_config
-  [[ -n "$TOKEN" ]] && show_token
+  [[ -z "$TOKEN" ]] || show_token
   case "$(setting backend auto)" in
-    auto|docker) need_docker "$1" "$([[ "$1" == boot ]] && echo 300 || echo 60)" ;;
+    auto|docker) need_docker "$1" "$([[ "$1" == start ]] && echo 60 || echo 300)" ;;
     process)     need java openjdk-21-jre-headless java-21-openjdk-headless jre-openjdk-headless openjdk21-jre-headless ;;
   esac
+}
+
+do_start() {  # start|boot
+  if is_running; then say "already running (use ./mchoster-hoster restart to restart it)"; do_status; return 0; fi
+  service_move "$([[ -f "$CONFIG" ]] && cron_line status mchoster-hoster || echo on)"
+  prepare "$1"
   local p; p="$(setting port 24423)"
   port_busy "$p" && die "port $p is already in use by something else (./mchoster-hoster configure changes it)"
   say "starting ... (the first start can take a minute)"
-  screen -dmS "$SCREEN_NAME" bash -c 'cd "$1" && exec "$3" agent.py >> "$2" 2>&1' _ "$HOSTER_DIR" "$LOG" "$PY"
-  for _ in $(seq 300); do
+  launch "$HOSTER_DIR" agent.py
+  for _ in $(seq "$([[ -n "$MOVED" ]] && echo 120 || echo 300)"); do
     answers "$p" /v1/health && { say "up on $(address):$p"; return 0; }
     sleep 1
     is_running || break
   done
+  if service_failed do_start "$1"; then return 0; fi
   tail -n 15 "$LOG" >&2
   die "the agent did not come up - see $LOG"
 }
 
 do_status() {
-  is_running && say "running in screen '$SCREEN_NAME'" || warn "not running"
+  how_it_runs
   [[ -f "$CONFIG" ]] || { warn "not set up yet - run ./mchoster-hoster"; return 0; }
   need_python
   local p; p="$(setting port 24423)"
@@ -176,14 +183,19 @@ do_status() {
 
 case "${1:-start}" in
   start)     do_start start ;;
-  restart)   end_screen; do_start start ;;
-  stop)      end_screen; say "Minecraft servers keep running" ;;
+  restart)   end_it; do_start start ;;
+  stop)      end_it; say "Minecraft servers keep running" ;;
   status)    do_status ;;
   token)     need_python; [[ -f "$CONFIG" ]] || die "run ./mchoster-hoster first"; new_token; show_token ;;
   configure) configure ;;
   boot)      exec >>"$LOG" 2>&1 </dev/null; do_start boot ;;      # what cron runs
+  run)                                                            # what the service runs
+    exec >>"$LOG" 2>&1 </dev/null
+    prepare run
+    cd "$HOSTER_DIR"; exec "$PY" agent.py ;;
   update)    update hoster ;;
   autostart) autostart "${2:-status}" mchoster-hoster ;;
+  service)   service "${2:-status}" do_start start ;;
   logs)      [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" ;;
-  *)         die "usage: $0 [start|restart|stop|status|logs|update|token|configure|autostart on|off]" ;;
+  *)         die "usage: $0 [start|restart|stop|status|logs|update|token|configure|autostart on|off|service on|off]" ;;
 esac

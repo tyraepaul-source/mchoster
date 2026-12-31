@@ -1,6 +1,6 @@
 # Shared by mchoster-site, mchoster-hoster and mchoster-router. Sets up what a fresh
-# machine lacks: Python, screen, cron and (hosters) Docker. Uses sudo only when
-# something has to be installed.
+# machine lacks: Python, Docker (hosters) and, without systemd, screen and cron.
+# Uses sudo only when something has to be installed.
 # The script that sources this sets NAME, ROOT, SCREEN_NAME and LOG first.
 
 say()  { printf '\033[1;36m[%s]\033[0m %s\n' "$NAME" "$*"; }
@@ -69,6 +69,7 @@ need_python() {
 
 need_basics() {
   need_python
+  ! is_service || return 0
   need screen screen
   use_screen
   if ! command -v crontab >/dev/null; then
@@ -90,7 +91,19 @@ use_screen() {
 }
 use_screen
 
+# Started by a service, a screen would end together with that service.
+in_screen() {  # FOLDER PROGRAM
+  local apart=()
+  if grep -qE '/mchoster-[a-z]+\.service' /proc/self/cgroup 2>/dev/null; then apart=(systemd-run --user --scope --quiet --collect); fi
+  "${apart[@]}" screen -dmS "$SCREEN_NAME" bash -c 'cd "$1" && exec "$3" "$4" >> "$2" 2>&1' _ "$1" "$LOG" "$PY" "$2"
+}
+
 is_running() {
+  if is_service && service_active; then return 0; fi
+  in_a_screen
+}
+
+in_a_screen() {
   local list; list="$(screen -ls 2>/dev/null || true)"
   grep -qE "\.${SCREEN_NAME}[[:space:]]" <<<"$list"
 }
@@ -136,19 +149,161 @@ undo_interrupted_update() {  # then goes on with the old version's script
   exec "$script" "$1"
 }
 
-end_screen() {
-  is_running || { say "not running"; return 0; }
+end_it() {
+  is_running || { ! is_service || service_stop; say "not running"; return 0; }
+  if is_service; then service_stop; fi
+  in_a_screen || return 0
   screen -S "$SCREEN_NAME" -X quit
-  for _ in $(seq 20); do is_running || break; sleep 0.25; done
+  for _ in $(seq 20); do in_a_screen || break; sleep 0.25; done
+}
+
+launch() {  # FOLDER PROGRAM
+  if is_service; then sysd start "$SCREEN_NAME.service" || die "systemd could not start it. Try: systemctl --user status $SCREEN_NAME"
+  else in_screen "$1" "$2"; fi
+}
+
+how_it_runs() {
+  if ! is_running; then warn "not running"
+  elif in_a_screen; then say "running in screen '$SCREEN_NAME'"
+  else say "running as a service (systemctl --user status $SCREEN_NAME)"; fi
+}
+
+# ------------------------------------------------------------- as a service
+# With systemd, each program is a service of this user: started with the machine,
+# and again if it crashes, without administrator rights. Elsewhere it's screen and cron.
+
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+sysd() {  # systemctl for this user, also from cron or a bare shell
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@"
+}
+
+unit_folder() { sed -n 's/^# mchoster in //p' "$UNITS/${1:-$SCREEN_NAME}.service" 2>/dev/null || true; }
+is_service() { [[ "$(unit_folder "${1:-}")" == "$ROOT" ]]; }
+service_active() { sysd is-active --quiet "$SCREEN_NAME.service" 2>/dev/null; }
+service_stop() { sysd stop "$SCREEN_NAME.service"; }
+
+# Whether this user can have services that run without them being logged in.
+can_service() {
+  [[ -d /run/systemd/system ]] && command -v loginctl >/dev/null || return 1
+  if [[ ! -e "/var/lib/systemd/linger/$ME" ]]; then
+    loginctl --no-ask-password enable-linger "$ME" 2>/dev/null || as_root loginctl enable-linger "$ME" 2>/dev/null || return 1
+  fi
+  for _ in $(seq 20); do sysd show-environment >/dev/null 2>&1 && return 0; sleep 0.25; done
+  return 1
+}
+
+quoted() { printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g'; }        # for a unit file
+
+service_write() {
+  local other script path; other="$(unit_folder)"
+  if [[ -n "$other" && "$other" != "$ROOT" && -x "$other/mchoster-$NAME" ]]; then
+    warn "the mchoster in $other already is this user's $SCREEN_NAME service"; return 1
+  fi
+  script="$(quoted "$ROOT/mchoster-$NAME" | sed 's/\$/$$/g')"
+  path="$(quoted "$PATH:/usr/local/bin:/usr/bin:/bin:/snap/bin")"
+  mkdir -p "$UNITS"
+  # An update that is undone can bring back a version from before services (0.28).
+  # Its script has no "run", so that one is started in its own way.
+  cat > "$UNITS/$SCREEN_NAME.service" <<UNIT
+# mchoster in $ROOT
+# Written by mchoster-$NAME. To run it in screen instead: ./mchoster-$NAME service off
+[Unit]
+Description=mchoster $NAME
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+Environment="PATH=$path"
+ExecStart=/bin/sh -c 'grep -q "^  run)" "\$\$0" && exec "\$\$0" run; exec systemd-run --user --scope --quiet "\$\$0" boot' "$script"
+Restart=on-failure
+RestartSec=5
+KillMode=$([[ $NAME == router ]] && echo mixed || echo control-group)
+TimeoutStopSec=20
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target
+UNIT
+  sysd daemon-reload && sysd enable --quiet "$SCREEN_NAME.service"
+}
+
+service_remove() {
+  sysd disable --quiet --now "$SCREEN_NAME.service" || true
+  rm -f "$UNITS/$SCREEN_NAME.service"
+  sysd daemon-reload || true
+}
+
+# Before a start: make this a service if it can be one, also after an update from
+# a version that used screen. Whether it starts with the machine stays the same.
+KEEP_SCREEN="$ROOT/logs/keep-screen-$NAME"      # someone chose screen, or only that works
+MOVED="${MCHOSTER_MOVED:-}"                     # what cron did before: on or off
+service_move() {  # on|off|unavailable  whether it starts with the machine
+  ! is_service && [[ ! -e "$KEEP_SCREEN" ]] && can_service || return 0
+  service_write || return 0
+  MOVED=off; [[ "$1" != on ]] || MOVED=on
+  export MCHOSTER_MOVED="$MOVED"
+  autostart "$MOVED" "$SCREEN_NAME" || true
+  [[ $NAME == router ]] || cron_line off "mchoster-$NAME"
+}
+
+# It didn't start. If it only just became a service, see if screen still works.
+service_failed() {  # START...
+  is_service || return 1
+  service_stop || true
+  [[ -n "$MOVED" ]] || return 1
+  local boot="$MOVED"; MOVED=""; unset MCHOSTER_MOVED
+  warn "it does not start as a service, trying screen"
+  service_remove
+  if [[ $NAME != router && $boot == on ]]; then cron_line on "mchoster-$NAME"; fi
+  touch "$KEEP_SCREEN"
+  ( "$@" ) || { rm -f "$KEEP_SCREEN"; return 1; }
+}
+
+service() {  # on|off|status START...
+  local wish="$1" was=no boot; shift
+  case "$wish" in
+    status) is_service && echo on || echo off ;;
+    on)
+      can_service || die "this needs systemd, and permission to keep services running: sudo loginctl enable-linger $ME"
+      if is_running; then was=yes; fi
+      service_write || die "the service could not be set up"
+      rm -f "$KEEP_SCREEN"
+      cron_line off "mchoster-$NAME"
+      if in_a_screen; then end_it; fi
+      say "this is a service now, and starts with the machine"
+      if [[ $was == yes ]]; then "$@"; else say "start it with ./mchoster-$NAME"; fi ;;
+    off)
+      touch "$KEEP_SCREEN"
+      is_service || { say "this is not a service"; return 0; }
+      need screen screen
+      if service_active; then was=yes; fi
+      boot="$(autostart status "$SCREEN_NAME")"
+      service_remove
+      if [[ $NAME != router && $boot == on ]]; then need_basics; cron_line on "mchoster-$NAME"; fi
+      say "this is not a service any more, and runs in screen"
+      if [[ $was == yes ]]; then "$@"; fi ;;
+    *) die "usage: ./mchoster-$NAME service on|off|status" ;;
+  esac
 }
 
 # ------------------------------------------------- starting with the machine
-# A line in this user's crontab, so it needs no administrator rights. The site
-# switches it, for itself and (through the hosters) for them.
+# The service, or else a line in this user's crontab; neither needs administrator
+# rights. The site switches it, for itself and (through the hosters) for them.
 
 autostart() {  # on|off|status SCRIPT
+  is_service "$2" || { cron_line "$@"; return; }
+  case "$1" in
+    status) sysd is-enabled --quiet "$2.service" 2>/dev/null && echo on || echo off ;;
+    on)  can_service && sysd enable --quiet "$2.service" ;;
+    off) sysd disable --quiet "$2.service" ;;
+    *)   die "usage: ./$2 autostart on|off|status" ;;
+  esac
+}
+
+cron_line() {  # on|off|status SCRIPT
   local script="$ROOT/$2" now rest
-  command -v crontab >/dev/null || { [[ "$1" == status ]] && { echo unavailable; return 0; }; die "cron is not installed. Run ./$2 restart on this machine once."; }
+  command -v crontab >/dev/null || { [[ "$1" != off ]] || return 0; [[ "$1" == status ]] && { echo unavailable; return 0; }; die "cron is not installed. Run ./$2 restart on this machine once."; }
   now="$(crontab -l 2>/dev/null || true)"
   # The other patterns are how earlier versions wrote it.
   rest="$(grep -vF -e "'$script' boot # mchoster" -e "'$ROOT/${2/mchoster/start}' boot # mchoster" <<<"$now" | { [[ "$2" == mchoster-site ]] && grep -vF -e "cd '$ROOT' && ./start-site" || cat; } || true)"

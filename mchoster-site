@@ -2,8 +2,8 @@
 # mchoster site launcher. Run it: that's all.
 #
 # The first time, it installs whatever this machine lacks and asks for the admin's
-# name and password. Whatever already exists is kept. Then the site starts in a
-# screen session.
+# name and password. Whatever already exists is kept. Then the site starts as a
+# service of this user, or in a screen session where there is no systemd.
 #
 #   ./mchoster-site                    start (or report that it is already running)
 #   ./mchoster-site restart            restart, e.g. after an update
@@ -12,6 +12,7 @@
 #   ./mchoster-site update             get the newest version and restart
 #   ./mchoster-site logs               follow the log
 #   ./mchoster-site autostart on|off   start with the machine (also under Settings)
+#   ./mchoster-site service on|off     run as a systemd service, or in screen
 set -euo pipefail
 
 NAME=site
@@ -78,7 +79,7 @@ ask_admin() {
 
 prepare() {
   need_basics
-  undo_interrupted_update start
+  undo_interrupted_update "$1"
   need_flask
   if [[ ! -f "$CONFIG" ]]; then
     "$PY" - "$CONFIG" "$(free_port 24422)" <<'PY'
@@ -100,22 +101,24 @@ PY
 
 do_start() {
   if is_running; then say "already running (use ./mchoster-site restart to restart it)"; do_status; return 0; fi
-  prepare
+  service_move "$([[ -f "$CONFIG" ]] && cron_line status mchoster-site || echo on)"
+  prepare start
   local p; p="$(setting port 24422)"
   port_busy "$p" && die "port $p is already in use by something else (change \"port\" in site/config.json)"
   say "starting ..."
-  screen -dmS "$SCREEN_NAME" bash -c 'cd "$1" && exec "$3" app.py >> "$2" 2>&1' _ "$SITE_DIR" "$LOG" "$PY"
+  launch "$SITE_DIR" app.py
   for _ in $(seq 60); do
     answers "$p" /login && { say "up at http://$(address):$p"; return 0; }
     sleep 0.5
     is_running || break
   done
+  if service_failed do_start; then return 0; fi
   tail -n 15 "$LOG" >&2
   die "the site did not come up - see $LOG"
 }
 
 do_status() {
-  is_running && say "running in screen '$SCREEN_NAME'" || warn "not running"
+  how_it_runs
   [[ -f "$CONFIG" ]] || { warn "not set up yet - run ./mchoster-site"; return 0; }
   need_python
   local p; p="$(setting port 24422)"
@@ -125,9 +128,13 @@ do_status() {
 
 case "${1:-start}" in
   start)     do_start ;;
-  restart)   end_screen; do_start ;;
-  stop)      end_screen ;;
+  restart)   end_it; do_start ;;
+  stop)      end_it ;;
   status)    do_status ;;
+  run)                                                      # what the service runs
+    exec >>"$LOG" 2>&1 </dev/null
+    prepare run
+    cd "$SITE_DIR"; exec "$PY" app.py ;;
   boot)                                                     # what cron runs
     exec >>"$LOG" 2>&1 </dev/null
     ( do_start ) || true
@@ -135,7 +142,15 @@ case "${1:-start}" in
     find_python
     if [[ "$(setting routing "" | grep -oE "'mode': '(all|minecraft)'")" && ! -e "$ROOT/site-data/router-stopped" ]]; then "$ROOT/mchoster-router" start; fi ;;
   update)    update site ;;
-  autostart) autostart "${2:-status}" mchoster-site ;;
+  autostart)
+    autostart "${2:-status}" mchoster-site
+    # The router goes along: websites come back with the site.
+    if [[ "${2:-status}" != status ]] && is_service mchoster-router; then autostart "$2" mchoster-router; fi ;;
+  service)
+    service "${2:-status}" do_start
+    if [[ "${2:-}" == on && -f "$ROOT/site-data/router-status.json" ]] && ! is_service mchoster-router; then
+      say "Routing still runs in screen. To move it too (players disconnect for a moment): ./mchoster-router service on"
+    fi ;;
   logs)      [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" ;;
-  *)         die "usage: $0 [start|restart|stop|status|logs|update|autostart on|off]" ;;
+  *)         die "usage: $0 [start|restart|stop|status|logs|update|autostart on|off|service on|off]" ;;
 esac

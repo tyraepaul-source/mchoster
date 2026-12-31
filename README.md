@@ -32,7 +32,8 @@ curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/downloa
 ```
 
 It puts mchoster in a `mchoster` folder, asks for an admin name and password,
-and prints the address to open in your browser.
+and prints the address to open in your browser. From then on it runs by itself: it starts
+with the machine, and again if it ever crashes.
 
 **2. Start a hoster**
 
@@ -43,7 +44,7 @@ site, if you run this in the same folder as before.
 curl -fsSLO https://github.com/tyraepaul-source/mchoster/releases/latest/download/mchoster-hoster && bash mchoster-hoster
 ```
 
-It prints an address, a port and a token.
+It prints an address, a port and a token, and also keeps running by itself.
 
 **3. Connect them**
 
@@ -78,18 +79,20 @@ Run these in the `mchoster` folder.
 | `./mchoster-hoster token` | a new token, if you lost the old one |
 | `./mchoster-hoster configure` | port, isolation, and what stays free for the machine |
 
+Both are [systemd services](#running-as-a-service), so `systemctl --user status mchoster-site`
+works too.
+
 **Updating**: when there is a new version, the site shows it to admins. Press **Update**
 and it updates every hoster and then itself. More in [Updates](#updates).
 
-**After a reboot**: tick **Settings > After a restart** to start the site with its machine,
-and choose under **Hosters > Edit** what each hoster starts: nothing, the servers that were
+**After a reboot** the site comes back by itself (**Settings > After a restart** turns that
+off). Choose under **Hosters > Edit** what each hoster starts: nothing, the servers that were
 running, or every server.
 
 # How it works
 
 A **site** (Flask and SQLite) manages servers and, if you want, sells them. **Hosters**
-run them, controlled only by the site through a token. Both run in screen
-(`mchoster-site`, `mchoster-hoster`).
+run them, controlled only by the site through a token.
 
 - **Homelab mode** (default): only admins, and users with a hoster, a server or a group, can sign in. No plans, orders or registration.
 - **Public mode**: people register and order the **plans** you create. A plan only ever
@@ -100,6 +103,28 @@ A plan offers customers every kind of server, or the ones you tick. With only on
 
 Each hoster is **live** (customers and admins can create servers), **beta** (admins, and users you gave it to) or
 **offline** (nobody). This controls new servers; existing ones keep running.
+
+## Running as a service
+
+On a Linux with systemd, which is nearly all of them, the site, each hoster and the routing are services of
+the user who set them up. There is nothing to configure, and it needs no administrator rights: they start with the machine
+without anyone logging in, and start again within seconds after a crash.
+
+| | |
+|---|---|
+| `systemctl --user status mchoster-site` | also `restart`, `stop`, `start` |
+| `systemctl --user status mchoster-hoster` | the same. Minecraft servers keep running |
+| `systemctl --user status mchoster-router` | the routing, if you use it. Restarting it disconnects players for a moment |
+| `./mchoster-site logs` | what it says while running. `journalctl --user -u mchoster-site` has its starts and crashes |
+
+Use `--user` and no `sudo`: these belong to your user, not to the whole machine. The `./mchoster-...` commands do
+the same and also check that it really came up.
+
+Setups from before 0.29 ran in `screen` and become services when you update. The routing follows when it next
+restarts, so nobody is disconnected. If something doesn't start as a service, it goes on in `screen`.
+
+To choose `screen` yourself: `./mchoster-site service off`, and `service on` to go back. The same works for `mchoster-hoster`
+and `mchoster-router`. Without systemd, mchoster uses `screen` and `cron` by itself.
 
 ## Status you can trust
 
@@ -432,7 +457,7 @@ once (uses sudo, stops nginx, puts it back if anything fails, starts mchoster af
 a reboot), or pick higher ports under Routing > Settings and forward 80 and 443 to
 them on your internet router.
 
-The router is its own program (`./mchoster-router`, screen `mchoster-router`), so
+The router is its own program (`./mchoster-router`, service `mchoster-router`), so
 restarting the site doesn't disconnect anyone. The site starts it when needed.
 Website traffic is handled by [Caddy](https://caddyserver.com), which it downloads
 in a fixed version and checks against a checksum.

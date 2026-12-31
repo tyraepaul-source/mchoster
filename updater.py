@@ -392,6 +392,16 @@ def recover():
             put_back(undo)
 
 
+def apart() -> list[str]:
+    """What to put before a command that has to outlive the service this runs in:
+    systemd ends everything a service started together with it."""
+    try:
+        ours = re.search(r"/mchoster-[a-z]+\.service", Path("/proc/self/cgroup").read_text())
+    except OSError:
+        return []
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect"] if ours else []
+
+
 def begin(part, version, router=False):
     """Start an update that outlives the calling program."""
     if not VERSION_RE.fullmatch(version):
@@ -404,7 +414,7 @@ def begin(part, version, router=False):
     write_json(WORK / f"status-{part}.json", {"version": version, "state": "working", "text": "Starting",
                                               "at": time.time(), "pid": os.getpid()})
     with open(ROOT / "logs" / "update.log", "a") as log:
-        subprocess.Popen([sys.executable, "-B", str(ROOT / "updater.py"), "apply", part, version,
+        subprocess.Popen([*apart(), sys.executable, "-B", str(ROOT / "updater.py"), "apply", part, version,
                           *(["--router"] if router else [])], cwd=ROOT, stdin=subprocess.DEVNULL,
                          stdout=log, stderr=log, start_new_session=True)
 

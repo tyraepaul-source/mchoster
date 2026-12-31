@@ -2,11 +2,12 @@
 # mchoster router launcher. The site starts it for you when routing is turned on
 # (Routing, in the admin menu); this is for doing it by hand.
 #
-#   ./mchoster-router            start in a screen session
+#   ./mchoster-router            start, as a service if the site is one, else in screen
 #   ./mchoster-router restart    restart, e.g. after an update (disconnects players)
 #   ./mchoster-router stop       stop, and stay stopped until started again
 #   ./mchoster-router status     is it up?
 #   ./mchoster-router logs       follow the log
+#   ./mchoster-router service on|off   run as a systemd service, or in screen
 #   ./mchoster-router takeover   replace nginx on this machine (asks for sudo)
 #   ./mchoster-router giveback   undo that
 set -euo pipefail
@@ -38,26 +39,29 @@ do_start() {
   rm -f "$STOPPED"
   if is_running; then say "already running"; return 0; fi
   need_python
-  need screen screen
-  screen -dmS "$SCREEN_NAME" bash -c 'cd "$1" && exec "$3" router.py >> "$2" 2>&1' _ "$ROOT/router" "$LOG" "$PY"
+  if is_service mchoster-site; then service_move "$(autostart status mchoster-site)"; fi
+  is_service || need screen screen
+  launch "$ROOT/router" router.py
   for _ in $(seq 20); do
     [[ -f "$STATUS" ]] && { say "running"; return 0; }
     sleep 0.5
     is_running || break
   done
   is_running && { say "running, waiting for the site to say what to route"; return 0; }
+  if service_failed do_start; then return 0; fi
   tail -n 15 "$LOG" >&2
   die "the router did not come up - see $LOG"
 }
 
 # The router gets a normal shutdown signal, so it can close Caddy as well.
 end_it() {
-  is_running || { rm -f "$STATUS"; return 0; }
+  if is_service; then service_stop; fi
+  in_a_screen || { rm -f "$STATUS"; return 0; }
   local pid; pid="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$STATUS" 2>/dev/null || true)"
   if [[ -n "$pid" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'router.py'; then kill -TERM "$pid" 2>/dev/null || true
   else screen -S "$SCREEN_NAME" -X quit || true; fi
-  for _ in $(seq 60); do is_running || break; sleep 0.25; done
-  is_running && screen -S "$SCREEN_NAME" -X quit
+  for _ in $(seq 60); do in_a_screen || break; sleep 0.25; done
+  ! in_a_screen || screen -S "$SCREEN_NAME" -X quit
   rm -f "$STATUS"
   say "stopped"
 }
@@ -87,7 +91,7 @@ PY
   fi
   [[ $had_nginx == yes ]] && sudo systemctl disable --quiet nginx
   # nginx came back by itself after a reboot, so this has to as well.
-  autostart on mchoster-site
+  "$ROOT/mchoster-site" autostart on
   say "done: mchoster now handles your websites, also after a reboot"
   say "to go back to nginx: ./mchoster-router giveback"
 }
@@ -99,13 +103,18 @@ do_giveback() {
 }
 
 case "${1:-start}" in
+  run)                      # what the service runs
+    exec >>"$LOG" 2>&1 </dev/null
+    [[ ! -e "$STOPPED" ]] || { echo "[router] was stopped by hand, so it stays off"; exit 0; }
+    cd "$ROOT/router"; exec "$PY" router.py ;;
   start)    do_start ;;
   restart)  end_it; do_start ;;
   stop)     end_it; touch "$STOPPED" ;;
   retire)   end_it ;;       # used by the site when routing is turned off
   status)   is_running && say "running, websites: $(web_state)" || warn "not running" ;;
   logs)     [[ -f "$LOG" ]] || die "no log yet"; exec tail -n 50 -f "$LOG" "$ROOT/logs/caddy.log" ;;
+  service)  service "${2:-status}" do_start ;;
   takeover) do_takeover ;;
   giveback) do_giveback ;;
-  *)        die "usage: $0 [start|restart|stop|status|logs|takeover|giveback]" ;;
+  *)        die "usage: $0 [start|restart|stop|status|logs|service on|off|takeover|giveback]" ;;
 esac
