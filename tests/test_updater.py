@@ -170,7 +170,7 @@ class Scripts(unittest.TestCase):
         def run(what, folder=here):
             return subprocess.run(["bash", "-c", 'NAME=site SCREEN_NAME=mchoster-site LOG=x; source "$1/common.sh"; '
                                    'can_service() { :; }; ' + what, "_", str(source)], capture_output=True, text=True,
-                                  env={**os.environ, "ROOT": str(folder), "HOME": str(home), "XDG_CONFIG_HOME": "",
+                                  env={**os.environ, "ROOT": str(folder), "HOME": str(home),
                                        "PATH": f"{self.root}:{os.environ['PATH']}"})
         self.assertNotEqual(run("is_service").returncode, 0)
         r = run("service_write && is_service && autostart status mchoster-site")
@@ -186,6 +186,18 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(run("is_service", other).returncode, 0)
         (here / "mchoster-site").unlink()
         self.assertEqual(run("service_write && is_service", other).returncode, 0)
+
+    def test_without_a_home(self):
+        """A hoster that someone's own system service started has no HOME."""
+        source = Path(__file__).resolve().parent.parent
+        for part in ("site", "hoster", "router"):
+            r = subprocess.run([str(source / f"mchoster-{part}"), "status"], capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"]}, timeout=60)
+            self.assertNotIn("unbound", r.stderr)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(["bash", "-uc", f'NAME=x ROOT=/m SCREEN_NAME=x LOG=x; source "{source}/common.sh"; echo "$HOME"'],
+                           capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+        self.assertEqual(r.stdout.strip(), str(Path("~").expanduser()))
 
     def test_an_update_leaves_the_service_it_restarts(self):
         for group, wanted in (("0::/user.slice/user@1000.service/app.slice/mchoster-site.service\n", "systemd-run"),

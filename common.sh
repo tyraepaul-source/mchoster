@@ -7,6 +7,8 @@ say()  { printf '\033[1;36m[%s]\033[0m %s\n' "$NAME" "$*"; }
 warn() { printf '\033[1;33m[%s]\033[0m %s\n' "$NAME" "$*" >&2; }
 die()  { printf '\033[1;31m[%s]\033[0m %s\n' "$NAME" "$*" >&2; exit 1; }
 ME="$(id -un)"
+# Started by a system service there may be no HOME.
+[[ -n "${HOME:-}" ]] || { HOME="$(eval "printf %s ~$ME")"; export HOME; }
 
 # ------------------------------------------------------------ installing
 
@@ -172,7 +174,7 @@ how_it_runs() {
 # With systemd, each program is a service of this user: started with the machine,
 # and again if it crashes, without administrator rights. Elsewhere it's screen and cron.
 
-UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNITS="$HOME/.config/systemd/user"
 
 sysd() {  # systemctl for this user, also from cron or a bare shell
   XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@"
