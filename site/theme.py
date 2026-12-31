@@ -10,11 +10,11 @@ import config as site_cfg
 
 # variable: (label, light, dim, dark) - the same values as in style.css
 COLOURS = {
-    "bg": ("Page", "#ffffff", "#2f3036", "#0a0a0b"), "side": ("Menu", "#fafafa", "#292a2f", "#0a0a0b"),
-    "raised": ("Cards and fields", "#ffffff", "#38393f", "#0f0f11"), "hover": ("Highlight", "#f4f4f5", "#45464e", "#1b1b1f"),
-    "line": ("Lines", "#e4e4e7", "#4b4c55", "#27272a"), "line-strong": ("Strong lines", "#d4d4d8", "#666773", "#3f3f46"),
-    "text": ("Text", "#09090b", "#f4f4f5", "#fafafa"), "soft": ("Softer text", "#52525b", "#c9c9d1", "#a1a1aa"),
-    "faint": ("Faint text", "#71717a", "#acacb7", "#8b8b94"), "solid": ("Main buttons", "#18181b", "#f4f4f5", "#fafafa"),
+    "bg": ("Page", "#ffffff", "#2c2c2c", "#0a0a0b"), "side": ("Menu", "#e0e0e0", "#1f1f1f", "#0a0a0b"),
+    "raised": ("Cards and fields", "#f3f3f3", "#212121", "#0f0f11"), "hover": ("Highlight", "#cbcbcb", "#111111", "#1b1b1f"),
+    "line": ("Lines", "#d7d7d7", "#4b4c55", "#27272a"), "line-strong": ("Strong lines", "#d4d4d8", "#666773", "#3f3f46"),
+    "text": ("Text", "#000000", "#fafafa", "#fafafa"), "soft": ("Softer text", "#52525b", "#a1a1aa", "#a1a1aa"),
+    "faint": ("Faint text", "#5c5c65", "#8b8b94", "#8b8b94"), "solid": ("Main buttons", "#18181b", "#f4f4f5", "#fafafa"),
     "ok": ("Running", "#16a34a", "#4ade80", "#22c55e"), "busy": ("In progress", "#d97706", "#fbbf24", "#f59e0b"),
     "bad": ("Problem", "#dc2626", "#f98585", "#ef4444"), "off": ("Stopped", "#a1a1aa", "#93939e", "#71717a"),
     "console": ("Console", "#0a0a0b", "#1d1e22", "#050506")}

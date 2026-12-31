@@ -570,8 +570,10 @@ class Settings(unittest.TestCase):
                 for name, least in (("text", 7), ("soft", 4.5), ("faint", 4)):
                     self.assertGreaterEqual(theme.contrast(theme.default(name, look), theme.default(on, look)), least, (look, name, on))
         style = (Path(theme.__file__).parent / "static/style.css").read_text()
-        for name in theme.COLOURS:
-            self.assertIn(f"--{name}: {theme.default(name, 'dim')};", style)
+        for look, start in (("light", ":root {"), ("dim", ':root[data-theme="dim"] {'), ("dark", ':root[data-theme="dark"] {')):
+            block = style.split("\n" + start, 1)[1].split("}", 1)[0].replace("#fff;", "#ffffff;")
+            for name in theme.COLOURS:
+                self.assertIn(f"--{name}: {theme.default(name, look)};", block, look)
         for bad in ({"light_text": "#ffffff"}, {"dark_bg": "red;}"}, {"accent_on": "1", "accent": "x"}):
             with self.assertRaises(theme.ThemeError):
                 theme.read(bad)
