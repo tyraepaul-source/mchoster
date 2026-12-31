@@ -182,6 +182,13 @@ $$("form").forEach((f) => f.addEventListener("submit", (ev) => {
 window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
 
 /* ---- live server state: fills [data-f] inside [data-server] ---- */
+/** The pack fixer's own button, under Mods. */
+function fixable() {
+  const btn = $("#run-fix"), status = $("#server")?.dataset.status;
+  if (!btn) return;
+  btn.disabled = !["stopped", "crashed"].includes(status);
+  btn.title = status === "running" ? "Stop the server first" : "";
+}
 function show(live) {
   $$(`[data-server="${live.id}"]`).forEach((root) => {
     root.dataset.status = live.status;
@@ -228,6 +235,7 @@ function show(live) {
       else if (f === "command") n.disabled = !live.can.command;
     }
   });
+  fixable();
 }
 function linkText({ link }) {
   if (!link) return "";
@@ -261,6 +269,7 @@ async function act(btn) {
     refresh();
   } catch (e) { toast(e.message, true); }
   btn.disabled = false;
+  fixable();
 }
 
 /* ---- filters on the servers page ---- */
@@ -1097,9 +1106,7 @@ if (modsCard) {
   }
   find.addEventListener("input", draw);
   every(5000, async () => {
-    const status = $("#server").dataset.status;
-    $("#run-fix").disabled = !["stopped", "crashed"].includes(status);
-    $("#run-fix").title = status === "running" ? "Stop the server first" : "";
+    fixable();
     await load();
   });
 }

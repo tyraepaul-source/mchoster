@@ -862,6 +862,15 @@ class Life(Capacity):
         rec["status"] = "stopped"
         self.assertEqual(change(max_players=50), {})
 
+    def test_a_fix_that_was_stopped_can_go_on(self):
+        self.add("stopped")
+        rec = next(iter(agent.SERVERS.values()))
+        self.assertFalse(agent.public(rec)["unfixed"])
+        rec["packfix"] = {"state": "stuck"}              # from before this was kept track of
+        self.assertTrue(agent.public(rec)["unfixed"])
+        rec["unfixed"] = False                           # it ran since
+        self.assertFalse(agent.public(rec)["unfixed"])
+
     def test_crashes(self):
         self.add("running")
         rec = next(iter(agent.SERVERS.values()))

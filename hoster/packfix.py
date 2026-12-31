@@ -417,7 +417,7 @@ class Fixer:
         self.tried = set()
         self.known = None
         self.key, self.client = key, client
-        self._listed, self._recognised = None, {}
+        self._listed, self._recognised, self.over = None, {}, False
 
     def say(self, text, step=False):
         self._say(text)
@@ -425,11 +425,14 @@ class Fixer:
             self.report["steps"].append(text)
         self.rec["packfix"] = self.report
         self.save()
+        if not step and not self.over and self.cancelled():
+            raise Stopped
 
     def finish(self, ok, summary):
         if n := len(by_hand(self.rec)):
             summary += f" {n} {'mod' if n == 1 else 'mods'} of the pack can only be downloaded by hand, see the list under Mods."
         self.report.update(state="fixed" if ok else "stuck", summary=summary)
+        self.over, self.rec["unfixed"] = True, not ok
         self.say(summary)
 
     # -- moving mods

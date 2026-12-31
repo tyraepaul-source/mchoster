@@ -156,6 +156,8 @@ def public(rec) -> dict:
     out["job"] = job.public() if job else None
     out["backup"] = {k: last.get(k) for k in ("at", "ok", "error", "result")} if last else None
     out["crash"] = rec.get("crash")
+    # The last fix didn't get to the end, and the server hasn't run since.
+    out["unfixed"] = bool(rec.get("unfixed", (rec.get("packfix") or {}).get("state") == "stuck"))
     out["waiting"] = {k: new for k, (_, new) in (rec.get("waiting") or {}).items()}
     return out
 
@@ -1186,7 +1188,7 @@ def trade_pack(rec, plan, work, whole, again, key=None):
             fh.write(f"[mchoster] {msg}\n")
         log(f"{rec['id']}: update: {msg}")
     save = lambda rec, **changes: update(rec, **changes)
-    kept = []
+    kept, unfixed = [], public(rec)["unfixed"]
     try:
         update(rec, status="fixing", error=None, phase="Putting the new files in place", started_at=now_iso())
         packs.apply(rec, plan, work, save, again)
@@ -1204,7 +1206,7 @@ def trade_pack(rec, plan, work, whole, again, key=None):
         BACKEND.kill(rec)
         update(rec, phase="Putting the old version back")
         packs.roll_back(rec, save)
-        update(rec, status="stopped", phase=None)
+        update(rec, status="stopped", phase=None, unfixed=unfixed)
         if isinstance(exc, packfix.Stopped):
             raise ApiError("it was stopped before it was done, so the old version is back") from exc
         raise
@@ -1448,7 +1450,7 @@ def check(rec, state):
         ready = (info and (info.get("players") or {}).get("max")) \
             or any(packfix.DONE.search(ln) or "] Server started." in ln for ln in BACKEND.tail(rec, 400))
         if ready:
-            update(rec, status="running", error=None)
+            update(rec, status="running", error=None, unfixed=False)
         elif status != "starting":
             update(rec, status="starting", error=None)
         elif packfix.FATAL.search("\n".join(BACKEND.tail(rec, 400))):

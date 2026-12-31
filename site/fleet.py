@@ -153,6 +153,8 @@ def describe(srv) -> dict:
         error = "The hoster has no record of this server, so there is nothing to start. " \
                 "You can remove the entry."
     label, tone, busy = STATUS.get(status, (status, "off", False))
+    if ending := status == "fixing" and phase == "Stopping":          # the pack fixer was told to stop
+        label, phase = "Stopping", None
     asleep = (live.get("sleep") or "") if live and status in ("stopped", "crashed", "eula", "error") else ""
     if asleep:
         label, tone, busy = "Deep sleep", "off", False
@@ -174,10 +176,10 @@ def describe(srv) -> dict:
         "disk_bytes": numbers.get("disk_bytes"),
         "can": {
             "start": status in ("stopped", "crashed") and wakes,
-            "stop": status in ("starting", "running", "fixing"),
+            "stop": status in ("starting", "running", "fixing") and not ending,
             "restart": status == "running",
             "retry": status == "error" and wakes, "eula": status == "eula" and wakes,
-            "fix": status == "crashed" and wakes and srv["preset"] not in WITHOUT_MODS,
+            "fix": (status == "crashed" or status == "stopped" and bool(live.get("unfixed"))) and wakes and srv["preset"] not in WITHOUT_MODS,
             "command": status in ("starting", "running"),
             "duplicate": status in ("starting", "running", "stopped", "crashed"),
         },

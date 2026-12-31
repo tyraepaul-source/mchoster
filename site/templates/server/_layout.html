@@ -3,7 +3,7 @@
 {% block title %}{{ srv.name }}{% endblock %}
 {% block content %}
 {% set live = srv.live %}
-<div id="server" class="stack" style="gap:20px" data-server="{{ srv.id }}" data-link="{{ live.link.other if live.link else '' }}">
+<div id="server" class="stack" style="gap:20px" data-server="{{ srv.id }}" data-status="{{ srv.live.status }}" data-link="{{ live.link.other if live.link else '' }}">
   <div class="head">
     <div class="stack sm">
       <div class="row" style="gap:12px"><h1>{{ srv.name }}</h1>{{ status(live) }}</div>

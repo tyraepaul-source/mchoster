@@ -276,6 +276,17 @@ class PackFix(unittest.TestCase):
         self.assertTrue(fixer.fix(packfix.STUCK))        # nobody to blame: once more, and then no more
         self.assertFalse(fixer.fix(packfix.STUCK))
 
+    def test_stopping_it(self):
+        self.mod("lib")
+        fixer = self.fixer()
+        fixer.cancelled = lambda: True
+        with self.assertRaises(packfix.Stopped):
+            fixer.remove_client_only()
+        fixer.finish(False, "Stopped.")                  # still gets written down
+        self.assertEqual((fixer.rec["unfixed"], fixer.report["state"]), (True, "stuck"))
+        fixer.finish(True, "Fine.")
+        self.assertFalse(fixer.rec["unfixed"])
+
     def test_junk_jars_are_survived(self):
         (self.dir / "mods" / "junk.jar").write_bytes(b"not a zip")
         (self.dir / "mods" / "link.jar").symlink_to("/etc/passwd")
