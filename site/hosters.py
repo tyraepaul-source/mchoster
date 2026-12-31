@@ -158,6 +158,12 @@ class Remote:
     def mods(self):
         return self._call("GET", "/mods", timeout=60)
 
+    def answer(self, question, accept, key):
+        return self._call("POST", "/answer", body={"id": question, "accept": accept, "curseforge_key": key})
+
+    def fix_by_asking(self, ask):
+        return self._call("POST", "/fixing", body={"ask": ask})
+
     def set_mod(self, file, enabled):
         return self._call("POST", "/mods", body={"file": file, "enabled": enabled})
 

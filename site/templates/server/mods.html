@@ -54,6 +54,8 @@
   <header><h2>Pack fixer</h2>
     <button type="button" class="btn push" id="run-fix" data-action="fix" data-id="{{ srv.id }}" disabled>{{ icon('wrench') }}Fix pack</button>
     <p style="margin-top:0">Takes out client-only mods, then test-starts the server and works through whatever breaks it. Mods are only moved aside, and an existing world isn't touched while testing.</p></header>
+  {% if may('power') %}<div class="body row" id="fix-mode"><div class="segments" role="group" aria-label="How to fix">{% for ask, label in [(False, 'Automatic'), (True, 'Ask me first')] %}<button type="button" data-ask="{{ 1 if ask }}" aria-pressed="{{ 'true' if ask == srv.live.ask else 'false' }}">{{ label }}</button>{% endfor %}</div>
+    <span class="hint" style="margin:0;flex:1 1 260px"></span></div>{% endif %}
   <div class="body" id="fix-report" hidden>
     <div class="note" id="fix-summary"></div>
     <ol class="steps"></ol>

@@ -360,9 +360,14 @@ only changes places nobody has been to yet.
 
 ## Fixing modpacks
 
-Packs often don't start on a server. With "Fix the pack if it doesn't start"
-(on by default for modpacks), or **Fix pack** on a stopped server's Mods tab, the
-hoster:
+Packs often don't start on a server. The hoster repairs them when they are first started, and when you press
+**Fix pack** on a stopped server's Mods tab. You choose how, for a new server and at any time later under **Mods**:
+
+- **Automatic**: it makes the changes by itself.
+- **Ask me first**: it proposes each change and waits until you accept or skip it, for days if needed. What you
+  skip is yours to solve. **Do the rest automatically** switches over halfway.
+
+This is what it does:
 
 1. sets aside mods that are certainly client-only: they say so themselves,
    Modrinth lists that exact file as such, or they are well known. A mod that
@@ -394,6 +399,8 @@ is only changed if it fails to start. It can't repair a mod's code, broken scrip
 or configs, or problems that only show up while playing.
 
 ## Adding mods
+
+A mod counts as installed no matter which of the two sites it came from, as far as that can be told: by its file, its id or its name.
 
 **Mods > Add mods** searches Modrinth or CurseForge (which needs an API key) for mods that fit the server's Minecraft
 version and loader, and installs them with everything they need. You choose where to get mods when you upload a

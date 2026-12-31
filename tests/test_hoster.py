@@ -1313,10 +1313,10 @@ class PackUpdates(Capacity):
         self.addCleanup(setattr, presets, "_download", presets._download)
         presets._download = lambda url, path, hashes, key=None: path.write_bytes(new)
         good = {"url": "https://cdn.modrinth.com/b.jar", "file": "b.jar", "hashes": {"sha1": "0"}}
-        self.assertTrue(packs.add_mod(self.rec, good))
+        self.assertIsNone(packs.add_mod(self.rec, good))
         self.assertEqual(self.names("mods"), ["a-1.0.0", "b"])
-        self.assertFalse(packs.add_mod(self.rec, {**good, "file": "b2.jar", "needed": True}))
-        for bad in ({"file": "b2.jar"}, {"url": "https://example.com/b.jar"}, {"file": "../b.jar"}, {"hashes": {}}):
+        self.assertEqual(packs.add_mod(self.rec, {**good, "file": "b2.jar"})["sha1"], packfix.scan(self.base)["b.jar"]["sha1"])
+        for bad in ({"url": "https://example.com/b.jar"}, {"file": "../b.jar"}, {"hashes": {}}):
             with self.assertRaises(presets.InstallError, msg=bad):
                 packs.add_mod(self.rec, {**good, **bad})
         self.assertEqual(self.names("mods"), ["a-1.0.0", "b"])

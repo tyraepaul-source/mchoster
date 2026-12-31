@@ -45,6 +45,11 @@
   </fieldset>{% endif %}
   <fieldset data-for="modpack" class="stack" hidden>
 {% include "_pack_picker.html" %}
-    {% if uploads %}    <label class="check"><input type="checkbox" name="autofix" value="1" {{ 'checked' if not form or form.get('autofix') }}><span>Fix the pack if it doesn't start<small>Takes out client-only mods, then test-starts the server and works through whatever breaks it. You can see and undo every change.</small></span></label>{% endif %}
+    {% if uploads %}    <div class="stack sm"><span class="label">Getting the pack to start</span>
+      <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">{% set fix = form.get('autofix', '') if form else '1' %}
+        <label class="choice"><input type="radio" name="autofix" value="1" {{ 'checked' if fix == '1' }}><b>Fix it automatically</b><small>Takes out client-only mods, test-starts the server and works through whatever breaks it</small></label>
+        <label class="choice"><input type="radio" name="autofix" value="ask" {{ 'checked' if fix == 'ask' }}><b>Ask me first</b><small>The same, but it proposes each change and waits until you accept or skip it</small></label>
+        <label class="choice"><input type="radio" name="autofix" value="" {{ 'checked' if not fix }}><b>Don't fix it</b><small>Starts the pack just as it is</small></label>
+      </div><span class="hint">You can see and undo every change, and choose differently later under Mods.</span></div>{% endif %}
   </fieldset>
 </div>

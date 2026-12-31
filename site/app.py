@@ -155,7 +155,7 @@ NEEDS = {name: tuple(actions.split()) for actions, names in {
     "resources": "server_size server_unlink",
     "resources create": "server_duplicate",
     "backups create": "api_backup_server",
-    "power": "api_server_action server_sleep",
+    "power": "api_server_action server_sleep api_fix_answer api_fix_mode",
     "console": "api_console",
     "delete": "server_delete",
     "share": "server_share server_owner",
@@ -610,10 +610,10 @@ def api_mod_search(server_id):
     source = mods.chosen(request.args.get("from")) or mods.source_of(srv)
     found = mods.search(srv, source, request.args.get("q", "").strip()[:200])
     try:
-        have = {str(k[source]["project"]) for k in mods.installed(srv, remote).values() if source in k}
+        have = mods.Installed(srv, remote).has
     except (PackError, KeyError):
-        have = set()                                     # the search works without
-    return jsonify(found=[{**p, "have": p["id"] in have} for p in found], source=source)
+        have = lambda *a: False                          # the search works without
+    return jsonify(found=[{**p, "have": have(source, p["id"], p["name"], p["slug"])} for p in found], source=source)
 
 
 @app.post("/api/servers/<int:server_id>/mods/source")
@@ -636,12 +636,18 @@ def api_mod_install(server_id):
         abort(400)
     if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("add_mods"):
         return jsonify(error=f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first."), 409
-    rows, left = mods.resolve(srv, remote, source, project)
-    done = []
+    have, done = mods.Installed(srv, remote), []
+    try:
+        rows, left = mods.resolve(srv, have, source, project)
+    except mods.There:
+        return jsonify(installed=[], missing=[], there=True)
     for row in rows:
         got = remote.install_mod({"url": row["url"], "file": row["file"], "hashes": row["hashes"], "needed": row["project"] != project,
                                   "curseforge_key": site_cfg.get("curseforge_key") or None if source == "curseforge" else None})
         if got.get("there"):
+            have.is_really(source, str(row["project"]), got.get("sha1"))
+            if row["project"] == project:
+                return jsonify(installed=done, missing=[], there=True)
             continue
         done.append(row["name"])
         db.audit(actor(), "mod.install", f"#{server_id} {srv['name']}: {row['name']} {row['to']}")
@@ -1226,6 +1232,31 @@ def api_server_action(server_id, action):
     return jsonify(load_server(server_id)[0]["live"])
 
 
+@app.post("/api/servers/<int:server_id>/fix/answer")
+@login_required
+def api_fix_answer(server_id):
+    """What somebody thinks of the change that the pack fixer proposes."""
+    srv, remote = load_server(server_id)
+    yes = request.form.getlist("accept")
+    remote.answer(request.form.get("question", ""), yes, site_cfg.get("curseforge_key") or None)
+    asked = (srv["live"].get("question") or {}).get("text", "")
+    db.audit(actor(), "fix.yes" if yes else "fix.no", f"#{server_id} {srv['name']}: {asked}"[:300])
+    return jsonify(ok=True)
+
+
+@app.post("/api/servers/<int:server_id>/fix/mode")
+@login_required
+def api_fix_mode(server_id):
+    srv, remote = load_server(server_id)
+    if not fleet.hoster_state(remote.hoster["id"])["capacity"].get("ask"):
+        return jsonify(error=f"{srv['hoster']} runs an older version of mchoster that can't do this. Update it first."), 409
+    ask = bool(request.form.get("ask"))
+    remote.fix_by_asking(ask)
+    db.audit(actor(), "fix.mode", f"#{server_id} {srv['name']}: {'ask first' if ask else 'automatic'}")
+    fleet.poll(remote.hoster)
+    return jsonify(load_server(server_id)[0]["live"])
+
+
 @app.post("/servers/<int:server_id>/rename")
 @login_required
 def server_rename(server_id):
@@ -1627,7 +1658,7 @@ def server_new():
                 check_kind(limits.kinds(auth.current_user()), chosen["preset"])
             else:
                 chosen = provisioning.read_type(request.form)
-            chosen["autofix"] = bool(request.form.get("autofix"))
+            chosen["autofix"], chosen["ask"] = bool(request.form.get("autofix")), request.form.get("autofix") == "ask"
             sid = provisioning.create_direct(auth.current_user(), hoster, name, chosen, *size,
                                              online_mode=bool(request.form.get("online_mode")))
             if request.form.get("shared") and auth.can("share") and (mine := groups.of(auth.current_user())) and mine["sharing"]:

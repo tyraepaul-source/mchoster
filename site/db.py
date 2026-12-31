@@ -108,6 +108,11 @@ CREATE TABLE IF NOT EXISTS imports (             -- servers brought along as a .
     at REAL NOT NULL,
     found TEXT NOT NULL DEFAULT ''               -- JSON, what is in it
 );
+CREATE TABLE IF NOT EXISTS mod_pairs (           -- the same mod in both places, see mods.py
+    modrinth TEXT NOT NULL,
+    curseforge TEXT NOT NULL,
+    PRIMARY KEY (modrinth, curseforge)
+);
 CREATE TABLE IF NOT EXISTS certificates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     names TEXT NOT NULL,                         -- JSON list; files are in site-data/certs

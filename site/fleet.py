@@ -159,6 +159,9 @@ def describe(srv) -> dict:
         since += round(time.time() - snap["at"])
     if ending := status == "fixing" and (since is not None or phase == "Stopping"):      # the pack fixer was told to stop
         label, phase = "Stopping", None
+    question = live.get("question") if live and status == "fixing" and not ending else None
+    if question:
+        label, tone, busy, phase = "Waiting for you", "busy", False, None
     asleep = (live.get("sleep") or "") if live and status in ("stopped", "crashed", "eula", "error") else ""
     if asleep:
         label, tone, busy = "Deep sleep", "off", False
@@ -172,6 +175,7 @@ def describe(srv) -> dict:
         "patience": max(0, PATIENCE - since) if since is not None else None,       # until it can be forced
         "players": players, "job": live.get("job") if live else None,
         "waiting": waiting(srv, live) if live and status == "running" else None,
+        "question": question, "ask": bool(live and (live.get("spec") or {}).get("ask")),
         "crash": live.get("crash") if live and status in ("starting", "running") else None,
         # Percent of what the server was given, not of one thread.
         "cpu": round(numbers["cpu_pct"] / srv["vcpus"]) if "cpu_pct" in numbers else None,

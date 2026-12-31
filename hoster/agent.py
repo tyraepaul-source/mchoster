@@ -81,7 +81,7 @@ STARTED_AT = time.time()
 
 SERVER_ID = re.compile(r"srv_[0-9a-f]{12}")
 SPEC_KEYS = ("preset", "version", "loader", "loader_version", "vcpus", "ram_gb",
-             "disk_gb", "online_mode", "motd", "modpack", "autofix")
+             "disk_gb", "online_mode", "motd", "modpack", "autofix", "ask")
 SIZE = ("vcpus", "ram_gb", "disk_gb")
 BIG_BODY = 64 << 20              # lists of every file on a server
 FREEZE_LIMIT = 900               # saving never stays off longer than this, except for a backup
@@ -167,6 +167,7 @@ def public(rec) -> dict:
     out["stopping"] = max(0, round(time.time() - rec.get("stopping_at", 0))) if ending(rec) else None      # seconds
     # The last fix didn't get to the end, and the server hasn't run since.
     out["unfixed"] = bool(rec.get("unfixed", (rec.get("packfix") or {}).get("state") == "stuck"))
+    out["question"] = rec.get("question")              # the pack fixer waits for an answer to it
     out["waiting"] = {k: new for k, (_, new) in (rec.get("waiting") or {}).items()}
     return out
 
@@ -253,7 +254,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "usage": dict(USAGE) or None, "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "sleep": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "ask": True, "sleep": True, "datapacks": True, "holds": holds, "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -1644,6 +1645,11 @@ def resume():
             BACKEND.kill(rec)
             if rec.get("packfix"):
                 packfix.put_back_tried(rec)
+            if rec.pop("question", None):                # it only waited for somebody: go on until it asks again
+                rec["resumed"] = True
+                in_background(rec, do_fix)
+                continue
+            if rec.get("packfix"):
                 rec["packfix"].update(state="stuck", summary="The hoster restarted during the fix.")
             update(rec, status="stopped", phase=None,
                    error="The hoster restarted while fixing the pack. Run it again from Mods.")
@@ -1693,8 +1699,9 @@ def update_self(version):
     if updater.number(version) <= updater.number(VERSION):
         raise ApiError(f"this hoster already runs {VERSION}", 409)
     with LOCK:
-        busy = [r for r in SERVERS.values() if r["status"] in ("provisioning", "fixing", "stopping")
-                or not idle(r) or r["id"] in JOBS]
+        # A pack fixer that waits for an answer may wait for days, and asks again afterwards.
+        busy = [r for r in SERVERS.values() if (r["status"] in ("provisioning", "fixing", "stopping")
+                or not idle(r)) and not (r["status"] == "fixing" and r.get("question")) or r["id"] in JOBS]
         if busy:
             job = JOBS.get(busy[0]["id"])
             raise ApiError(f"a server is busy ({job.text.lower() if job else busy[0]['status']}) - "
@@ -1889,7 +1896,7 @@ class Handler(BaseHTTPRequestHandler):
                 report = rec.get("packfix") or {}
                 if q.get("files"):                    # for the site, which looks them up
                     return self.reply(200, {"mods": [{
-                        "file": f, "on": folder == packfix.MODS, "sha1": d["sha1"], "name": packfix.title(f, d),
+                        "file": f, "on": folder == packfix.MODS, "sha1": d["sha1"], "name": packfix.title(f, d), "ids": sorted(packs.ids(d)),
                         "version": d["mods"][0]["version"] if d["mods"] else ""} for folder, f, d in packs.jars(rec)],
                         "refused": rec.get("refused") or {}, "last": rec.get("packupdate"),
                         **(packs.prints(rec) if q.get("prints") else {})})
@@ -1916,7 +1923,8 @@ class Handler(BaseHTTPRequestHandler):
             if rec["status"] in ("fixing", "provisioning", "copying") or rec["id"] in JOBS:
                 raise ApiError("the server is busy, try again in a moment", 409)
             try:
-                return self.reply(200, {"ok": True} if packs.add_mod(rec, self.body()) else {"there": True})
+                twin = packs.add_mod(rec, self.body())
+                return self.reply(200, {"there": True, **twin} if twin else {"ok": True})
             except presets.InstallError as exc:
                 raise ApiError(str(exc), 502) from exc
         elif rest[:1] == ["plugins"] and is_paper(rec):
@@ -2171,6 +2179,18 @@ class Handler(BaseHTTPRequestHandler):
         elif rest == ["standby"] and method == "POST":
             data = self.body()
             set_standby(rec, bool(data.get("on")), data.get("listing_id"))
+            return self.reply(200, public(rec))
+        elif rest == ["answer"] and method == "POST":
+            data = self.body()
+            with LOCK:
+                if (rec.get("question") or {}).get("id") != data.get("id"):
+                    raise ApiError("this was answered already", 409)
+                packfix.ANSWERS[rec["id"]] = {"id": data["id"], "accept": [str(k) for k in data.get("accept") or []][:2000],
+                                 "key": data.get("curseforge_key")}
+            return self.reply(200, {"ok": True})
+        elif rest == ["fixing"] and method == "POST":
+            rec["spec"]["ask"] = bool(self.body().get("ask"))
+            save_state()
             return self.reply(200, public(rec))
         elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "kill", "restart", "retry", "fix", "eula"):
             body = self.body()

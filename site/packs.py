@@ -51,7 +51,7 @@ def recognise(files: list[dict], prints: dict) -> dict:
         about.update({p["id"]: p for p in _get(f"{MODRINTH}/projects?" + urlencode({"ids": json.dumps(part)}))})
     for k in out.values():
         if p := about.get(k.get("modrinth", {}).get("project")):
-            k["modrinth"].update(client=p.get("client_side"), page=f"https://modrinth.com/mod/{quote(p['slug'], safe='')}")
+            k["modrinth"].update(client=p.get("client_side"), title=p.get("title") or "", slug=p.get("slug") or "", page=f"https://modrinth.com/mod/{quote(p['slug'], safe='')}")
     if modpacks.curseforge_enabled() and prints:
         by_print = {}
         for sha1, n in prints.items():

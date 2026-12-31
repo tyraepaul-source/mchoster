@@ -292,14 +292,29 @@ class ModUpdates(Base):
         self.srv["mods_from"] = ""
         self.assertEqual(mods.source_of({**self.srv, "modpack": '{"source": "upload", "mods_from": "curseforge"}'}), "curseforge")
         remote = type("R", (), {"mod_files": lambda s, prints: {"mods": self.files, "prints": {"b": 22}}})()
-        rows, left = mods.resolve(self.srv, remote, "curseforge", "33")
+        have = mods.Installed(self.srv, remote)
+        rows, left = mods.resolve(self.srv, have, "curseforge", "33")
         self.assertEqual(([(r["name"], r["file"]) for r in rows], left), ([("Lib", "lib.jar")], []))
-        with self.assertRaisesRegex(modpacks.PackError, "already has"):
-            mods.resolve(self.srv, remote, "curseforge", "22")
+        with self.assertRaises(mods.There):
+            mods.resolve(self.srv, have, "curseforge", "22")
+        # The same mod under a different file on the other site: by name, or once somebody found out.
+        have.names = {"waystones"}
+        self.assertTrue(have.has("curseforge", "99", "Waystones (Forge & NeoForge)", "waystones"))
+        self.assertFalse(have.has("modrinth", "W1", "Waystones Teleport Pads", "waystones-pads"))
+        have.known["m"] = {"modrinth": {"project": "MMMM"}}
+        self.assertFalse(have.has("curseforge", "77"))
+        have.is_really("curseforge", "77", "m")
+        self.files.append({"sha1": "m", "name": "m", "file": "m.jar", "on": True, "version": "1"})
+        recognise = packs.recognise
+        self.addCleanup(setattr, packs, "recognise", recognise)
+        packs.recognise = lambda *a: {**recognise(*a), "m": {"modrinth": {"project": "MMMM"}}}
+        self.assertTrue(mods.Installed(self.srv, remote).has("curseforge", "77"))
+        packs.recognise = recognise
+        self.files.pop()
         ask = packs._cf
         packs._cf = lambda path, *a, **k: {**ask(path), "downloadUrl": None} if path.endswith("/files/6") else ask(path, *a, **k)
         with self.assertRaisesRegex(modpacks.PackError, "Lib can only be downloaded from curseforge.com"):
-            mods.resolve(self.srv, remote, "curseforge", "33")
+            mods.resolve(self.srv, have, "curseforge", "33")
         config.update(curseforge_key="")
         self.assertEqual((mods.source_of(self.srv), mods.chosen("curseforge")), ("modrinth", ""))
 

@@ -189,8 +189,58 @@ function fixable() {
   btn.disabled = !["stopped", "crashed"].includes(status);
   btn.title = status === "running" ? "Stop the server first" : "";
 }
+/** A change the pack fixer proposes. */
+const question = $("#question");
+let asked = null;
+function drawQuestion(q) {
+  if (!question || (q?.id ?? null) === asked) return;
+  asked = q?.id ?? null;
+  question.hidden = !q;
+  if (!q) return;
+  const many = q.items.length > 1, yes = $("[data-yes]", question);
+  const one = many || q.items[0].name === q.text ? null : q.items[0];
+  $("h2", question).textContent = many ? q.text : one ? `${q.text}: ${one.name}?` : `${q.text}?`;
+  $("p", question).textContent = one?.why ? `${q.why} This one is ${one.why}.` : q.why;
+  $("[data-items]", question).replaceChildren(...(many ? q.items.map((i) => el("label", { class: "check" }, el("input", { type: "checkbox", value: i.key, checked: true }),
+    el("span", {}, i.name, i.why ? el("small", {}, i.why) : ""))) : []));
+  $("[data-items]", question).hidden = !many;
+  $("[data-no]", question).textContent = many ? "Skip all" : "Skip";
+  const label = () => { const n = $$("input:checked", question).length; yes.textContent = many ? `Do it for ${n} of ${q.items.length}` : "Do it"; yes.disabled = many && !n; };
+  $("[data-items]", question).onchange = label;
+  const send = async (accept) => {
+    const body = new FormData();
+    body.append("question", q.id);
+    accept.forEach((k) => body.append("accept", k));
+    $$("button", question).forEach((b) => { b.disabled = true; });
+    try { await api(`/api/servers/${SID}/fix/answer`, { method: "POST", body }); question.hidden = true; } catch (e) { toast(e.message, true); asked = null; }
+    $$("button", question).forEach((b) => { b.disabled = false; });
+    setTimeout(refresh, 1500);
+  };
+  yes.onclick = () => send(many ? $$("input:checked", question).map((i) => i.value) : q.items.map((i) => i.key));
+  $("[data-no]", question).onclick = () => send([]);
+  $("[data-auto]", question).onclick = () => fixMode(false);
+  label();
+  if ($("#fix-mode") && question.getBoundingClientRect().bottom < 0) question.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+const FIX_MODE = { false: "It makes the changes by itself. You can see and undo them.", true: "It proposes each change and waits until you accept or skip it." };
+function drawFixMode(ask) {
+  const box = $("#fix-mode");
+  if (!box) return;
+  $$("button", box).forEach((b) => b.setAttribute("aria-pressed", !!b.dataset.ask === ask));
+  $(".hint", box).textContent = FIX_MODE[ask];
+}
+async function fixMode(ask) {
+  const body = new FormData();
+  if (ask) body.append("ask", "1");
+  try { show(await api(`/api/servers/${SID}/fix/mode`, { method: "POST", body })); } catch (e) { toast(e.message, true); }
+}
+$$("#fix-mode button").forEach((b) => b.addEventListener("click", () => fixMode(!!b.dataset.ask)));
 let forceSoon;
 function show(live) {
+  if ($("#server")?.dataset.server === String(live.id)) {
+    drawQuestion(live.question);
+    drawFixMode(live.ask);
+  }
   if (live.patience > 0) {           // the next look would come seconds after it can be forced
     clearTimeout(forceSoon);
     forceSoon = setTimeout(() => refresh(), live.patience * 1000 + 300);
@@ -1036,9 +1086,9 @@ if (modsCard) {
     const body = new FormData();
     body.append("project", p.id); body.append("from", from);
     try {
-      const { installed, missing } = await api(`/api/servers/${SID}/mods/install`, { method: "POST", body }), others = installed.filter((n) => n !== p.name);
+      const { installed, missing, there } = await api(`/api/servers/${SID}/mods/install`, { method: "POST", body }), others = installed.filter((n) => n !== p.name);
       p.have = true;
-      toast(`${p.name} is installed${others.length ? `, with ${others.join(", ")}` : ""}.${after()}`);
+      toast(there ? `The server already has ${p.name}.` : `${p.name} is installed${others.length ? `, with ${others.join(", ")}` : ""}.${after()}`);
       if (missing.length) toast(`It also needs ${missing.map((m) => m.name).join(", ")}, which can't be installed from here. Download that yourself and upload it.`, true);
     } catch (e) { toast(e.message, true); }
     busy = null;
@@ -1103,7 +1153,7 @@ if (modsCard) {
     const note = $("#fix-summary"), busy = r.state === "running";
     note.className = "note" + (r.state === "stuck" ? " bad" : "");
     note.replaceChildren(busy ? el("i", { class: "dot", "data-tone": "busy", style: "margin-top:7px" }) : icon(r.state === "fixed" ? "circle-check" : "circle-alert"),
-      el("span", {}, busy ? "Working on it. Each test start can take several minutes, and you can leave this page." : r.summary));
+      el("span", {}, busy && asked ? "It waits for your answer, at the top of this page." : busy ? "Working on it. Each test start can take several minutes, and you can leave this page." : r.summary));
     const steps = $(".steps");
     steps.replaceChildren(...r.steps.map((t) => el("li", {}, t)));
     steps.scrollTop = steps.scrollHeight;

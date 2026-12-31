@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import re
+import secrets
 import tempfile
 import time
 import tomllib
@@ -63,6 +64,9 @@ LACKED = re.compile(r"^needs .*(?:missing from the pack|which was removed|from C
 
 # Off only while the others are tried without it.
 TRYING = "set aside for a moment, to find out which mod breaks the pack"
+
+
+ANSWERS: dict[str, dict] = {}      # server id: what somebody answered. Holds a key, so it's never written down
 
 
 class Stopped(Exception):
@@ -496,7 +500,11 @@ class Fixer:
         self.key, self.client = key, client
         self._listed, self._recognised, self.over = None, {}, False
         self.good, self.found = None, []        # mods known to start together, and the ones a search removed
-        self.searching, self.chance = 0, False  # seconds spent on that
+        self.searching, self.chance = 0, False  # seconds spent on that, and on waiting for answers
+        self.denied, self.adding = set(), None  # what somebody said no to; what a download is for, see put
+        if rec.pop("resumed", None):            # the hoster restarted while this waited for an answer
+            self.report["steps"] = old.get("steps", [])
+            self.denied = {tuple(k) if isinstance(k, list) else k for k in old.get("denied", [])}
         put_back_tried(rec)
 
     def say(self, text, step=False):
@@ -514,6 +522,48 @@ class Fixer:
         self.report.update(state="fixed" if ok else "stuck", summary=summary)
         self.over, self.rec["unfixed"] = True, not ok
         self.say(summary)
+
+    # -- asking first
+
+    def agreed(self, text, why, items) -> set:
+        """Which of these changes to make: {key: (name, reason)}. All of them, unless this server is
+        set to ask. Then it waits, however long it takes, and doesn't ask the same thing twice."""
+        if not self.rec["spec"].get("ask"):
+            return set(items)
+        items = {k: v for k, v in items.items() if k not in self.denied}
+        if not items:
+            return set()
+        qid, began = secrets.token_hex(6), time.time()
+        keys = {f"{i}": k for i, k in enumerate(items)}
+        self.rec["question"] = {"id": qid, "text": text, "why": why, "items": [
+            {"key": i, "name": items[k][0], "why": items[k][1]} for i, k in keys.items()]}
+        self._say(f"Waiting for an answer: {text}")
+        self.save()
+        try:
+            while True:
+                if self.cancelled():
+                    raise Stopped
+                if not self.rec["spec"].get("ask"):       # switched over meanwhile
+                    yes = set(items)
+                    break
+                answer = ANSWERS.pop(self.rec["id"], {})
+                if answer.get("id") == qid:
+                    self.key = answer.get("key") or self.key
+                    yes = {keys[i] for i in answer.get("accept", ()) if i in keys}
+                    break
+                time.sleep(0.5)
+        finally:
+            self.rec.pop("question", None)
+            self.searching += time.time() - began
+            self.save()
+        for k in set(items) - yes:
+            self.denied.add(k)
+            self.report["denied"] = sorted(self.denied, key=str)
+            self.say(f"Skipped, as you wanted: {text}" + (f" ({items[k][0]})" if len(items) > 1 else ""), step=True)
+        return yes
+
+    def one(self, key, text, why) -> bool:
+        return bool(self.agreed(text, why, {key: (text, why)}))
 
     # -- moving mods
 
@@ -533,15 +583,20 @@ class Fixer:
                     queue.append(f)
         return out
 
-    def disable(self, file, reason, mods, cascade=True):
+    def disable(self, file, reason, mods, cascade=True, sure=False) -> bool:
+        """`sure`: somebody agreed to it already. False: they didn't want it."""
         name = title(file, mods[file])
         names = [file, *(self.needed_by(file, mods) if cascade else [])]
+        also = ", ".join(title(f, mods[f]) for f in names[1:])
+        if not sure and not self.one(("off", file), f"Remove {name}", reason[:1].upper() + reason[1:] + "." + (f" These need it and go too: {also}." if also else "")):
+            return False
         for f in names:
             why = reason if f == file else f"needs {name}, which was removed"
             safefs.move(self.dir, f"{MODS}/{f}", f"{OFF}/{f}")
             self.report["reasons"][f] = why
             self.say(f"Removed {title(f, mods[f])}: {why}", step=True)
             mods.pop(f)
+        return True
 
     def enable(self, file, name, why):
         safefs.move(self.dir, f"{OFF}/{file}", f"{MODS}/{file}")
@@ -558,8 +613,11 @@ class Fixer:
             elsewhere, spec["by_hand"] = curseforge.locked(list(listed.values()), self.key)
             mods = {**scan(self.dir, OFF), **scan(self.dir)}
             sums = {d.get("sha1") for d in mods.values()}
-            for name, url, hashes in elsewhere:
-                if name not in mods and hashes["sha1"] not in sums and self.put(url, name, hashes):
+            lost = {("add", name): (name, url, hashes) for name, url, hashes in elsewhere if name not in mods and hashes["sha1"] not in sums}
+            yes = self.agreed("Add mods that belong to the pack and are missing", "Modrinth has exactly the same files.",
+                              {k: (name, "") for k, (name, *_) in lost.items()})
+            for name, url, hashes in [lost[k] for k in lost if k in yes]:
+                if self.put(url, name, hashes):
                     self.say(f"Added {name}: it belongs to the pack and was missing", step=True)
         while True:
             on, back = scan(self.dir), []
@@ -568,6 +626,9 @@ class Fixer:
                 if LACKED.search(self.report["reasons"].get(f, "")) and d["requires"] and f not in on \
                         and not {m["id"].lower() for m in d["mods"]} & have and all(r.lower() in have for r in d["requires"]):
                     back.append((f, d))
+            yes = self.agreed("Put back mods that were waiting for another one", "What they need is here now.",
+                              {("on", f): (title(f, d), "") for f, d in back})
+            back = [(f, d) for f, d in back if ("on", f) in yes]
             for f, d in back:
                 self.enable(f, title(f, d), "what it needs is here now")
             if not back:
@@ -599,10 +660,15 @@ class Fixer:
         for f, d in mods.items():
             if d["mods"]:
                 owners.setdefault(d["mods"][0]["id"].lower(), []).append(f)
+        twice = {}
         for files in owners.values():
             files.sort(key=lambda f: (presets._vkey(mods[f]["mods"][0]["version"]), presets._vkey(f)))
             for f in files[:-1]:
-                self.disable(f, f"a second copy ({files[-1]} is kept)", mods, cascade=False)
+                twice[f] = f"a second copy ({files[-1]} is kept)"
+        yes = self.agreed("Remove second copies of the same mod", "The server doesn't start with two versions of one mod.",
+                          {("off", f): (f, why) for f, why in twice.items()})
+        for f in [f for f in twice if ("off", f) in yes]:
+            self.disable(f, twice[f], mods, cascade=False, sure=True)
         flagged = {}
         for f, d in mods.items():
             if among is not None and f not in among:
@@ -620,9 +686,12 @@ class Fixer:
                 flagged[f] = f"made for {' / '.join(d['loaders'])}, not {self.loader}"
         # A flagged mod that a real server mod needs stays: libraries are
         # sometimes labelled client-only, and the test start will tell.
-        for f in list(flagged):
-            if f in mods and all(x in flagged for x in self.needed_by(f, mods)):
-                self.disable(f, flagged[f], mods)
+        flagged = {f: why for f, why in flagged.items() if f in mods and all(x in flagged for x in self.needed_by(f, mods))}
+        yes = self.agreed("Remove mods that a server has no use for", "They only do something on the player's side.",
+                          {("off", f): (title(f, mods[f]), why) for f, why in flagged.items()})
+        for f in flagged:
+            if ("off", f) in yes and f in mods:
+                self.disable(f, flagged[f], mods, sure=True)
         if not self.report["steps"]:
             self.say("No client-only mods found", step=True)
 
@@ -717,8 +786,9 @@ class Fixer:
         settings = presets.parse_properties(safefs.read_text(self.dir, "server.properties"))
         level = settings.get("level-name") or "world"
         if settings.get("max-tick-time", "60000") == "60000":       # else somebody chose it
-            presets.set_properties(self.dir, {"max-tick-time": TICK_MS})
-            self.say("Gave slow mods more time: the server may be busy for 3 minutes at once before it counts as frozen", step=True)
+            if self.one("tick", "Give slow mods more time", "Minecraft ends itself after being busy for 1 minute. Big packs often need up to 3 right after they start."):
+                presets.set_properties(self.dir, {"max-tick-time": TICK_MS})
+                self.say("Gave slow mods more time: the server may be busy for 3 minutes at once before it counts as frozen", step=True)
         if FREEZES in self.report["reasons"].values():       # blamed by a version that didn't know better, perhaps
             self.one_thread()
         try:
@@ -760,7 +830,9 @@ class Fixer:
                         self.finish(False, f"The server is still busy starting after {START_TIMEOUT // 60} minutes, and no single "
                                     "mod is to blame for that. More CPU threads may help, or fewer mods.")
                         return False
-                    self.finish(False, "The server still doesn't start, and the crash doesn't point to "
+                    self.finish(False, "The server still doesn't start, and what could be tried was skipped. Press Fix pack again "
+                                "after you changed something yourself. The console has the full error." if self.denied else
+                                "The server still doesn't start, and the crash doesn't point to "
                                 "a mod I can safely change. The console has the full error.")
                     return False
         finally:
@@ -796,8 +868,7 @@ class Fixer:
             if file in mods and self.supply(file, need, wrong, mods):
                 changed = True
         for file, why in ev.unusable():
-            if file in mods:
-                self.disable(file, why, mods)
+            if file in mods and self.disable(file, why, mods):
                 changed = True
         if changed:
             return True
@@ -809,33 +880,35 @@ class Fixer:
                         or self.update(a, f"conflicts with {title(b, mods[b])}", mods):
                     return True
                 drop, keep = sorted((a, b), key=lambda f: len(self.needed_by(f, mods)))
-                self.disable(drop, f"conflicts with {title(keep, mods[keep])}", mods)
-                return True
+                if self.disable(drop, f"conflicts with {title(keep, mods[keep])}", mods) \
+                        or self.disable(keep, f"conflicts with {title(drop, mods[drop])}", mods):
+                    return True
         why = f"has data that Minecraft {self.mc} can't read"
         for file in ev.bad_data():
             if file in mods and len(self.needed_by(file, mods)) <= MAX_CASCADE:
                 if self.update(file, why, mods):
-                    mods = scan(self.dir)
-                else:
-                    self.disable(file, why, mods)
-                changed = True
+                    mods, changed = scan(self.dir), True
+                elif self.disable(file, why, mods):
+                    changed = True
         if changed:
             return True
         named = ev.named()
         # Several client-only mods can be reported at once. For other errors
         # only the first counts: the rest are often knock-on failures.
         for file, why in [x for x in named if "game client" in x[1]]:
-            if file in mods and len(self.needed_by(file, mods)) <= MAX_CASCADE:
-                self.disable(file, why, mods)
+            if file in mods and len(self.needed_by(file, mods)) <= MAX_CASCADE and self.disable(file, why, mods):
                 changed = True
         if changed:
             return True
+        refused = 0
         for file, why in named + ev.traced():
             if file in mods and len(self.needed_by(file, mods)) <= MAX_CASCADE:
-                if "game client" in why or not self.update(file, why, mods):
-                    self.disable(file, why, mods)
-                return True
-        if text.startswith(STUCK) and STUCK not in self.tried:
+                if "game client" not in why and self.update(file, why, mods) or self.disable(file, why, mods):
+                    return True
+                refused += 1
+                if refused == 3:            # further down are only mods that happened to be near
+                    break
+        if not refused and text.startswith(STUCK) and STUCK not in self.tried:
             self.tried.add(STUCK)
             self.say("It got stuck, and no mod is to blame for sure. Trying the same again", step=True)
             return True
@@ -890,9 +963,11 @@ class Fixer:
     def search(self):
         """Find one mod that keeps the server from starting, by halves: if it starts with the first
         half, the mod is in the other one. True: removed it. Text: why there is no use going on."""
-        began, mods = time.time(), scan(self.dir)
-        if not mods:
+        mods = scan(self.dir)
+        if not mods or not self.one("search", "Find out by trying which mod it is", "The error doesn't point to one mod. This starts the server "
+                                    "with half of the mods, then with half of what is left, and so on. It can take a few hours."):
             return None
+        began = time.time()
         units, left = self.in_order(mods), lambda: SEARCH_SECONDS - self.searching - (time.time() - began)
         try:
             if self.good is None:
@@ -928,7 +1003,8 @@ class Fixer:
         for f in unit:
             mods = scan(self.dir)
             if f in mods and not self.update(f, why, mods):
-                self.disable(f, why, mods)
+                if not self.disable(f, why, mods):
+                    return f"The server doesn't start with {title(f, mods[f])}, and you wanted to keep that."
                 self.found.append(f)
         return True
 
@@ -947,12 +1023,15 @@ class Fixer:
                 up = self.only([[g] for g in scan(self.dir)])
             finally:
                 if not up:
-                    self.disable(f, why, scan(self.dir))
+                    self.disable(f, why, scan(self.dir), sure=True)
 
     def one_thread(self, back=True) -> bool:
         """Keep Minecraft from waiting for itself while it makes the world, see tangled()."""
         spec = self.rec["spec"]
         if ONE_THREAD in spec.get("flags", []):
+            return False
+        why = "With several, Minecraft can lock up on buildings from older versions, which this pack has. Exploring new land gets a bit slower."
+        if back and not self.one("thread", "Let one thread make new parts of the world", why):
             return False
         spec["flags"] = [*spec.get("flags", []), ONE_THREAD]
         self.say("New parts of the world are now made by one thread: with several, Minecraft can lock up on "
@@ -977,11 +1056,13 @@ class Fixer:
             return False
         self.tried.add(("update", d["mods"][0]["id"]))
         name, mid = title(file, d), d["mods"][0]["id"]
+        self.adding = ("update", file), lambda new: (f"Replace {name} with {new}", f"About the old version: {why}.")
         new = self.fetch(entry[1]["id"], mid, mods) if entry else None
         if not new and (mine := self.recognise(file, mods)):
             best = next(iter(curseforge.newest(mine["modId"], self.mc, self.loader, self.key)), None)
             if best and best["id"] > mine["id"] and best.get("downloadUrl"):
                 new = self.put(best["downloadUrl"], best["fileName"], {"sha1": curseforge.sha1(best)}, mid, mods, best.get("fileLength"))
+        self.adding = None
         if not new:
             return False
         safefs.move(self.dir, f"{MODS}/{file}", f"{OFF}/{file}")
@@ -1003,12 +1084,18 @@ class Fixer:
                 if any(m["id"].lower() == need.lower() for m in d["mods"]) \
                         and "client-only" in self.report["reasons"].get(f, "") and f not in self.tried:
                     self.tried.add(f)
+                    if not self.one(("on", f), f"Put {title(f, d)} back", f"{name} needs it."):
+                        continue
                     self.enable(f, title(f, d), f"{name} needs it")
                     mods.update(scan(self.dir))
                     return True
         if need.lower() not in self.tried:
             self.tried.add(need.lower())
-            if new := self.download(file, need, mods):
+            self.adding = ("add", need.lower()), lambda new: (f"Install {new}", f"{name} needs {need}, which is "
+                                                              + ("there in a version that doesn't fit." if have else "missing."))
+            new = self.download(file, need, mods)
+            self.adding = None
+            if new:
                 if have:
                     safefs.move(self.dir, f"{MODS}/{have}", f"{OFF}/{have}")
                     self.report["reasons"][have] = f"replaced by {new}, the version {name} needs"
@@ -1017,9 +1104,8 @@ class Fixer:
                 mods.update(scan(self.dir))
                 return True
         shut = next((w for w in self.rec["spec"].get("by_hand") or [] if curseforge.alike(need, w["file"], w["name"])), None)
-        self.disable(file, f"needs {shut['name']}, which has to be downloaded from CurseForge by hand" if shut else
+        return self.disable(file, f"needs {shut['name']}, which has to be downloaded from CurseForge by hand" if shut else
                      f"needs {need}, which is " + ("installed in a different version" if wrong else "missing from the pack"), mods)
-        return True
 
     def download(self, file, need, mods) -> str | None:
         """Fetch a missing mod: first what the mod's own page lists as required, then a
@@ -1100,6 +1186,8 @@ class Fixer:
             except (presets.InstallError, zipfile.BadZipFile, OSError):
                 return None
             if need and need.lower() not in {m["id"].lower() for m in d["mods"]} | {x.lower() for x in d["provides"]}:
+                return None
+            if self.adding and not self.one(self.adding[0], *self.adding[1](name)):
                 return None
             with open(path, "rb") as fh:
                 safefs.write(self.dir, f"{MODS}/{name}", fh, path.stat().st_size)

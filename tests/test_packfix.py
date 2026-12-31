@@ -386,6 +386,66 @@ class PackFix(unittest.TestCase):
         fixer.backend, fixer.start_once = Backend(), start
         return fixer, tried
 
+    def asking(self, fixer, say):
+        """Somebody who answers with say(question): the names to do it for."""
+        asked = []
+        fixer.rec["spec"]["ask"] = True
+        self.addCleanup(setattr, packfix.time, "sleep", packfix.time.sleep)
+
+        def sleep(n):
+            q = fixer.rec.get("question")
+            if q and q["id"] not in packfix.ANSWERS:
+                asked.append(q["text"])
+                yes = say(q)
+                if yes is not None:
+                    packfix.ANSWERS["x"] = {"id": q["id"], "accept": [i["key"] for i in q["items"] if i["name"] in yes]}
+        packfix.time.sleep = sleep
+        return asked
+
+    def test_it_asks_first(self):
+        self.mod("hud", env="client")
+        self.mod("map", env="client")
+        self.mod("core")
+        self.mod("addon", needs=["core"])
+        fixer = self.fixer()
+        asked = self.asking(fixer, lambda q: {"Hud"} if len(q["items"]) > 1 else set())
+        fixer.remove_client_only()
+        self.assertEqual((self.left(), len(asked)), (["addon", "core", "map"], 1))
+        crash = "Suspected Mod: \n\tCore (core), Version: 1\n"
+        self.assertFalse(fixer.fix(crash))
+        self.assertEqual((self.left(), asked[1:]), (["addon", "core", "map"], ["Remove Core"]))
+        self.assertFalse(fixer.fix(crash))                # not again
+        self.assertEqual(len(asked), 2)
+        self.assertEqual([s for s in fixer.report["steps"] if "Skipped" in s],
+                         ["Skipped, as you wanted: Remove mods that a server has no use for (Map)", "Skipped, as you wanted: Remove Core"])
+        self.assertNotIn("question", fixer.rec)
+        self.assertEqual(packfix.ANSWERS, {})
+        # The hoster restarted: what was said no to still counts.
+        fixer.rec["packfix"], fixer.rec["resumed"] = json.loads(json.dumps(fixer.report)), True
+        again = packfix.Fixer(fixer.rec, None, None, lambda t: None, lambda: None, lambda: False)
+        self.assertEqual((again.denied, len(again.report["steps"])), (fixer.denied, len(fixer.report["steps"])))
+        # Switched over to automatic while it waits: it does the rest by itself.
+        fixer = self.fixer()
+        self.asking(fixer, lambda q: fixer.rec["spec"].update(ask=False))
+        self.assertTrue(fixer.fix(crash))
+        self.assertEqual(self.left(), ["map"])
+
+    def test_nothing_is_tried_without_a_yes(self):
+        for n in range(8):
+            self.mod(f"m{n}")
+        fixer, tried = self.try_out(lambda on: "m3" in on)
+        fixer.fix = lambda text: False
+        self.asking(fixer, lambda q: set())
+        self.assertFalse(fixer.repair())
+        self.assertEqual((len(tried), len(self.left())), (1, 8))
+        self.assertIn("skipped", fixer.report["summary"])
+        fixer, tried = self.try_out(lambda on: "m3" in on)
+        fixer.fix = lambda text: False
+        self.asking(fixer, lambda q: {i["name"] for i in q["items"]} if "trying" in q["text"] else set())
+        self.assertFalse(fixer.repair())
+        self.assertIn("you wanted to keep that", fixer.report["summary"])
+        self.assertEqual(len(self.left()), 8)
+
     def test_finding_it_by_halves(self):
         self.mod("lib")
         for n in range(60):
