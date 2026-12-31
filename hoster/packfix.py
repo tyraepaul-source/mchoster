@@ -22,6 +22,7 @@ import time
 import tomllib
 import urllib.parse
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import curseforge
@@ -32,9 +33,13 @@ import safefs
 MODS, OFF = "mods", "mods-disabled"
 MAX_STARTS = 25
 MAX_SECONDS = 2 * 3600
+SEARCH_SECONDS = 4 * 3600   # on top of that, for finding out by trying which mod it is
 START_TIMEOUT = 25 * 60     # big packs take many minutes the first time
 IDLE_SECONDS = 150          # a start that uses no CPU for this long waits for something that never comes
 IDLE_CPU = 20               # percent of one thread: being asked for its status costs a little
+SLOW_SECONDS = 240          # from then on, look every minute which mod the others wait for
+SAMPLE_SECONDS = 60
+SAMPLES = 5                 # one look proves nothing: it has to be the same mod nearly every time
 TICK_MS = 180_000           # big packs do a lot right after "Done", and Minecraft ends itself after 60 s of that
 FROZEN = 200                # how long it may take to answer after "Done"
 HANG_SECONDS = 25           # Forge often reports a fatal error and never exits
@@ -54,6 +59,10 @@ CLIENT_ONLY = {"optifine", "oculus", "iris", "embeddium", "rubidium", "sodium", 
 
 # Why a mod is off that can come back once the other one is there.
 LACKED = re.compile(r"^needs .*(?:missing from the pack|which was removed|from CurseForge by hand)$")
+
+
+# Off only while the others are tried without it.
+TRYING = "set aside for a moment, to find out which mod breaks the pack"
 
 
 class Stopped(Exception):
@@ -194,6 +203,17 @@ def by_hand(rec) -> list[dict]:
     return [w for w in waiting if w["sha1"] not in sums and w["file"].lower() not in names]
 
 
+def put_back_tried(rec):
+    """Mods that were set aside during a search go back in, whatever ended it."""
+    reasons, folder = (rec.get("packfix") or {}).get("reasons", {}), Path(rec["datadir"])
+    for f in [f for f, why in reasons.items() if why == TRYING]:
+        try:
+            safefs.move(folder, f"{OFF}/{f}", f"{MODS}/{f}")
+        except (safefs.FsError, OSError):
+            pass                       # someone was first
+        reasons.pop(f)
+
+
 def listing(rec) -> list[dict]:
     reasons = (rec.get("packfix") or {}).get("reasons", {})
     rows = []
@@ -242,6 +262,10 @@ FATAL = re.compile(
     r"|Exception in thread \"main\"|Could not execute entrypoint stage"
     r"|Failed to load datapacks, can't proceed")
 STUCK = "-- Stuck --\n"
+SLOW = "-- Slow --\n"         # followed by the file of the mod that holds up the rest
+ONE_THREAD = "-Dmax.bg.threads=1"     # Minecraft's own setting for what works in the background
+FREEZES = "makes the server freeze while it starts"
+_DUMP = re.compile(r"^(?:[\d-]+ [\d:]+\n)?[^\n]*Full thread dump.*?^JNI global refs[^\n]*\n?(?:\s*Heap\n(?: [^\n]*(?:\n|\Z))*)?", re.M | re.S)
 _JAR = re.compile(r"[~\[(/]([^\[\]()~/%!:\n]+?\.jar)")
 
 
@@ -322,10 +346,22 @@ class Evidence:
             found = [self.file_of(n) for n in re.findall(r"Errors in element ([\w.-]+):", self.text)]
         return list(dict.fromkeys(f for f in found if f))
 
+    def tangled(self) -> bool:
+        """Minecraft's own fault: mods bring buildings in an old format, and it converts those
+        while it makes the world. Two threads doing that can wait for each other forever, or
+        one ends with an error. Whether it happens is chance, and any mod can be in the picture."""
+        if not self.text.startswith(STUCK):
+            return False
+        return ("StructureTemplateManager" in self.text and "datafixers.types.Type.rewrite" in self.text
+                or "Exception generating new chunk" in self.text and
+                re.search(r"Requested chunk unavailable|Recursive update", self.text) is not None)
+
     # -- suspects, strongest evidence first
 
     def named(self) -> list[tuple[str, str]]:
         """Mods the loader itself blames."""
+        if self.text.startswith(SLOW):
+            return [(self.text.splitlines()[1], "it is so slow that the server takes forever to start")]
         out = []
         for part in re.split(r"^-- (?:MOD|Mod loading issue)", self.text, flags=re.M)[1:]:
             part = part.split("\n-- ")[0]
@@ -367,9 +403,45 @@ class Evidence:
                 if not f and (c := re.search(r"at (?:[^\s/(]*/+)*([\w.$]+)\.[\w$<>]+\(", line)):
                     owners = self.by_package.get(c[1].rsplit(".", 1)[0], ())
                     f = next(iter(owners)) if len(owners) == 1 else None
+                if not f and (n := re.search(r"\(([\w.-]+)@[^/()]*/", line)):
+                    f = self.file_of(n[1])          # Java names the mod itself
                 if f:
                     out.append((f, why))
         return _unique(out)
+
+    def holding(self) -> str | None:
+        """The mod that keeps the others waiting: its code has a lock that at least
+        two more of the threads that start the server want."""
+        for lock, n in Counter(re.findall(r"- waiting to lock <(0x\w+)>", self.text)).most_common():
+            if n < 2:
+                break
+            for block in self.text.split("\n\n"):
+                inside, has, outside = block.partition(f"- locked <{lock}>")
+                if not has:
+                    continue
+                frames = [x for x in [inside.rstrip().splitlines()[-1], *outside.splitlines()] if x.lstrip().startswith("at ")]
+                if found := self._first(frames):
+                    return found
+        return None
+
+    def busy(self) -> str | None:
+        """The mod whose own code is what's running, if there is just one."""
+        at_work = {self._first([x for x in b.splitlines() if x.lstrip().startswith("at ")])
+                   for b in self.text.split("\n\n") if "java.lang.Thread.State: RUNNABLE" in b}
+        return at_work.pop() if len(at_work) == 1 else None
+
+    def _first(self, frames) -> str | None:
+        """The mod that the first line belongs to, not counting what it uses of Java itself."""
+        first = next((x for x in frames if not re.search(r"at (?:java|javax|jdk|sun)\.", x)), "")
+        found = Evidence.traced(_Lines(self, first))
+        return found[0][0] if found else None
+
+
+class _Lines(Evidence):
+    """The same mods, for a few lines of the text."""
+    def __init__(self, whole, text):
+        self.__dict__.update(whole.__dict__)
+        self.text = text
 
 
 def _unique(rows):
@@ -384,9 +456,14 @@ def waiting(text) -> str:
     return "\n\n".join(b.strip("\n") for n in names for b in blocks if b.lstrip("\n").startswith(n))
 
 
+def uncaught(text) -> str:
+    """Errors that ended one of Minecraft's threads. What waits for that thread then waits forever."""
+    return "\n".join(re.findall(r"Caught exception in thread [^\n]*\n((?:[\w.$]+(?:Exception|Error)[^\n]*\n)(?:(?:\s+(?:at |\.\.\. )|Caused by: )[^\n]*\n?)*)", text))
+
+
 def _why(text) -> str:
     if text.startswith(STUCK):
-        return "makes the server freeze while it starts"
+        return FREEZES
     if re.search(r"invalid dist DEDICATED_SERVER|environment type SERVER|"
                  r"(?:NoClassDefFoundError|ClassNotFoundException): net[/.]minecraft[/.]client", text):
         return "needs the game client, so it can't run on a server"
@@ -418,6 +495,9 @@ class Fixer:
         self.known = None
         self.key, self.client = key, client
         self._listed, self._recognised, self.over = None, {}, False
+        self.good, self.found = None, []        # mods known to start together, and the ones a search removed
+        self.searching, self.chance = 0, False  # seconds spent on that
+        put_back_tried(rec)
 
     def say(self, text, step=False):
         self._say(text)
@@ -555,7 +635,8 @@ class Fixer:
         began = time.time()
         self.backend.launch(self.rec, ["--universe", SCRATCH] if scratch else [])
         bad_since = answered = done = idle = None
-        stuck, looked = False, began
+        stuck, looked, mods, seen = False, began, None, []
+        sampled = began + SLOW_SECONDS - SAMPLE_SECONDS
         while True:
             if self.cancelled():
                 raise Stopped
@@ -590,6 +671,17 @@ class Fixer:
                 looked = time.time()
                 cpu = (self.backend.stats([self.rec["id"]]).get(self.rec["id"]) or {}).get("cpu_pct")
                 idle = (idle or looked) if cpu is not None and cpu < IDLE_CPU else None
+            if done is None and not idle and not bad_since and time.time() - sampled > SAMPLE_SECONDS:
+                sampled = time.time()
+                self.backend.threads(self.rec)
+                time.sleep(2)
+                mods = mods or scan(self.dir)
+                now = Evidence(waiting("\n".join(self.backend.tail(self.rec, 3000))), mods)
+                seen.append(now.holding() or now.busy())
+                often, n = Counter(seen[-SAMPLES:]).most_common(1)[0]
+                if often and n >= SAMPLES - 1:
+                    self.backend.kill(self.rec)
+                    return False, f"{SLOW}{often}\n"
             stuck = idle and time.time() - idle > IDLE_SECONDS or time.time() - began > START_TIMEOUT
             if stuck:
                 self._say("It got stuck. Looking for what it waits for")
@@ -601,9 +693,12 @@ class Fixer:
         if state and state.get("oom") or "java.lang.OutOfMemoryError" in text:
             raise presets.InstallError("The server ran out of memory while starting. Give it more "
                                        "RAM; removing mods is not the answer.")
+        if stuck and not idle and time.time() - began > START_TIMEOUT:
+            # Busy all the time. Who happens to be at work right now has nothing to do with it.
+            return False, STUCK
         if stuck and (asleep := waiting(text)):
-            return False, STUCK + asleep
-        return False, self.crash_report(began) + "\n-- Console --\n" + text
+            return False, STUCK + asleep + "\n\n" + uncaught(_DUMP.sub("", text))
+        return False, self.crash_report(began) + "\n-- Console --\n" + _DUMP.sub("", text)
 
     def crash_report(self, since) -> str:
         try:
@@ -624,6 +719,8 @@ class Fixer:
         if settings.get("max-tick-time", "60000") == "60000":       # else somebody chose it
             presets.set_properties(self.dir, {"max-tick-time": TICK_MS})
             self.say("Gave slow mods more time: the server may be busy for 3 minutes at once before it counts as frozen", step=True)
+        if FREEZES in self.report["reasons"].values():       # blamed by a version that didn't know better, perhaps
+            self.one_thread()
         try:
             safefs.listdir(self.dir, level)
             scratch = True
@@ -635,6 +732,12 @@ class Fixer:
                 self.say(f"Test start {n}" + (" (this can take several minutes)" if n == 1 else ""))
                 up, text = self.start_once(scratch)
                 if up:
+                    if len(self.found) > 1:
+                        self.backend.kill(self.rec)
+                        self._drop(SCRATCH if scratch else level)
+                        self.spare()
+                        if not scratch and leave_running:
+                            self.backend.launch(self.rec)
                     if scratch or not leave_running:
                         self.backend.stop(self.rec)
                         self._drop(SCRATCH)
@@ -644,10 +747,19 @@ class Fixer:
                     return True
                 # Half-made by a failed start of ours: nothing was here before.
                 self._drop(SCRATCH if scratch else level)
-                if time.time() - began > MAX_SECONDS:
+                if time.time() - began - self.searching > MAX_SECONDS:
                     self.finish(False, "Gave up after two hours. The steps so far are kept.")
                     return False
                 if not self.fix(text):
+                    if (found := self.search()) is True:
+                        continue
+                    if found:
+                        self.finish(False, found)
+                        return False
+                    if text == STUCK:
+                        self.finish(False, f"The server is still busy starting after {START_TIMEOUT // 60} minutes, and no single "
+                                    "mod is to blame for that. More CPU threads may help, or fewer mods.")
+                        return False
                     self.finish(False, "The server still doesn't start, and the crash doesn't point to "
                                 "a mod I can safely change. The console has the full error.")
                     return False
@@ -689,6 +801,8 @@ class Fixer:
                 changed = True
         if changed:
             return True
+        if ev.tangled() and self.one_thread():
+            return True
         for a, b in ev.conflicts():
             if a in mods and b in mods:
                 if self.update(b, f"conflicts with {title(a, mods[a])}", mods) \
@@ -726,6 +840,133 @@ class Fixer:
             self.say("It got stuck, and no mod is to blame for sure. Trying the same again", step=True)
             return True
         return False
+
+    # -- when nothing points to a mod: try with fewer of them
+
+    def in_order(self, mods) -> list[list[str]]:
+        """The mods, each after the ones it needs, so that the first so many always work on
+        their own. Mods that need each other stay together. Those known to be fine come first."""
+        by = {x.lower(): f for f, d in mods.items() for x in (*d["provides"], *(m["id"] for m in d["mods"]))}
+        needs = {f: {by[r.lower()] for r in d["requires"] if r.lower() in by} - {f} for f, d in mods.items()}
+        reach = {}
+        for f in mods:
+            seen, queue = set(), [f]
+            while queue:
+                for g in needs[queue.pop()] - seen:
+                    seen.add(g)
+                    queue.append(g)
+            reach[f] = seen
+        out, placed = [], set()
+        for f in sorted(mods, key=lambda f: (f not in (self.good or ()), len(reach[f]), f)):
+            # What it needs reaches less than it does, so that goes first.
+            for g in sorted({f, *reach[f]} - placed, key=lambda g: (len(reach[g]), g)):
+                if g not in placed:
+                    unit = sorted({g} | {h for h in reach[g] if g in reach[h]})
+                    placed.update(unit)
+                    out.append(unit)
+        return out
+
+    def only(self, units) -> bool:
+        """Whether the server starts with just these mods."""
+        want, reasons = {f for u in units for f in u}, self.report["reasons"]
+        for f in [f for f, why in reasons.items() if why == TRYING and f in want]:
+            safefs.move(self.dir, f"{OFF}/{f}", f"{MODS}/{f}")
+            reasons.pop(f)
+        for f in [f for f in scan(self.dir) if f not in want]:
+            reasons[f] = TRYING                 # written down first: this may be interrupted
+            self.save()
+            safefs.move(self.dir, f"{MODS}/{f}", f"{OFF}/{f}")
+        try:
+            for _ in range(2):
+                up, text = self.start_once(True)
+                self._drop(SCRATCH)
+                if up or not (Evidence(text, {}).tangled() and self.one_thread(back=False)):
+                    break
+            return up
+        finally:
+            self.backend.kill(self.rec)
+            self._drop(SCRATCH)
+
+    def search(self):
+        """Find one mod that keeps the server from starting, by halves: if it starts with the first
+        half, the mod is in the other one. True: removed it. Text: why there is no use going on."""
+        began, mods = time.time(), scan(self.dir)
+        if not mods:
+            return None
+        units, left = self.in_order(mods), lambda: SEARCH_SECONDS - self.searching - (time.time() - began)
+        try:
+            if self.good is None:
+                self.say("Nothing points to one mod, so finding out by trying: first without any mods", step=True)
+                if not self.only([]):
+                    return "The server doesn't start without any mods either, so they are not the problem. The console has the full error."
+                self.good = set()
+            low, high = next((i for i, u in enumerate(units) if not self.good.issuperset(u)), len(units) - 1), len(units)
+            while high - low > 1:
+                if left() < 0:
+                    return "Trying which mod it is took too long, so all of them are back. The steps before that are kept."
+                middle = (low + high) // 2
+                self.say(f"Trying {sum(map(len, units[:middle]))} of the {len(mods)} mods, "
+                         f"{(high - low - 1).bit_length()} more {'try' if high - low == 2 else 'tries'} to go")
+                if self.only(units[:middle]):
+                    low, self.good = middle, {f for u in units[:middle] for f in u}
+                else:
+                    high = middle
+            unit = units[low]
+            names = " and ".join(title(f, mods[f]) for f in unit)
+            self.say(f"It looks like {names}. Making sure")
+            if self.only(units[:high]):
+                if self.chance:
+                    return f"The server starts at one time and not at another with the same mods. {names} may have to do with it."
+                self.chance = True
+                self.say(f"With {names} it did start this time, so it is a matter of chance. Trying the whole pack again", step=True)
+                return True
+        finally:
+            put_back_tried(self.rec)
+            self.searching += time.time() - began
+            self.save()
+        why = "found by trying: the pack starts up to this mod, and not with it"
+        for f in unit:
+            mods = scan(self.dir)
+            if f in mods and not self.update(f, why, mods):
+                self.disable(f, why, mods)
+                self.found.append(f)
+        return True
+
+    def spare(self):
+        """Several mods were removed by trying. Maybe one of them did no harm by itself."""
+        for f in self.found[:-1]:
+            off = scan(self.dir, OFF)
+            if f not in off:
+                continue
+            why, name = self.report["reasons"].get(f), title(f, off[f])
+            self.say(f"Trying whether {name} can stay after all")
+            self.enable(f, name, "to see if it works without the others that were removed")
+            self.complete()
+            up = False
+            try:
+                up = self.only([[g] for g in scan(self.dir)])
+            finally:
+                if not up:
+                    self.disable(f, why, scan(self.dir))
+
+    def one_thread(self, back=True) -> bool:
+        """Keep Minecraft from waiting for itself while it makes the world, see tangled()."""
+        spec = self.rec["spec"]
+        if ONE_THREAD in spec.get("flags", []):
+            return False
+        spec["flags"] = [*spec.get("flags", []), ONE_THREAD]
+        self.say("New parts of the world are now made by one thread: with several, Minecraft can lock up on "
+                 "buildings from older versions, which this pack has", step=True)
+        if not back:
+            return True
+        # Those that were blamed for that get another chance.
+        on = scan(self.dir)
+        have = {m["id"].lower() for d in on.values() for m in d["mods"]}
+        for f, d in scan(self.dir, OFF).items():
+            if self.report["reasons"].get(f) == FREEZES and f not in on and not {m["id"].lower() for m in d["mods"]} & have:
+                self.enable(f, title(f, d), "it may not have been to blame")
+        self.complete()
+        return True
 
     def update(self, file, why, mods) -> bool:
         """Swap a troublesome mod for its newest version, once per mod."""

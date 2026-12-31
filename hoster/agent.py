@@ -1274,6 +1274,8 @@ def settle(fixer, swaps, say) -> list:
                 BACKEND.stop(fixer.rec)
                 return kept
             fixer._drop(packfix.SCRATCH)
+            if packfix.Evidence(text, {}).tangled() and fixer.one_thread(back=False):
+                continue
             bad = packs.suspects(text, packfix.scan(fixer.dir), left)
             if not bad:
                 break
@@ -1641,6 +1643,7 @@ def resume():
         elif rec["status"] == "fixing":
             BACKEND.kill(rec)
             if rec.get("packfix"):
+                packfix.put_back_tried(rec)
                 rec["packfix"].update(state="stuck", summary="The hoster restarted during the fix.")
             update(rec, status="stopped", phase=None,
                    error="The hoster restarted while fixing the pack. Run it again from Mods.")

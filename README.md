@@ -372,8 +372,15 @@ hoster:
    out along with whatever depends on it. Then it tries again, up to 25 times.
    Missing mods come from CurseForge if you set an API key for it, else from Modrinth.
 
+If the error doesn't point to a mod, the hoster finds out **by trying**: it starts the server without any mods, then with
+half of them, then with half of what is left, and so on, always together with the mods they need. Of 160 mods, that finds the
+broken one in about 10 starts. It repeats that if there are more. This can take a few hours for a big pack. **Stop**
+ends it, and puts back what was only set aside for trying.
+
 A start that hangs counts as a failure too: the hoster looks at what the server waits for, and
-which mod is behind it. Packs get 3 minutes instead of 1 before Minecraft calls itself frozen,
+which mod is behind it. After 4 minutes it also looks once a minute for a mod that is so slow that it holds up all others.
+Some packs make Minecraft wait for itself while it makes the world, by chance. Those get one thread for that instead of several,
+so exploring new land is a bit slower, and no mod has to go. Packs get 3 minutes instead of 1 before Minecraft calls itself frozen,
 because big ones do a lot right after they start.
 
 Some authors only allow downloads from CurseForge's own site. mchoster respects that. It takes the same

@@ -276,6 +276,180 @@ class PackFix(unittest.TestCase):
         self.assertTrue(fixer.fix(packfix.STUCK))        # nobody to blame: once more, and then no more
         self.assertFalse(fixer.fix(packfix.STUCK))
 
+    def test_a_mod_the_others_wait_for(self):
+        """From a real pack: a mod looked up every name under one lock, so starting took over 25 minutes."""
+        self.mod("aztecs_core", classes=["dev.aztec.Aliases"])
+        self.mod("pots", needs=["aztecs_core"])
+        self.mod("busy", classes=["org.busy.Work"])
+        self.mod("addon", needs=["busy"])
+
+        def dump(holder):
+            wait = "".join(f'"Worker-Main-{n}" #1\n   java.lang.Thread.State: BLOCKED (on object monitor)\n'
+                           "\tat dev.aztec.Aliases.resolve(aztecs_core@1.3.0/Aliases.java:52)\n"
+                           "\t- waiting to lock <0x01> (a java.lang.Class)\n\n" for n in (1, 2))
+            return ("2026-12-31 08:48:55\nFull thread dump OpenJDK\n\n" + wait * holder +
+                    '"Worker-Main-3" #1\n   java.lang.Thread.State: RUNNABLE\n\tat java.util.regex.Matcher.match(java.base@25/X)\n' +
+                    ("\tat dev.aztec.Aliases.resolve(aztecs_core@1.3.0/Aliases.java:52)\n\t- locked <0x01> (a java.lang.Class)\n" if holder else "\tat net.minecraft.Loader.load(minecraft@1/L.java:1)\n") +
+                    "\tat org.busy.Work.run(busy@1/Work.java:1)\n\nJNI global refs: 17, weak refs: 45\n\nHeap\n garbage\n  space\n")
+        clock, log, asked = [0], [], []
+
+        class Backend:
+            slow = True
+
+            def server_port(self, rec):
+                return 25565
+
+            def launch(self, rec, args):
+                clock[0] = 0
+                log[:] = ["loading"]
+                asked.append("launch")
+
+            def kill(self, rec):
+                asked.append("kill")
+
+            def states(self):
+                return {"x": {"running": clock[0] < 5000, "oom": False}}
+
+            def stats(self, ids):
+                return {"x": {"cpu_pct": 100}}
+
+            def tail(self, rec, n):
+                return "\n".join(log).splitlines()[-n:]
+
+            def threads(self, rec):
+                asked.append("threads")
+                log.append(dump(self.slow))
+        for name, new in (("sleep", lambda n: clock.__setitem__(0, clock[0] + n)), ("time", lambda: clock[0])):
+            self.addCleanup(setattr, packfix.time, name, getattr(packfix.time, name))
+            setattr(packfix.time, name, new)
+        fixer = self.fixer()
+        fixer.backend, fixer.ping = Backend(), lambda port: False
+        up, text = fixer.start_once(True)
+        self.assertEqual((up, text), (False, packfix.SLOW + "aztecs_core.jar\n"))
+        self.assertLess(clock[0], 600)
+        self.assertTrue(fixer.fix(text))
+        self.assertEqual(self.left(), ["addon", "busy"])
+        self.assertIn("takes forever to start", fixer.report["reasons"]["aztecs_core.jar"])
+        # Slow, with Minecraft itself at work: nobody is blamed.
+        Backend.slow = False
+        self.assertEqual(fixer.start_once(True), (False, packfix.STUCK))
+        self.assertGreater(clock[0], packfix.START_TIMEOUT)
+        # One thread only, and always the same mod at work.
+        Backend.threads = lambda self, rec: log.append(
+            'Full thread dump\n\n"main" #3\n   java.lang.Thread.State: TIMED_WAITING (parking)\n\tat net.minecraft.Main.main(minecraft@1/M.java:1)\n\n'
+            '"Worker-Main-1" #1\n   java.lang.Thread.State: RUNNABLE\n\tat java.util.regex.Matcher.match(java.base@25/X)\n'
+            "\tat org.busy.Work.run(busy@1/Work.java:1)\n\nJNI global refs: 1\n")
+        self.assertEqual(fixer.start_once(True), (False, packfix.SLOW + "busy.jar\n"))
+        # A crash after such looks is read without them.
+        self.assertEqual(packfix._DUMP.sub("", "a\n" + dump(True) + "b\n" + dump(False) + "c"), "a\nb\nc")
+
+    def test_minecraft_waits_for_itself(self):
+        """From a real pack: hangs by chance while it makes the world, with whatever mod in the picture."""
+        self.mod("core", classes=["org.core.Loader"])
+        self.mod("addon", needs=["core"])
+        hang = (packfix.STUCK + '"Worker-Main-1" #9\n\tat java.util.concurrent.CompletableFuture.join(java.base@25/X)\n'
+                "\tat com.mojang.datafixers.types.Type.rewrite(datafixerupper@11/Type.java:196)\n"
+                "\tat net.minecraft.StructureTemplateManager.redirect$core$bal000$core$load(minecraft@26.4.1/S.java)\n")
+        error = packfix.uncaught("x\n[08:54:46] [Worker-Main-3/ERROR] [minecraft/Util]: Caught exception in thread Thread[#104]\n"
+                                 "net.minecraft.ReportedException: Exception generating new chunk\n\tat net.minecraft.ChunkMap.applyStep(ChunkMap.java:642)\n"
+                                 "Caused by: java.lang.IllegalStateException: Requested chunk unavailable during world generation\n\t... 18 more\n[08] next\n")
+        self.assertTrue(error.rstrip().endswith("18 more"), error)
+        self.assertTrue(packfix.Evidence(packfix.STUCK + error, {}).tangled())
+        fixer = self.fixer()
+        shared = fixer.rec["spec"]["flags"] = ["-Xa"]
+        self.assertTrue(fixer.fix(hang))
+        self.assertEqual((self.left(), fixer.rec["spec"]["flags"], shared), (["addon", "core"], ["-Xa", packfix.ONE_THREAD], ["-Xa"]))
+        self.assertTrue(fixer.fix(hang))                 # still, with one thread: then it is the mod
+        self.assertEqual(self.left(), [])
+        self.assertEqual(fixer.report["reasons"]["core.jar"], packfix.FREEZES)
+        # What was removed before anybody knew comes back, with what needs it.
+        fixer.rec["spec"]["flags"] = []
+        self.assertTrue(fixer.one_thread())
+        self.assertEqual(self.left(), ["addon", "core"])
+
+    def try_out(self, broken, chance=()):
+        """A fixer whose server starts if `broken(mods that are on)` says no. Keeps what it tried."""
+        fixer, tried = self.fixer(), []
+        (self.dir / "server.properties").write_text("max-tick-time=1\n")
+
+        class Backend:
+            def kill(self, rec): pass
+            def stop(self, rec): pass
+            def launch(self, rec, extra=()): pass
+
+        def start(scratch):
+            on = set(self.left())
+            for f, d in packfix.scan(self.dir).items():
+                self.assertLessEqual(set(d["requires"]), on | {"fabricloader"}, f"{f} without what it needs")
+            tried.append(on)
+            return (True, "") if not broken(on) or len(tried) in chance else (False, "no idea")
+        fixer.backend, fixer.start_once = Backend(), start
+        return fixer, tried
+
+    def test_finding_it_by_halves(self):
+        self.mod("lib")
+        for n in range(60):
+            self.mod(f"m{n:02}", needs=["lib"] if n % 2 else [f"m{n - 1:02}"] if n else [])
+        everything = set(self.left())
+        fixer, tried = self.try_out(lambda on: "m37" in on)
+        self.assertTrue(fixer.repair())
+        self.assertEqual(everything - set(self.left()), {"m37", "m38"})      # m38 needs it
+        self.assertIn("found by trying", fixer.report["reasons"]["m37.jar"])
+        self.assertLess(len(tried), 12)
+        self.assertNotIn(packfix.TRYING, fixer.report["reasons"].values())
+
+    def test_several_that_break_it(self):
+        for n in range(40):
+            self.mod(f"m{n:02}")
+        everything = set(self.left())
+        fixer, tried = self.try_out(lambda on: "m05" in on or "m30" in on or {"m11", "m12"} <= on)
+        self.assertTrue(fixer.repair())
+        self.assertEqual(everything - set(self.left()), {"m05", "m12", "m30"})
+        self.assertLess(len(tried), 30)
+
+    def test_mods_that_need_each_other(self):
+        self.mod("a", needs=["b"])
+        self.mod("b", needs=["a"])
+        self.mod("c", needs=["a"])
+        self.mod("d")
+        fixer, _ = self.try_out(lambda on: "b" in on)
+        self.assertEqual([u for u in fixer.in_order(packfix.scan(self.dir))], [["d.jar"], ["a.jar", "b.jar"], ["c.jar"]])
+        self.assertTrue(fixer.repair())
+        self.assertEqual(self.left(), ["d"])
+
+    def test_when_trying_does_not_help(self):
+        for n in range(8):
+            self.mod(f"m{n}")
+        fixer, tried = self.try_out(lambda on: True)          # not a mod
+        self.assertFalse(fixer.repair())
+        self.assertIn("without any mods", fixer.report["summary"])
+        self.assertEqual((len(self.left()), len(tried)), (8, 2))
+        # By chance: it does start when making sure.
+        fixer, tried = self.try_out(lambda on: "m3" in on, chance=(6,))
+        self.assertTrue(fixer.repair())
+        self.assertEqual(self.left(), ["m0", "m1", "m2", "m4", "m5", "m6", "m7"])
+        self.assertTrue(any("chance" in s for s in fixer.report["steps"]), fixer.report["steps"])
+
+    def test_trying_is_interrupted(self):
+        for n in range(8):
+            self.mod(f"m{n}")
+        fixer, tried = self.try_out(lambda on: "m3" in on)
+        start = fixer.start_once
+
+        def stop(scratch):
+            if len(tried) == 3:
+                raise packfix.Stopped
+            return start(scratch)
+        fixer.start_once = stop
+        with self.assertRaises(packfix.Stopped):
+            fixer.repair()
+        self.assertEqual(len(self.left()), 8)
+        # The hoster ended: the next one puts them back.
+        fixer.report["reasons"]["m1.jar"] = packfix.TRYING
+        (self.dir / "mods" / "m1.jar").rename(self.dir / "mods-disabled" / "m1.jar")
+        packfix.put_back_tried(fixer.rec)
+        self.assertEqual((len(self.left()), fixer.report["reasons"]), (8, {}))
+
     def test_stopping_it(self):
         self.mod("lib")
         fixer = self.fixer()

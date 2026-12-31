@@ -33,7 +33,7 @@ FOLDER = ".mchoster-backup"
 SOFTWARE = {"libraries", "versions", "cache", "server.jar", "fabric-server-launch.jar", "bedrock_server", "definitions"}
 TEXT = re.compile(r"[\w.+\-]{1,64}")
 LAUNCH = re.compile(r"@libraries/(?!.*\.\./)[\w.+/\-]{1,300}\.txt|[\w.+\-]{1,200}\.jar")
-FLAG = re.compile(r"-XX:[+-]?\w+(=\w+)?")
+FLAG = re.compile(r"-XX:[+-]?\w+(=\w+)?|-Dmax\.bg\.threads=1")
 PACK = {"source": 20, "project": 100, "version": 100, "name": 300, "version_name": 300, "url": 2000, "manifest_url": 2000, "mods_from": 20}
 MOST = 64 << 20
 
