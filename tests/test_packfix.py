@@ -70,8 +70,10 @@ class PackFix(unittest.TestCase):
         self.mod("lib", env="client")
         self.mod("content", needs=["lib", "minecraft"])
         self.mod("addon", needs=["hud"], env="client")
-        self.fixer().remove_client_only()
+        fixer = self.fixer()
+        fixer.remove_client_only()
         self.assertEqual(self.left(), ["content", "lib"])
+        self.assertIn("client-only", fixer.report["reasons"]["addon.jar"], "and not only that it needs the other")
         self.assertEqual(len(list((self.dir / "mods-disabled").iterdir())), 2)  # kept, not deleted
 
     def test_newest_duplicate_stays(self):

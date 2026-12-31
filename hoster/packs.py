@@ -24,6 +24,7 @@ The players' pack is the one the server's pack was made for, with its mods broug
 with the server's.
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -728,7 +729,7 @@ def _base_pack(rec, key) -> Path | None:
 def client_state(rec) -> dict:
     """`sign` changes whenever the players' pack would come out differently."""
     reasons = (rec.get("packfix") or {}).get("reasons", {})
-    text = json.dumps([1, rec["spec"]["version"], rec["spec"].get("loader_version"), str(client_file(rec)),
+    text = json.dumps([2, rec["spec"]["version"], rec["spec"].get("loader_version"), str(client_file(rec)),
                        sorted((folder, f, d["sha1"], reasons.get(f) if folder == OFF else None) for folder, f, d in jars(rec))])
     sign = hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
     pack = rec["spec"].get("modpack") or {}
@@ -781,9 +782,10 @@ def _project(url) -> str | None:
     return m[1] if m else None
 
 
-def players_mods(rec, entries, known, remembered) -> tuple[list, list]:
+def players_mods(rec, entries, known, remembered, needs=lambda entries: {}) -> tuple[list, list]:
     """Bring a pack's mods in line with the server's.
     entries: [{"file", "sha1", "project", ...}] of the original pack.
+    What is off because it broke the server is left out, and so is what can't load without it.
     Returns (the entries that stay as they are, the server's jars to add as [(folder, file, d)])."""
     reasons = (rec.get("packfix") or {}).get("reasons", {})
     have = jars(rec)
@@ -798,7 +800,7 @@ def players_mods(rec, entries, known, remembered) -> tuple[list, list]:
                      lambda f, d: f == e["file"]):
             if hit := next(((f, d) for f, d in rows if same(f, d)), None):
                 return hit
-    stay, covered = [], set()
+    stay, covered, extras, gone = [], set(), [], []
     for e in entries:
         if hit := match(e, MODS):
             if hit[1]["sha1"] == e.get("sha1"):
@@ -807,14 +809,64 @@ def players_mods(rec, entries, known, remembered) -> tuple[list, list]:
             continue                                 # else the server's version takes its place below
         if hit := match(e, OFF):
             if hit[1]["client"] or CLIENT_REASON.search(reasons.get(hit[0], "")):
-                stay.append(e)
+                extras.append((e, hit[1]))
+            else:
+                gone.append((e, hit[1]))
             continue
         if e.get("sha1") in came or e["file"] in names:
             continue                                 # was installed, and somebody deleted it since
-        stay.append(e)                               # never was on the server: for players only
+        extras.append((e, None))                     # never was on the server: for players only
     add = [(folder, f, d) for folder, f, d in have if folder == MODS and f not in covered and not d["server"]
            and (known.get(d["sha1"], {}).get("modrinth") or {}).get("client") != "unsupported"]
-    return stay, add
+    if gone:
+        files = covered | {f for _, f, _ in add}
+        extras = _loadable(extras, gone, [d for folder, f, d in have if folder == MODS and f in files], known, needs)
+    return stay + [e for e, _ in extras], add
+
+
+def _loadable(extras, gone, there, known, needs) -> list:
+    """Players' extras [(entry, d or None)] without those that need a mod that is gone."""
+    def named(d):
+        return {x.lower() for x in (*d["provides"], *(m["id"] for m in d["mods"]))} if d else set()
+
+    def projects(d):
+        return {(on, str(k["project"])) for on, k in known.get(d["sha1"], {}).items() if k and k.get("project")}
+
+    def marks(e, d):
+        return named(d) | ({(e["on"], str(e["project"]))} if e.get("project") else set())
+    wants = needs([e for e, d in extras if not d])
+    wants = [{x.lower() for x in d["requires"]} if d else wants.get(id(e), set()) for e, d in extras]
+    lost, left = set().union(*(marks(e, d) for e, d in gone)), list(zip(extras, wants))
+    base = set().union(*(named(d) | projects(d) for d in there))
+    while True:
+        have = base.union(*(marks(e, d) for (e, d), _ in left))
+        out = [x for x in left if x[1] & lost - have]
+        if not out:
+            return [x for x, _ in left]
+        lost = lost.union(*(marks(e, d) for (e, d), _ in out))
+        left = [x for x in left if x not in out]
+
+
+def _needs(entries, src, about) -> dict:
+    """{id(entry): what it can't load without}, for mods that never were on the server."""
+    out, ask = {}, {}
+    for e in entries:
+        if "inside" in e:
+            try:
+                out[id(e)] = {x.lower() for x in packfix._describe(io.BytesIO(src.read(e["inside"])))["requires"]}
+            except (zipfile.BadZipFile, RuntimeError, OSError):
+                pass
+        elif e["on"] == "curseforge":
+            deps = (about.get(e["entry"]["fileID"]) or {}).get("dependencies") or []
+            out[id(e)] = {("curseforge", str(x["modId"])) for x in deps if x.get("relationType") == 3}
+        elif e.get("sha1"):
+            ask[e["sha1"]] = e
+    found = packfix._ask("/version_files", {"hashes": list(ask), "algorithm": "sha1"}) if ask else None
+    for sha1, version in (found or {}).items():
+        if sha1 in ask:
+            out[id(ask[sha1])] = {("modrinth", str(x["project_id"])) for x in version.get("dependencies") or []
+                                  if x.get("dependency_type") == "required" and x.get("project_id")}
+    return out
 
 
 def _write_client(rec, base: Path | None, kind, body, dest: Path):
@@ -828,7 +880,7 @@ def _write_client(rec, base: Path | None, kind, body, dest: Path):
         index = json.loads(src.read("modrinth.index.json" if kind == "modrinth" else "manifest.json")) if src else {}
         own = [("overrides/", "overrides/"), ("client-overrides/", "client-overrides/")] if kind == "modrinth" else \
             [((index.get("overrides") or "overrides").rstrip("/") + "/", "overrides/")]
-        entries, others = [], []
+        entries, others, about = [], [], {}
         if kind == "modrinth":
             for f in index.get("files") or []:
                 if is_mod(f["path"]):
@@ -837,7 +889,7 @@ def _write_client(rec, base: Path | None, kind, body, dest: Path):
                 elif (f.get("env") or {}).get("client") != "unsupported":
                     others.append(f)
         elif index.get("files"):
-            about, wanted = {}, [f["fileID"] for f in index["files"]]
+            wanted = [f["fileID"] for f in index["files"]]
             for i in range(0, len(wanted) if key else 0, 200):
                 about.update({f["id"]: f for f in presets._json(
                     "https://api.curseforge.com/v1/mods/files", {"x-api-key": key, "Content-Type": "application/json"},
@@ -855,7 +907,7 @@ def _write_client(rec, base: Path | None, kind, body, dest: Path):
                 if info.filename.startswith(old) and is_mod(info.filename[len(old):]):
                     entries.append({"file": info.filename.rsplit("/", 1)[1], "on": kind, "project": None, "inside": info.filename,
                                     "to": new + info.filename[len(old):], "sha1": hashlib.sha1(src.read(info)).hexdigest()})
-        stay, add = players_mods(rec, entries, known, remembered)
+        stay, add = players_mods(rec, entries, known, remembered, lambda some: _needs(some, src, about))
         files, inside = others + [e["entry"] for e in stay if "entry" in e], []
         for folder, f, d in add:
             k = known.get(d["sha1"]) or {}

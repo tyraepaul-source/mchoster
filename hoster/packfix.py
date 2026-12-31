@@ -583,15 +583,16 @@ class Fixer:
                     queue.append(f)
         return out
 
-    def disable(self, file, reason, mods, cascade=True, sure=False) -> bool:
-        """`sure`: somebody agreed to it already. False: they didn't want it."""
+    def disable(self, file, reason, mods, cascade=True, sure=False, own=None) -> bool:
+        """`sure`: somebody agreed to it already. `own`: {file: reason} of those that would go anyway.
+        False: they didn't want it."""
         name = title(file, mods[file])
         names = [file, *(self.needed_by(file, mods) if cascade else [])]
         also = ", ".join(title(f, mods[f]) for f in names[1:])
         if not sure and not self.one(("off", file), f"Remove {name}", reason[:1].upper() + reason[1:] + "." + (f" These need it and go too: {also}." if also else "")):
             return False
         for f in names:
-            why = reason if f == file else f"needs {name}, which was removed"
+            why = reason if f == file else (own or {}).get(f) or f"needs {name}, which was removed"
             safefs.move(self.dir, f"{MODS}/{f}", f"{OFF}/{f}")
             self.report["reasons"][f] = why
             self.say(f"Removed {title(f, mods[f])}: {why}", step=True)
@@ -691,7 +692,7 @@ class Fixer:
                           {("off", f): (title(f, mods[f]), why) for f, why in flagged.items()})
         for f in flagged:
             if ("off", f) in yes and f in mods:
-                self.disable(f, flagged[f], mods, sure=True)
+                self.disable(f, flagged[f], mods, sure=True, own=flagged)
         if not self.report["steps"]:
             self.say("No client-only mods found", step=True)
 

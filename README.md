@@ -444,7 +444,8 @@ version, or another loader, use **Settings > Modpack**.
 
 **Modpack for players** is a file they import in the CurseForge app, the Modrinth App or Prism Launcher to get
 exactly the server's mods. It is the pack's own version for players, with its mods brought in line with the
-server's. **Settings > Public page** can offer it to everyone with the link. Mods that the launcher can't download
+server's. Mods that are off because they broke the server are left out of it, along with players' extras that
+need them. Client-only ones stay in. **Settings > Public page** can offer it to everyone with the link. Mods that the launcher can't download
 itself are put in the file. Packs you uploaded as a server pack don't have extras for players in them,
 and a server moved to another hoster loses those of an uploaded pack.
 

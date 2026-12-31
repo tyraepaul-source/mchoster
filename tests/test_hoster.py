@@ -1400,6 +1400,42 @@ class PackUpdates(Capacity):
         self.jar(self.base / "mods", "more")
         self.assertEqual(packs.client_state(self.rec)["ready"], {})
 
+    def test_players_do_not_get_what_broke_the_server(self):
+        off = self.base / "mods-disabled"
+        self.jar(self.base / "mods", "works")
+        made = {n: self.jar(off, n, depends={x: "*" for x in needs}) for n, needs in {
+            "broken": [], "hud": ["works"], "skin": ["broken"], "skinner": ["skin"]}.items()}
+        inside = self.jar(Path(self.tmp.name, "x"), "extra", depends={"broken": "*"}, environment="client")
+        self.rec["packfix"] = {"reasons": {"broken-1.0.0.jar": "it crashed: kaboom", **{
+            f"{n}-1.0.0.jar": "client-only, according to Modrinth" for n in ("hud", "skin", "skinner")}}}
+        sha = lambda p: packfix.hashlib.sha1(p.read_bytes()).hexdigest()
+        entry = lambda file, sha1, project: {"path": f"mods/{file}", "hashes": {"sha1": sha1, "sha512": "x"}, "fileSize": 1,
+                                             "downloads": [f"https://cdn.modrinth.com/data/{project}/versions/1/x"]}
+        packs.client_file(self.rec).parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(packs.client_file(self.rec), "w") as z:
+            z.writestr("modrinth.index.json", json.dumps({"files": [
+                *(entry(p.name, sha(p), n.upper()) for n, p in made.items()), entry("map.jar", "m", "MAP"), entry("mapplus.jar", "mp", "PLUS")]}))
+            z.write(inside, "client-overrides/mods/extra.jar")
+        self.addCleanup(setattr, packfix, "_ask", packfix._ask)
+        asked = []
+
+        def ask(path, body=None):
+            asked.append(sorted(body["hashes"]))
+            need = lambda p, kind="required": {"dependencies": [{"project_id": p, "dependency_type": kind}]}
+            return {"m": need("BROKEN", "optional"), "mp": need("BROKEN")}
+        packfix._ask = ask
+
+        def got():
+            state = packs.build_client(self.rec, {"known": {}, "kind": "modrinth"})
+            fh, _ = packs.open_client(self.rec, state["sign"], "modrinth")
+            with fh, zipfile.ZipFile(fh) as z:
+                return sorted([f["path"][5:] for f in json.loads(z.read("modrinth.index.json"))["files"]]
+                              + [n.rsplit("/", 1)[1] for n in z.namelist() if n.endswith(".jar")])
+        self.assertEqual(got(), ["hud-1.0.0.jar", "map.jar", "works-1.0.0.jar"])
+        self.assertEqual(asked, [["m", "mp"]])
+        made["broken"].rename(self.base / "mods" / made["broken"].name)      # switched back on
+        self.assertEqual(len(got()), 8, "and with it everything that needs it")
+
     def test_curseforges_number(self):
         self.assertEqual(fingerprint.murmur2(b"hello world"), fingerprint.murmur2(b"hel lo\r\n\two rld"))
         self.assertEqual(fingerprint.murmur2(b""), 1540447798)
