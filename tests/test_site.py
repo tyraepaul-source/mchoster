@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import http.server
 import io
+import html
 import json
 import re
 import sys
@@ -42,7 +43,9 @@ import packs
 import pages
 import plugins
 import properties
+import provisioning
 import server_zip
+import sizes
 import subscriptions
 import theme
 import webhooks
@@ -1595,6 +1598,94 @@ class Access(Base):
             self.assertFalse(stock(), left)
             fleet._snap[hid]["capacity"][left] = before
         self.assertTrue(stock())
+
+    STEPS = dict(name="Regular", vcpus=9, per_user=0, backups=1, site_backups=0, enabled=1, kind="any", sizing="slider")
+
+    def slider(self, admin, pid=None, **form):
+        """Saves a plan with a slider and returns its row, or what the page said."""
+        page = self.post(admin, f"/admin/plans/{pid or 'new'}", **{**self.STEPS, **form})
+        return db.one("SELECT * FROM listings WHERE name='Regular'") if page.status_code == 302 else re.search(r'toast error".*?<span>(.*?)</span>', page.text)[1]
+
+    def test_customers_pick_the_size(self):
+        self.user("root", "superadmin"), self.user("cust")
+        config.update(mode="public")
+        self.addCleanup(config.update, mode=config.get("mode"))
+        hid, r, c = self.hoster(available_ram_gb=16), self.client("root"), self.client("cust")
+        together = dict(pick="together", pricing="each", hoster_ids=hid, step_ram=["16", "4", "32"], step_cpu=["6", "4", "8"],
+                        step_disk=["80", "20", "160"], step_price=["12", "0", "20.50"])
+        for wrong, why in (({"pick": "x"}, "Choose how"), ({"step_ram": ["4", "4", "8"]}, "different"), ({"step_price": ["1", "0.20", "2"]}, "Stripe"),
+                           ({"step_disk": ["x", "1", "1"]}, "whole number"), ({"step_ram": []}, "at least one"), ({"pricing": "rate"}, "starting price"),
+                           ({"step_ram": [str(n) for n in range(1, 66)], "step_cpu": ["1"] * 65, "step_disk": ["1"] * 65, "step_price": ["1"] * 65}, "64 steps")):
+            self.assertIn(why, self.slider(r, **{**together, **wrong}))
+        plan = self.slider(r, **together)
+        self.assertEqual((plan["ram_gb"], plan["vcpus"], plan["disk_gb"], plan["price_cents"], sizes.largest_disk(plan)), (4, 4, 20, 0, 160))
+        shown = lambda: json.loads(html.unescape(re.search(r"data-sizer='(.*?)'", c.get("/plans").text)[1]))
+        self.assertEqual([(s["ram"], *s["cpu"][0]) for s in shown()["steps"]], [(4, 4, 0, 1), (16, 6, 1200, 1), (32, 8, 2050, 0)])     # no room for the last
+        self.assertIn('value="16"', c.get(f"/plans/{plan['id']}?ram_gb=16&vcpus=6").text)
+        self.assertIn("4 to 32", re.sub(r"\s+", " ", r.get("/admin/plans").text))
+
+        def order(ram, cpu, price, query=""):
+            page = self.post(c, f"/plans/{plan['id']}{query}", name="n", kind="vanilla", version="1.21.1", ram_gb=ram, vcpus=cpu, price=price)
+            return page.status_code == 302 or re.search(r'toast error".*?<span>(.*?)</span>', page.text)[1]
+        for bad in ((16, 6, 1), (16, 4, 1200), (5, 4, 0), ("", "", ""), (32, 8, 2050)):
+            self.assertNotEqual(order(*bad), True, bad)
+        self.assertIsNone(db.one("SELECT 1 FROM orders"))
+        asked = {}
+        self.addCleanup(setattr, billing, "create_checkout_session", billing.create_checkout_session)
+        billing.create_checkout_session = lambda **k: asked.update(k) or {"id": "cs_1", "url": "https://pay.example/1"}
+        self.assertEqual(order(16, 6, 1200, "?ram_gb=4&vcpus=4&price=0"), True)              # the form counts, not the address
+        self.assertEqual((asked["amount_cents"], asked["product_name"]), (1200, "Regular (16 GB RAM, 6 threads, 80 GB disk)"))
+        o = db.one("SELECT * FROM orders")
+        self.assertEqual((o["amount_cents"], json.loads(o["config"])["size"]), (1200, {"vcpus": 6, "ram_gb": 16, "disk_gb": 80}))
+        for page in (c.get("/orders"), r.get("/admin/orders")):
+            self.assertIn("16 GB RAM, 6 threads, 80 GB disk", page.text)
+        # what was ordered counts, whatever becomes of the plan
+        plan = self.slider(r, plan["id"], **{**together, "step_ram": ["1", "2", "3"]})
+        sent = []
+        hosters.call = lambda h, m, p, body=None, **k: sent.append(body) or {"id": "srv_x", "host_port": 1, "status": "provisioning"}
+        provisioning.fulfil(o["id"], ("pending_payment",), paid=True)
+        srv = db.one("SELECT * FROM servers")
+        self.assertEqual((srv["ram_gb"], srv["vcpus"], srv["disk_gb"], srv["listing_id"]), (16, 6, 80, plan["id"]))
+        self.assertEqual({k: sent[0]["spec"][k] for k in ("ram_gb", "vcpus", "disk_gb")}, {"ram_gb": 16, "vcpus": 6, "disk_gb": 80})
+        # and back to one size
+        self.assertEqual(self.slider(r, plan["id"], sizing="one", ram_gb=2, disk_gb=5, price="3")["sizes"], "")
+
+    def test_steps_that_no_hoster_has_room_for(self):
+        self.user("root", "superadmin")
+        r, one = self.client("root"), self.hoster(available_threads=4, available_ram_gb=20)
+        form = dict(pick="together", pricing="rate", base="0", per_ram="1", per_cpu="1", step_ram=["8", "16", "32"], step_cpu=["2", "4", "8"],
+                    step_disk=["10"] * 3, step_price=[""] * 3)
+        plan = self.slider(r, **form, hoster_ids=one)
+        stock = lambda: [s["cpu"][0][2] for s in sizes.shown(plan, provisioning.rooms(None, plan))["steps"]]
+        self.assertEqual(stock(), [1, 1, 0])
+        two = self.hoster(available_threads=8, available_ram_gb=20)        # enough threads here and RAM nowhere: still no
+        plan = self.slider(r, plan["id"], **form, hoster_ids=[one, two])
+        self.assertEqual(stock(), [1, 1, 0])
+        fleet._snap[two]["capacity"]["available_ram_gb"] = 32
+        self.assertEqual(stock(), [1, 1, 1])
+        for h in (one, two):
+            fleet._snap[h]["capacity"]["available_threads"] = 1
+        self.assertEqual(stock(), [0, 0, 0])
+        self.assertIn("Out of stock", r.get("/admin/plans").text)
+
+    def test_ram_and_threads_apart(self):
+        root = self.user("root", "superadmin")
+        hid, r = self.hoster(available_threads=4, available_ram_gb=20), self.client("root")
+        apart = dict(pick="apart", hoster_ids=hid, step_ram=["4", "8", "24"], step_cpu=["", "", ""], step_disk=["10"] * 3, step_price=["4", "7", "9"],
+                     cpu_n=["6", "2"], cpu_price=["5.5", "0"], base="1", per_ram="0.50", per_cpu="2")
+        prices = lambda p: [[z["price_cents"] for z in step] for step in sizes.steps(sizes.of(p))]
+        plan = self.slider(r, **apart, pricing="each")
+        self.assertEqual(prices(plan), [[400, 950], [700, 1250], [900, 1450]])
+        user = db.one("SELECT * FROM users WHERE id=?", root)
+        stock = lambda: [[ok for _, _, ok in s["cpu"]] for s in sizes.shown(plan, provisioning.rooms(user, plan))["steps"]]
+        self.assertEqual(stock(), [[1, 0], [1, 0], [0, 0]])
+        plan = self.slider(r, plan["id"], **apart, pricing="rate")
+        self.assertEqual(prices(plan), [[700, 1500], [900, 1700], [1700, 2500]])
+        page = r.get(f"/admin/plans/{plan['id']}").text
+        self.assertIn('name="per_ram" inputmode="decimal" value="0.50"', page)
+        self.assertEqual(re.findall(r'name="cpu_n" inputmode="numeric" value="(\d+)"', page), ["2", "6"])
+        self.assertIn("too many", self.slider(r, plan["id"], **{**apart, "pricing": "rate", "step_ram": [str(n) for n in range(1, 65)], "step_cpu": [""] * 64,
+                      "step_disk": ["1"] * 64, "step_price": [""] * 64, "cpu_n": [str(n) for n in range(1, 65)], "cpu_price": [""] * 64}))
 
     def test_what_stays_free_on_a_hoster(self):
         self.user("root", "superadmin")

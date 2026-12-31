@@ -103,6 +103,17 @@ A plan is shown as out of stock while none of its hosters has enough free CPU, R
 
 A plan offers customers every kind of server, or the ones you tick. With only one ticked, you can also set the exact version or modpack.
 
+Every plan has either one fixed size, or lets **customers pick the size** with a slider. You choose the steps, and:
+
+- whether each step of RAM comes with its own number of threads (4 to 12 GB with 4 threads, 16 GB with 6, ...), or customers
+  pick RAM and threads on two sliders. The disk always comes with the RAM.
+- whether every GB and every thread has the same price, or each step has its own.
+
+**Fill in steps** makes them from a lowest, a highest and a distance, and you can change each one afterwards. For other hardware at
+other prices, make another plan with its own slider and hosters. Sizes that no hoster has room for right now are crossed out. An
+order keeps the size and price it was placed with, also when you change the plan later. Prices are per month (or one-time,
+depending on **Settings**), whatever the server really uses.
+
 Each hoster is **live** (customers and admins can create servers), **beta** (admins, and users you gave it to) or
 **offline** (nobody). This controls new servers; existing ones keep running.
 

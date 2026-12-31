@@ -6,7 +6,7 @@
 {% if orders %}
 <div class="card"><table class="table responsive orders"><thead><tr><th>Order</th><th>Status</th><th>Price</th><th>Placed</th><th></th></tr></thead><tbody>
 {% for o in orders %}
-<tr><td class="full"><span style="font-weight:500">{{ o.plan }}</span><small>#{{ o.id }}</small></td>
+<tr><td class="full"><span style="font-weight:500">{{ o.plan }}</span><small>#{{ o.id }}{% if o.size %}, {{ o.size }}{% endif %}</small></td>
   <td data-label="Status" class="full">{% if o.status == 'pending_payment' and not stripe %}{{ tone(('Waiting for approval', 'busy')) }}{% elif o.status == 'paid' %}{{ tone(('Paid, server coming', 'busy')) }}{% elif o.sub.text %}{{ tone((o.sub.text, o.sub.tone)) }}{% else %}{{ tone(ORDER_STATUS[o.status]) }}{% endif %}</td>
   <td data-label="Price" class="num">{{ o.amount_cents|money }}{% if o.monthly %}<small>a month</small>{% endif %}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
   <td class="end"><div class="row">

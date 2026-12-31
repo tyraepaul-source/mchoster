@@ -1,5 +1,5 @@
 {% extends "_root.html" %}
-{% from "_ui.html" import icon, plan_card with context %}
+{% from "_ui.html" import icon, plan_card, slider_card with context %}
 {% block title %}Minecraft server hosting{% endblock %}
 {% block body %}
 <div class="public">
@@ -13,7 +13,7 @@
     </section>
     {% if plans %}
     <div class="stack"><h2>Plans</h2>
-    <div class="plans">{% for p in plans %}{{ plan_card(p, url_for('order_new', listing_id=p.id), 'Choose plan') }}{% endfor %}</div></div>
+    <div class="plans">{% for p in plans %}{% if p.slider %}{{ slider_card(p, url_for('order_new', listing_id=p.id)) }}{% else %}{{ plan_card(p, url_for('order_new', listing_id=p.id), 'Choose plan') }}{% endif %}{% endfor %}</div></div>
     {% else %}<p class="soft">No plans are on sale yet. Please check back later.</p>{% endif %}
   </main>
 </div>

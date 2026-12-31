@@ -374,3 +374,27 @@ input:disabled:not([type=checkbox], [type=radio]) { color: var(--faint); backgro
 .map .where { left: 12px; bottom: 12px; padding: 4px 10px; font-size: 13px; color: var(--soft); }
 .map .empty-map { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--soft); pointer-events: none; }
 .said { white-space: pre-line; overflow-wrap: anywhere; }
+
+/* ---- plans where customers pick the size ---- */
+.plan.slider { grid-column: 1 / -1; display: block; padding: 24px; }
+.plan.slider form { display: grid; gap: 20px; }
+.row.top { justify-content: space-between; align-items: flex-start; } .plan.slider .top > :first-child { flex: 1 1 240px; } .plan.slider .top p.soft { margin-top: 4px; }
+.row.bottom { justify-content: space-between; gap: 16px 24px; } .row.bottom .size-facts { flex: 1 1 300px; }
+.pick-size .body { padding: 20px; } .pick-size .price { font-size: 24px; font-weight: 600; letter-spacing: -.03em; } .pick-size .price small { font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--faint); }
+.size-facts, .plan ul.size-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; color: var(--soft); }
+.size-facts li { display: flex; gap: 8px; align-items: center; } .size-facts .icon { color: var(--faint); }
+.sizer { display: grid; gap: 18px; }
+.slide label { display: grid; gap: 10px; font-weight: 500; font-size: 13px; }
+.slide input[type=range] { --at: 0%; appearance: none; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; cursor: pointer; }
+.slide input[type=range]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: linear-gradient(to right, var(--accent) var(--at), var(--line-strong) var(--at)); }
+.slide input[type=range]::-moz-range-track { height: 8px; border-radius: 4px; background: linear-gradient(to right, var(--accent) var(--at), var(--line-strong) var(--at)); }
+.slide input[type=range]::-webkit-slider-thumb { appearance: none; width: 24px; height: 24px; margin-top: -8px; border: 3px solid var(--raised); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--line-strong), 0 1px 4px #0003; }
+.slide input[type=range]::-moz-range-thumb { box-sizing: border-box; width: 24px; height: 24px; border: 3px solid var(--raised); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--line-strong), 0 1px 4px #0003; }
+.slide input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.marks { position: relative; height: 24px; margin: 4px 12px 0; }                  /* 12px: half of the handle */
+.marks button { position: absolute; transform: translateX(-50%); padding: 2px 4px; border: 0; background: none; color: var(--faint); font: 13px/20px Geist, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.marks button:hover, .marks button[data-on] { color: var(--text); } .marks button[data-on] { font-weight: 600; } .marks button[data-out] { text-decoration: line-through; }
+.step { display: flex; gap: 8px; align-items: flex-end; } .step label { flex: 1 1 0; min-width: 0; display: grid; gap: 4px; font-size: 13px; }
+.step ~ .step label > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }      /* only above the first */
+.step output { flex: 1 1 0; min-width: 0; line-height: 36px; font-variant-numeric: tabular-nums; color: var(--soft); }
+.step .btn { margin-bottom: 4px; }

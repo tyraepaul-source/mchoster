@@ -1916,13 +1916,15 @@ if (pick) {
   const size = ["vcpus", "ram_gb", "disk_gb"].map((n) => form.querySelector(`[name="${n}"]`));
   let custom = false;
   function fit() {
-    const [cpu, ram, disk] = size.map((i) => Number(i.value));
+    const slider = $("[name=sizing]:checked", form)?.value === "slider", least = slider && $("[data-list=ram] > .step", form);
+    const together = least && $("[name=pick]:checked", form).value === "together";
+    const [cpu, ram, disk] = (least ? [$(together ? "[name=step_cpu]" : "[name=cpu_n]", form), ...["ram", "disk"].map((n) => $(`[name=step_${n}]`, least))] : size).map((i) => Number(i?.value));
     const presets = $$("[data-size]"), same = !custom && presets.find((b) => b.dataset.size === `${cpu},${ram},${disk}`);
     presets.forEach((b) => b.setAttribute("aria-pressed", b === (same || presets.at(-1))));      // the last one is Custom
     $$("[data-free]").forEach((c) => {
       const [t, r, d] = c.dataset.free.split(",").map(Number), ok = cpu <= t && ram <= r && disk <= d;
       const input = $("input", c);
-      $("[data-fit]", c).textContent = ok ? "" : "Not enough room for this size";
+      $("[data-fit]", c).textContent = ok ? "" : slider ? "Not enough room for the first step" : "Not enough room for this size";
       if (input.type === "radio") { input.disabled = !ok; if (!ok) input.checked = false; }
     });
     const radios = $$("[data-free] input[type=radio]");
@@ -1930,7 +1932,7 @@ if (pick) {
     const hint = $("#paper-hint");
     if (hint) hint.hidden = !(val("kind") === "paper" && (cpu < 4 || ram < 12));
   }
-  if (size[0]) {
+  if (size.every(Boolean)) {                 // a slider for customers only has two of them
     size.forEach((i) => i.addEventListener("input", () => { custom = true; fit(); }));
     $$("[data-size]").forEach((b) => b.addEventListener("click", () => {
       custom = !b.dataset.size;
@@ -1939,6 +1941,7 @@ if (pick) {
       fit();
     }));
     $$("[name=kind]", pick).forEach((r) => r.addEventListener("change", fit));
+    if ($("[data-steps]", form)) ["input", "change"].forEach((n) => form.addEventListener(n, fit));
     fit();
   }
 }
@@ -1953,6 +1956,119 @@ if ($("[data-hosters]")) every(5000, async () => {
     if (fresh) n.replaceWith(fresh);
   });
 });
+
+/* ---- plans where customers pick the size ----
+   data-sizer: {steps: [{ram, disk, cpu: [[threads, cents, in stock], ...]}, ...], apart} */
+const dollars = (cents) => cents ? `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "Free";
+const threads = (n) => `${n} CPU thread${n === 1 ? "" : "s"}`;
+function sizer(box) {
+  const area = box.closest("[data-size-preview], form"), [ram, cpu] = $$("input[type=range]", box);
+  const [ramGb, vcpus, price] = ["ram_gb", "vcpus", "price"].map((n) => $(`[name=${n}]`, box));
+  const show = (name, text) => $$(`[data-size-${name}]`, area).forEach((n) => { n.textContent = text; });
+  let data;
+  function marks(range, words, out) {
+    const last = words.length - 1, holder = range.closest(".slide").querySelector(".marks");
+    const room = Math.max(2, Math.floor((holder.clientWidth || 600) / 52)), every = Math.max(1, Math.ceil(last / room));
+    holder.replaceChildren(...words.flatMap((word, i) => i !== last && (i % every || last - i < every && i) ? [] : [el("button", {
+      type: "button", tabindex: "-1", style: `left:${last ? 100 * i / last : 0}%`, "data-on": i === Number(range.value), "data-out": out(i),
+      onclick: () => { range.value = i; draw(); } }, word)]));
+    range.style.setProperty("--at", `${last ? 100 * range.value / last : 0}%`);
+  }
+  function draw() {
+    const step = data.steps[ram.value], [n, cents, ok] = step.cpu[data.apart ? cpu.value : 0];
+    ramGb.value = step.ram; vcpus.value = n; price.value = cents;
+    marks(ram, data.steps.map((s) => `${s.ram} GB`), (i) => !data.steps[i].cpu.some((c) => c[2] && (!data.apart || c[0] === n)));
+    if (data.apart) marks(cpu, step.cpu.map((c) => String(c[0])), (i) => !step.cpu[i][2]);
+    show("ram", `${step.ram} GB RAM`); show("cpu", threads(n)); show("disk", `${step.disk} GB disk`); show("cost", dollars(cents));
+    $$("[data-size-price]", area).forEach((p) => p.replaceChildren(dollars(cents), ...(cents ? [" ", el("small", {}, box.dataset.monthly)] : [])));
+    $$("[data-size-paid]", area).forEach((p) => { p.hidden = !cents; });
+    ram.setAttribute("aria-valuetext", `${step.ram} GB of RAM, ${threads(n)}, ${dollars(cents)}`);
+    cpu.setAttribute("aria-valuetext", `${threads(n)}, ${dollars(cents)}`);
+    $$("[data-size-go]", area).forEach((b) => {
+      b.disabled = !ok;
+      b.textContent = !ok ? "Out of stock" : b.dataset.sizeGo !== "order" ? b.dataset.sizeGo : !cents ? "Create server"
+        : `Order for ${dollars(cents)}${box.dataset.monthly === "a month" ? " a month" : ""}`;
+    });
+  }
+  /** Other steps. Stays on the size it shows, or else takes the first that is in stock. */
+  function use(next) {
+    data = next;
+    const at = data.steps.findIndex((s) => String(s.ram) === ramGb.value), nth = (s) => s.cpu.findIndex((c) => String(c[0]) === vcpus.value);
+    const kept = at >= 0 && nth(data.steps[at]) >= 0, free = Math.max(0, data.steps.findIndex((s) => s.cpu.some((c) => c[2])));
+    ram.max = data.steps.length - 1;
+    cpu.max = data.steps[0].cpu.length - 1;
+    ram.value = kept ? at : free;
+    cpu.value = kept ? nth(data.steps[at]) : Math.max(0, data.steps[free].cpu.findIndex((c) => c[2]));
+    cpu.closest(".slide").hidden = !data.apart;
+    draw();
+  }
+  [ram, cpu].forEach((r) => r.addEventListener("input", draw));
+  let width = 0;
+  new ResizeObserver(() => { if (data && box.clientWidth !== width) { width = box.clientWidth; draw(); } }).observe(box);
+  box.use = use;
+  const given = JSON.parse(box.dataset.sizer);
+  if (given.steps) use(given);
+}
+$$("[data-sizer]").forEach(sizer);
+
+const stepForm = $("[data-steps]");
+if (stepForm) {
+  const form = stepForm.closest("form"), preview = $("[data-sizer]", stepForm);
+  const picked = (name) => $(`[name=${name}]:checked`, form).value;
+  const cents = (text) => Math.round(Number(text.trim().replace(",", ".")) * 100) || 0;
+  const rows = (kind) => $$(`[data-list=${kind}] > .step`, stepForm).map((row) => ({ row, get: (n) => $(`[name=${n}]`, row).value }));
+  // the preview's own fields are not part of the plan
+  $$("input", preview).forEach((i) => i.removeAttribute("name"));
+  function update() {
+    const apart = picked("pick") === "apart", rate = picked("pricing") === "rate";
+    const [base, perRam, perCpu] = ["base", "per_ram", "per_cpu"].map((n) => cents(form[n].value));
+    const cpus = rows("cpu").map(({ row, get }) => {
+      const n = Number(get("cpu_n")), cost = rate ? n * perCpu : cents(get("cpu_price"));
+      $("output", row).textContent = `+ $${(cost / 100).toFixed(2)}`;
+      return [n, cost, 1];
+    }).filter(([n]) => n > 0).sort((a, b) => a[0] - b[0]);
+    const steps = rows("ram").map(({ row, get }) => {
+      const ram = Number(get("step_ram")), n = Number(get("step_cpu")), own = rate ? base + ram * perRam : cents(get("step_price"));
+      const all = apart ? cpus.map(([c, cost]) => [c, own + cost, 1]) : [[n, own + (rate ? n * perCpu : 0), 1]];
+      $("output", row).textContent = apart ? `$${(own / 100).toFixed(2)}` : dollars(all[0][1]);
+      return { ram, disk: Number(get("step_disk")), cpu: all };
+    }).filter((s) => s.ram > 0 && s.cpu.length).sort((a, b) => a.ram - b.ram);
+    $("[data-plan-name]", stepForm).textContent = form.elements.name.value || "Your plan";
+    preview.closest("[data-size-preview]").parentElement.hidden = !steps.length;
+    if (steps.length) preview.use({ apart, steps });
+  }
+  const changed = () => form.dispatchEvent(new Event("change"));        // shows the right columns in new rows, and updates
+  function add(kind, values) {
+    const list = $(`[data-list=${kind}]`, stepForm), template = $("template", list), row = template.content.firstElementChild.cloneNode(true);
+    for (const [name, value] of Object.entries(values)) $(`[name=${name}]`, row).value = value;
+    template.before(row);
+    return row;
+  }
+  stepForm.addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-drop]")) ev.target.closest(".step").remove();
+    else if (ev.target.closest("[data-add]")) {
+      const kind = ev.target.closest("[data-list]").dataset.list, last = rows(kind).at(-1)?.row;
+      $("input", add(kind, Object.fromEntries((last ? $$("input", last) : []).map((i) => [i.name, i.value])))).select();
+    } else return;
+    changed();
+  });
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+  $$("[data-fill]").forEach((fill) => fill.addEventListener("submit", (ev) => {
+    const kind = fill.dataset.fill, get = (n) => Number(fill.elements[n].value), all = [];
+    for (let n = get("from"); n <= get("to") && all.length <= 64; n += get("by")) all.push(n);
+    if (!all.length || all.length > 64) { ev.preventDefault(); toast(all.length ? "A slider can have 64 steps at most." : "“To” has to be larger than “From”.", true); return; }
+    const [base, perRam, perCpu] = ["base", "per_ram", "per_cpu"].map((n) => cents(form[n].value)), apart = picked("pick") === "apart";
+    rows(kind).forEach(({ row }) => row.remove());
+    all.forEach((n) => {
+      const cpu = Math.max(1, Math.round(n / (kind === "ram" ? get("ratio") : 1))), price = (c) => (c / 100).toFixed(2);
+      if (kind === "cpu") add(kind, { cpu_n: n, cpu_price: price(n * perCpu) });
+      else add(kind, { step_ram: n, step_cpu: cpu, step_disk: Math.max(1, Math.round(n * get("disk"))), step_price: price(base + n * perRam + (apart ? 0 : cpu * perCpu)) });
+    });
+    changed();
+  }));
+  update();
+}
 
 /* ---- parts of a form that only apply to some choices ----
    data-when="name=a b" shows for those values, "name!" when a box is not ticked */

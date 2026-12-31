@@ -47,6 +47,7 @@ import provisioning
 import routing
 import subscriptions
 import routing_views
+import sizes
 import theme
 import updates
 import webhooks
@@ -1881,12 +1882,20 @@ def api_modpack_versions():
 
 # ---------------------------------------------------------- plans and orders
 
+def with_stock(p, user) -> dict:
+    """A plan and whether it can be ordered right now. With a slider, also each size: "slider"."""
+    if p["sizes"]:
+        slider = sizes.shown(p, provisioning.rooms(user, p))
+        return {**dict(p), "slider": slider, "available": slider["available"]}
+    return {**dict(p), "available": bool(provisioning.candidates(user, p) if user else fleet.candidates(p))}
+
+
 def visible_plans() -> list[dict]:
+    """The ones with a slider first: they take the whole width."""
     user = auth.current_user()
-    return [{**dict(p), "available": bool(provisioning.candidates(user, p) if user else fleet.candidates(p)),
-             "limit_reached": bool(user) and provisioning.limit_reached(user, p)}
+    return [{**with_stock(p, user), "limit_reached": bool(user) and provisioning.limit_reached(user, p)}
             for p in db.all("SELECT * FROM listings WHERE enabled=1 AND archived=0 "
-                            "ORDER BY price_cents, id")]
+                            "ORDER BY sizes='', price_cents, id")]
 
 
 def public_only():
@@ -1912,8 +1921,15 @@ def order_new(listing_id):
     plan = next((p for p in visible_plans() if p["id"] == listing_id), None)
     if not plan:
         abort(404)
+    size = sizes.find(plan, request.form if request.method == "POST" else request.args) if plan["sizes"] else None
+    if size:
+        plan.update(size)
     if request.method == "POST":
         try:
+            if plan["sizes"] and not size:
+                raise ProvisionError("This plan doesn't have that size any more. Choose another one.")
+            if size and request.form.get("price") != str(size["price_cents"]):       # never charge what they didn't see
+                raise ProvisionError(f"The price has changed. {sizes.words(size)} is now {_money(size['price_cents'])}.")
             name, chosen = form_name(), chosen_for(plan)
             with ORDER_LOCK:
                 if provisioning.limit_reached(user, plan):
@@ -1923,9 +1939,10 @@ def order_new(listing_id):
                 order_id = db.run(
                     "INSERT INTO orders (user_id, listing_id, amount_cents, monthly, config) VALUES (?,?,?,?,?)",
                     user["id"], plan["id"], plan["price_cents"], int(bool(plan["price_cents"]) and site_cfg.monthly()),
-                    json.dumps({"name": name, "chosen": chosen})).lastrowid
-            db.audit(actor(), "order.create", f"order {order_id}: {plan['name']}")
-            webhooks.emit("order.placed", text=f"{user['username']} ordered {plan['name']}.")
+                    json.dumps({"name": name, "chosen": chosen, **({"size": {k: size[k] for k in sizes.SIZE}} if size else {})})).lastrowid
+            what = plan["name"] + (f" ({sizes.words(size)})" if size else "")
+            db.audit(actor(), "order.create", f"order {order_id}: {what}")
+            webhooks.emit("order.placed", text=f"{user['username']} ordered {what}.")
             if not plan["price_cents"]:
                 try:
                     sid = provisioning.fulfil(order_id, ("pending_payment",), paid=False)
@@ -1985,6 +2002,12 @@ def order_server(order_id):
                            curseforge=modpacks.curseforge_enabled())
 
 
+def ordered_size(order) -> str:
+    """What the customer picked on a plan's slider, in words."""
+    size = json.loads(order["config"] or "{}").get("size")
+    return sizes.words(size) if size else ""
+
+
 def checkout(order_id) -> str:
     order = db.one("SELECT o.*, l.name, l.currency FROM orders o JOIN listings l "
                    "ON l.id=o.listing_id WHERE o.id=?", order_id)
@@ -2010,7 +2033,7 @@ def checkout(order_id) -> str:
         sess = billing.create_checkout_session(
             order_id=order_id, amount_cents=order["amount_cents"], currency=order["currency"],
             monthly=bool(order["monthly"]),
-            product_name=order["name"], success_url=back + "?paid=1", cancel_url=back)
+            product_name=order["name"] + (f" ({size})" if (size := ordered_size(order)) else ""), success_url=back + "?paid=1", cancel_url=back)
     except RuntimeError as exc:
         db.audit("system", "stripe.error", str(exc))
         raise ProvisionError("The payment page could not be opened. Your order is saved - "
@@ -2037,7 +2060,7 @@ def with_state(rows) -> list[dict]:
         o = dict(o)
         if o["status"] == "active" and not o["server_id"]:       # from before deleting said so
             o["status"] = "ended"
-        out.append({**o, "sub": subscriptions.describe(o)})
+        out.append({**o, "sub": subscriptions.describe(o), "size": ordered_size(o)})
     return out
 
 
@@ -2211,7 +2234,7 @@ def admin_hoster_delete(hoster_id):
 @needs("manage_listings")
 def admin_plans():
     hosters = {h["id"]: h for h in db.all("SELECT * FROM hosters")}
-    rows = [{**dict(p), "available": bool(fleet.candidates(p)),
+    rows = [{**with_stock(p, None),
              "hosters": [hosters[i]["name"] for i in json.loads(p["hoster_ids"]) if i in hosters],
              "sold": db.one("SELECT COUNT(*) c FROM servers WHERE listing_id=?", p["id"])["c"]}
             for p in db.all("SELECT * FROM listings WHERE archived=0 ORDER BY price_cents, id")]
@@ -2235,11 +2258,16 @@ def admin_plan_edit(plan_id):
             if plan:                 # hosters this admin can't use stay as they were
                 ids += [i for i in json.loads(plan["hoster_ids"]) if i in valid
                         and not limits.may_use(auth.current_user(), i)]
-            if not re.fullmatch(r"\d{1,6}([.,]\d{1,2})?", f.get("price", "").strip()):
-                raise ProvisionError("Enter the price like 5 or 4.99.")
-            cents = round(float(f["price"].strip().replace(",", ".")) * 100)
-            if 0 < cents < 50:
-                raise ProvisionError("Stripe can't charge less than $0.50. Use 0 for a free plan.")
+            if f.get("sizing") == "slider":
+                size = sizes.columns(sizes.read(f))
+            else:
+                if not sizes.MONEY.fullmatch(f.get("price", "").strip()):
+                    raise ProvisionError("Enter the price like 5 or 4.99.")
+                cents = round(float(f["price"].strip().replace(",", ".")) * 100)
+                if 0 < cents < 50:
+                    raise ProvisionError("Stripe can't charge less than $0.50. Use 0 for a free plan.")
+                size = {"vcpus": form_int("vcpus", 1, 1024, "CPU threads"), "ram_gb": form_int("ram_gb", 1, 4096, "RAM"),
+                        "disk_gb": form_int("disk_gb", 1, 100_000, "Disk"), "price_cents": cents, "sizes": ""}
             ticked, some = f.getlist("kind"), ""
             fixed = len(ticked) == 1 and (ticked[0] == "bedrock" or f.get("fixed") and ticked[0] in kinds.FIXABLE)
             if plan and ticked == ["keep"]:
@@ -2255,14 +2283,12 @@ def admin_plan_edit(plan_id):
             values = dict(
                 name=name, description=f.get("description", "").strip()[:500], **{
                     **t, "modpack": json.dumps(t["modpack"]) if t["modpack"] else ""}, kinds=some,
-                vcpus=form_int("vcpus", 1, 1024, "CPU threads"),
-                ram_gb=form_int("ram_gb", 1, 4096, "RAM"),
-                disk_gb=form_int("disk_gb", 1, 100_000, "Disk"),
+                **size,
                 per_user=form_int("per_user", 0, 1000, "Servers per customer"),
                 backups=form_int("backups", -1, 10_000, "Backups on the server"),
                 site_backups=form_int("site_backups", -1, 10_000, "Backups on this site's machine"),
                 naming=names.read(f, plan["naming"] if plan else ""),
-                price_cents=cents, enabled=int(bool(f.get("enabled"))), hoster_ids=json.dumps(ids))
+                enabled=int(bool(f.get("enabled"))), hoster_ids=json.dumps(ids))
             if plan:
                 db.run(f"UPDATE listings SET {', '.join(k + '=?' for k in values)} WHERE id=?",
                        *values.values(), plan_id)
@@ -2277,7 +2303,7 @@ def admin_plan_edit(plan_id):
     rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters()]
     picked = request.form.getlist("kind") if request.form else ["any"] if not plan else ["keep"] if plan["preset"] != "any" else \
         kinds.of_plan(plan) or ["any"]
-    return render_template("admin/plan_edit.html", plan=plan, hosters=rows, form=request.form, picked_kinds=picked,
+    return render_template("admin/plan_edit.html", plan=plan, hosters=rows, form=request.form, picked_kinds=picked, sizing=sizes.fields(plan, request.form),
                            selected=json.loads(plan["hoster_ids"]) if plan else [],
                            curseforge=modpacks.curseforge_enabled())
 

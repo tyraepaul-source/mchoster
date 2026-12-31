@@ -182,6 +182,7 @@ MIGRATIONS = [
     ("users", "naming", "TEXT NOT NULL DEFAULT ''"),          # JSON, who names their servers' addresses
     ("user_groups", "naming", "TEXT NOT NULL DEFAULT ''"),
     ("listings", "naming", "TEXT NOT NULL DEFAULT ''"),
+    ("listings", "sizes", "TEXT NOT NULL DEFAULT ''"),        # JSON, customers pick the size: see sizes.py
     ("servers", "web_page", "TEXT NOT NULL DEFAULT ''"),      # domain/path of its public page
     ("servers", "page_cfg", "TEXT NOT NULL DEFAULT ''"),      # JSON, what that page shows, see pages.py
     ("servers", "import", "TEXT NOT NULL DEFAULT ''"),        # the file its hoster is still waiting for

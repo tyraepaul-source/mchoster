@@ -228,6 +228,19 @@ def candidates(user, listing) -> list:
         user, h, listing["vcpus"], listing["ram_gb"], listing["disk_gb"], plan=True)]
 
 
+def rooms(user, listing) -> list[tuple]:
+    """(threads, RAM, disk) that this account can have on each hoster of this plan."""
+    out = []
+    for h, cap in fleet.usable(listing):
+        room = [cap.get(f"available_{k}", 0) for k in ("threads", "ram_gb", "disk_gb")]
+        if user and user["role"] != "user":
+            if limits.problem(user, h, 0, 0, 0, plan=True):
+                continue
+            room = [n if most is None else min(n, most) for n, most in zip(room, limits.left(user, h["id"]).values())]
+        out.append(tuple(room))
+    return out
+
+
 def duplicate(user, server, hoster, live, vcpus, ram_gb, disk_gb) -> int:
     """Set up a copy of a server. copies.py then brings the files over."""
     source = db.one("SELECT * FROM hosters WHERE id=?", server["hoster_id"])
@@ -307,7 +320,7 @@ def fulfil(order_id: int, from_states: tuple, paid: bool) -> int:
     try:
         if "chosen" not in config:
             raise ProvisionError("This order does not say what to install.")
-        server_id = create_from_listing(user, listing, config["name"], config["chosen"])
+        server_id = create_from_listing(user, {**dict(listing), **config.get("size", {})}, config["name"], config["chosen"])
     except Exception as exc:
         # Money may have changed hands, so never fall back to "unpaid".
         db.run("UPDATE orders SET status=?, note=?, updated_at=datetime('now') WHERE id=?",
@@ -331,7 +344,7 @@ def recreate(order, name, chosen) -> int:
         with holds.changing:
             server_id = _into_hold(order, name, chosen)
             db.run("UPDATE orders SET status='active', hold='', server_id=?, config=?, updated_at=datetime('now') "
-                   "WHERE id=?", server_id, json.dumps({"name": name, "chosen": chosen}), order_id)
+                   "WHERE id=?", server_id, json.dumps({**json.loads(order["config"] or "{}"), "name": name, "chosen": chosen}), order_id)
     except BaseException:
         db.run("UPDATE orders SET status='reserved' WHERE id=?", order_id)
         raise

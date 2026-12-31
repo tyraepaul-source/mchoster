@@ -6,7 +6,7 @@
 {% if orders %}
 <div class="card"><table class="table responsive orders"><thead><tr><th>Plan</th><th>Customer</th><th>Status</th><th>Price</th><th>Placed</th><th></th></tr></thead><tbody>
 {% for o in orders %}
-<tr><td class="full"><span style="font-weight:500">{{ o.plan or 'Deleted plan' }}</span><small>#{{ o.id }}</small></td><td data-label="Customer">{{ o.username or 'Unknown' }}</td>
+<tr><td class="full"><span style="font-weight:500">{{ o.plan or 'Deleted plan' }}</span><small>#{{ o.id }}{% if o.size %}, {{ o.size }}{% endif %}</small></td><td data-label="Customer">{{ o.username or 'Unknown' }}</td>
   <td data-label="Status" class="full">{{ tone((o.sub.text, o.sub.tone)) if o.sub.text else tone(ORDER_STATUS[o.status]) }}{% if o.sub_error %}<small>{{ o.sub_error }}</small>{% endif %}{% if o.note %}<small>{{ o.note }}</small>{% endif %}</td><td data-label="Price" class="num">{{ o.amount_cents|money }}{% if o.monthly %}<small>a month</small>{% endif %}</td><td data-label="Placed">{{ ago(o.created_at) }}</td>
   <td class="end"><div class="row">
   {% if o.server_id and 'manage_servers' in perms %}<a class="btn sm" href="{{ url_for('server_console', server_id=o.server_id) }}">Open server</a>{% endif %}

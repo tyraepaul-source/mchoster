@@ -23,6 +23,7 @@ import fleet
 import kinds
 import limits
 import server_zip
+import sizes
 from auth import has_perm
 from hosters import HosterError, Remote
 
@@ -85,11 +86,11 @@ def allowance(user) -> int:
     given = [h["disk_gb"] or 1000 for h in limits.of(user)["hosters"].values()] if limits.may_create(user) else []
     if site_cfg.homelab():
         return max(given, default=0) * GB
-    sizes = given + [p["disk_gb"] for p in sold()]
+    room = given + [sizes.largest_disk(p) for p in sold()]
     taking = {p["id"] for p in sold("1")}
-    sizes += [json.loads(r["hold"])["disk_gb"] for r in db.all(
+    room += [json.loads(r["hold"])["disk_gb"] for r in db.all(
         "SELECT hold, listing_id FROM orders WHERE user_id=? AND status='reserved'", user["id"]) if r["listing_id"] in taking]
-    return max(sizes, default=0) * GB
+    return max(room, default=0) * GB
 
 
 def begin(user, name, size) -> dict:

@@ -203,14 +203,16 @@ def fits(cap: dict, vcpus, ram_gb, disk_gb) -> bool:
             and disk_gb <= cap.get("available_disk_gb", 0))
 
 
-def candidates(listing) -> list:
-    """Hosters a customer's order for this plan may be placed on right now,
-    emptiest first. Only live, reachable, isolated and selected ones."""
+def usable(listing) -> list:
+    """(hoster, its capacity) of those that orders for this plan can be placed on, whether
+    or not there is room. Only live, reachable, isolated and selected ones."""
     chosen = json.loads(listing["hoster_ids"] or "[]")
-    out = []
-    for h in db.all("SELECT * FROM hosters WHERE status='live'"):
-        snap = hoster_state(h["id"])
-        if h["id"] in chosen and snap["ok"] and snap["capacity"].get("isolated") \
-                and fits(snap["capacity"], listing["vcpus"], listing["ram_gb"], listing["disk_gb"]):
-            out.append((snap["capacity"]["available_ram_gb"], h))
+    states = [(h, hoster_state(h["id"])) for h in db.all("SELECT * FROM hosters WHERE status='live'") if h["id"] in chosen]
+    return [(h, snap["capacity"]) for h, snap in states if snap["ok"] and snap["capacity"].get("isolated")]
+
+
+def candidates(listing) -> list:
+    """The ones with room for it right now, emptiest first."""
+    out = [(cap["available_ram_gb"], h) for h, cap in usable(listing)
+           if fits(cap, listing["vcpus"], listing["ram_gb"], listing["disk_gb"])]
     return [h for _, h in sorted(out, key=lambda x: -x[0])]

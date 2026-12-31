@@ -1,20 +1,40 @@
 {% extends "base.html" %}
-{% from "_ui.html" import csrf_field, name_fields with context %}
+{% from "_ui.html" import csrf_field, name_fields, icon, size_slider, size_facts with context %}
 {% block title %}{{ plan.name if plan else 'New plan' }}{% endblock %}
 {% block width %}narrow{% endblock %}
 {% macro val(key, default='') %}{{ form.get(key) if form else (plan[key] if plan else default) }}{% endmacro %}
 {% block content %}
 <div class="head"><div><h1>{{ 'Edit ' ~ plan.name if plan else 'New plan' }}</h1>{% if plan %}<p>Changes apply to new orders. Existing servers stay as they are.</p>{% endif %}</div></div>
-<form method="post" class="stack" style="gap:24px">{{ csrf_field() }}
+{% macro ram_row(r={}) %}<div class="step"><label><span>RAM (GB)</span><input name="step_ram" inputmode="numeric" value="{{ r.gb }}"></label><label data-when="pick=together"><span>Threads</span><input name="step_cpu" inputmode="numeric" value="{{ r.cpu }}"></label><label><span>Disk (GB)</span><input name="step_disk" inputmode="numeric" value="{{ r.disk }}"></label><label data-when="pricing=each"><span>Price</span><input name="step_price" inputmode="decimal" value="{{ r.price }}"></label><output data-when="pricing=rate"></output><button type="button" class="btn ghost sm icon-only" data-drop aria-label="Remove this step" title="Remove">{{ icon('trash-2') }}</button></div>{% endmacro %}
+{% macro cpu_row(r={}) %}<div class="step"><label><span>Threads</span><input name="cpu_n" inputmode="numeric" value="{{ r.n }}"></label><label data-when="pricing=each"><span>Price</span><input name="cpu_price" inputmode="decimal" value="{{ r.price }}"></label><output data-when="pricing=rate"></output><button type="button" class="btn ghost sm icon-only" data-drop aria-label="Remove this step" title="Remove">{{ icon('trash-2') }}</button></div>{% endmacro %}
+{% macro radio(name, value, title, text) %}<label class="choice"><input type="radio" name="{{ name }}" value="{{ value }}" {{ 'checked' if sizing[name] == value }}><b>{{ title }}</b><small>{{ text }}</small></label>{% endmacro %}
+<form method="post" class="stack" style="gap:24px" data-conditional>{{ csrf_field() }}
   <div class="stack">
     <label class="field"><span>Name</span><input name="name" value="{{ val('name') }}" maxlength="60" required placeholder="Fast server, 4 threads"></label>
     <label class="field"><span>Description <span class="faint">(optional)</span></span><input name="description" value="{{ val('description') }}" maxlength="500"></label>
   </div>
   <section class="stack"><h2>What can it run?</h2>{% set any_option = True %}{% set multi = True %}{% set keep = type_label(plan) if plan and plan.preset != 'any' else None %}{% include "_type_picker.html" %}</section>
-  <section class="stack"><h2>Size</h2><div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+  <section class="stack"><h2>Size</h2>
+    <div class="choices">{{ radio('sizing', 'one', 'One size', 'Everyone who orders this plan gets the same hardware') }}{{ radio('sizing', 'slider', 'Customers pick the size', 'They move a slider, and pay for the size they choose') }}</div>
+    <fieldset data-when="sizing=one"><div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     <label class="field"><span>CPU threads</span><input name="vcpus" type="number" min="1" value="{{ val('vcpus', 4) }}" required></label>
     <label class="field"><span>RAM (GB)</span><input name="ram_gb" type="number" min="1" value="{{ val('ram_gb', 12) }}" required></label>
-    <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" value="{{ val('disk_gb', 20) }}" required></label></div></section>
+    <label class="field"><span>Disk (GB)</span><input name="disk_gb" type="number" min="1" value="{{ val('disk_gb', 20) }}" required></label></div></fieldset>
+    <fieldset class="stack" data-when="sizing=slider" data-steps hidden>
+      <div class="field"><span>What do they pick?</span><div class="choices">{{ radio('pick', 'together', 'RAM and threads together', 'One slider. Every step has its own RAM, threads and disk') }}{{ radio('pick', 'apart', 'RAM and threads separately', 'Two sliders. The disk comes with the RAM') }}</div></div>
+      <div class="field"><span>How is it priced?</span><div class="choices">{{ radio('pricing', 'rate', 'By the amount', 'The same price for every GB and every thread') }}{{ radio('pricing', 'each', 'A price for every step', 'You set each one yourself') }}</div></div>
+      <fieldset data-when="pricing=rate" hidden><div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+        <label class="field"><span>Starting price</span><input name="base" inputmode="decimal" value="{{ sizing.base }}"></label>
+        <label class="field"><span>For each GB of RAM</span><input name="per_ram" inputmode="decimal" value="{{ sizing.per_ram }}"></label>
+        <label class="field"><span>For each thread</span><input name="per_cpu" inputmode="decimal" value="{{ sizing.per_cpu }}"></label></div></fieldset>
+      <div class="stack sm" data-list="ram"><h3>Steps<span data-when="pick=apart" hidden> for RAM</span></h3>{% for r in sizing.ram %}{{ ram_row(r) }}{% endfor %}
+        <template>{{ ram_row() }}</template>
+        <div class="row"><button type="button" class="btn sm" data-add>{{ icon('plus') }}Add step</button><button type="button" class="btn sm" data-open="fill-ram">Fill in steps</button></div></div>
+      <div class="stack sm" data-list="cpu" data-when="pick=apart" hidden><h3>Steps for threads</h3>{% for r in sizing.cpu %}{{ cpu_row(r) }}{% endfor %}
+        <template>{{ cpu_row() }}</template>
+        <div class="row"><button type="button" class="btn sm" data-add>{{ icon('plus') }}Add step</button><button type="button" class="btn sm" data-open="fill-cpu">Fill in steps</button></div></div>
+      <div class="field"><span>What customers see</span><div class="card pick-size" data-size-preview><div class="body"><div class="row top"><h2 data-plan-name></h2><p class="price" data-size-price></p></div>{{ size_slider({}) }}{{ size_facts() }}</div></div></div>
+    </fieldset></section>
   <section class="stack"><div><h2>Backups</h2><p class="soft">How many are kept per server. The newest replaces the oldest. 0 is none, and then the plan doesn't mention them. -1 is no limit.</p></div><div class="cols">
     <label class="field"><span>On the server</span><input name="backups" type="number" min="-1" max="10000" value="{{ val('backups', 2) }}" required><small>Use the server's own disk space</small></label>
     <label class="field"><span>On this site's machine</span><input name="site_backups" type="number" min="-1" max="10000" value="{{ val('site_backups', 0) }}" required><small>Extra. Still there if the hoster's disk fails</small></label></div></section>
@@ -25,10 +45,15 @@
       <span>{{ h.name }}{% if h.status != 'live' %} <span class="badge">{{ HOSTER_STATUS[h.status][0] }}: not used for orders</span>{% endif %}<small>{% if state.ok %}{{ c.available_threads|threads }}, {{ c.available_ram_gb }} GB RAM free{% if not c.isolated %}. Not isolated, so orders are never placed here{% endif %}{% else %}Can't be reached{% endif %}</small><small data-fit></small></span></label>
     {% else %}<p class="soft">There are no hosters yet. You can save the plan and select one later.</p>{% endfor %}</div></section>
   <section class="stack"><h2>Selling</h2><div class="cols">
-    <label class="field"><span>Price (USD)</span><input name="price" inputmode="decimal" value="{{ form.get('price') if form else ('%.2f'|format(plan.price_cents / 100) if plan else '5.00') }}" required><small>{{ 'Every month' if monthly else 'One-time' }}. 0 makes it free</small></label>
+    <fieldset data-when="sizing=one"><label class="field"><span>Price (USD)</span><input name="price" inputmode="decimal" value="{{ form.get('price') if form else ('%.2f'|format(plan.price_cents / 100) if plan else '5.00') }}" required><small>{{ 'Every month' if monthly else 'One-time' }}. 0 makes it free</small></label></fieldset>
     <label class="field"><span>Servers per customer</span><input name="per_user" type="number" min="0" value="{{ val('per_user', 1) }}" required><small>0 means no limit</small></label></div>
     <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if (form.get('enabled') if form else (plan.enabled if plan else True)) }}><span>On sale</span></label></section>
   {{ name_fields(plan.naming if plan else '', 'everyone') }}
   <div class="row"><button class="btn primary">Save plan</button><a class="btn ghost" href="{{ url_for('admin_plans') }}">Cancel</a></div>
 </form>
+{% macro fill(id, title, unit, from, to, by) %}<dialog id="{{ id }}"><form method="dialog" data-fill="{{ id[5:] }}"><header><h2>{{ title }}</h2><p>This replaces the steps that are there now. You can still change each one afterwards.</p></header>
+  <div class="cols" style="grid-template-columns:repeat(3,minmax(0,1fr))"><label class="field"><span>From{{ unit }}</span><input name="from" type="number" min="1" max="4096" value="{{ from }}" required></label><label class="field"><span>To{{ unit }}</span><input name="to" type="number" min="1" max="4096" value="{{ to }}" required></label><label class="field"><span>In steps of{{ unit }}</span><input name="by" type="number" min="1" max="4096" value="{{ by }}" required></label></div>
+  {{ caller() }}<div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Fill in</button></div></form></dialog>{% endmacro %}
+{% call fill('fill-ram', 'Fill in the steps for RAM', ' (GB)', 4, 32, 4) %}<div class="cols"><label class="field"><span>GB of RAM for each thread</span><input name="ratio" type="number" min="0.25" max="1024" step="0.25" value="4" required><small>With 4, 16 GB has 4 threads</small></label><label class="field"><span>GB of disk for each GB of RAM</span><input name="disk" type="number" min="0.25" max="1000" step="0.25" value="5" required></label></div>{% endcall %}
+{% call fill('fill-cpu', 'Fill in the steps for threads', '', 2, 8, 2) %}{% endcall %}
 {% endblock %}

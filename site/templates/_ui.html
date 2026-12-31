@@ -88,6 +88,30 @@
 {% set asleep = (o.hold|from_json).asleep %}<div class="note"><span style="flex:1">Room for a server ({{ o.plan }}) is reserved for you until {{ o.until }}. It is already paid for.{% if asleep == 'admin' %} An admin put it into deep sleep, so ask them to wake it before you create a server.{% elif asleep %} It is in deep sleep, so if the machine is full, you may have to wait until there is room.{% endif %}</span>{% if asleep != 'admin' %}<a class="btn primary sm" href="{{ url_for('order_server', order_id=o.id) }}">Create server</a>{% endif %}</div>
 {% endfor %}{% endif %}{% endmacro %}
 
+{# The slider of a plan where customers pick the size, see sizes.py. app.js fills it in, and whatever
+   in the same form or card has data-size-price, -cpu, -ram, -disk or -go. #}
+{% macro size_slider(slider, ram='', cpu='') %}
+<div class="sizer" data-sizer='{{ slider|tojson }}' data-monthly="{{ 'a month' if monthly else 'one-time' }}">
+  <input type="hidden" name="ram_gb" value="{{ ram }}"><input type="hidden" name="vcpus" value="{{ cpu }}"><input type="hidden" name="price">
+  <div class="slide"><label><span>RAM</span><input type="range" min="0" step="1" data-ram></label><div class="marks" aria-hidden="true"></div></div>
+  <div class="slide" hidden><label><span>CPU threads</span><input type="range" min="0" step="1" data-cpu></label><div class="marks" aria-hidden="true"></div></div>
+</div>
+{% endmacro %}
+
+{% macro size_facts(p=None) %}
+<ul class="size-facts"><li>{{ icon('memory-stick') }}<span data-size-ram></span></li><li>{{ icon('cpu') }}<span data-size-cpu></span></li><li>{{ icon('hard-drive') }}<span data-size-disk></span></li>
+{% if p %}<li>{{ icon('box') }}{{ kind_words(p) if p.preset == 'any' else type_label(p) }}</li>{% for line in advertise(p) %}<li>{{ icon('archive') }}{{ line }}</li>{% endfor %}{% endif %}</ul>
+{% endmacro %}
+
+{% macro slider_card(p, href, start=None) %}
+<article class="card plan slider{{ ' recommended' if p.recommended }}"><form action="{{ href }}">
+  <div class="row top"><div><div class="row"><h2>{{ p.name }}</h2>{% if p.recommended %}<span class="badge">Recommended</span>{% endif %}</div>{% if p.description %}<p class="soft">{{ p.description }}</p>{% endif %}</div><p class="price" data-size-price aria-live="polite"></p></div>
+  {{ size_slider(p.slider) }}
+  {% if start %}<input type="hidden" name="import" value="{{ start.import_id }}">{% endif %}
+  <div class="row bottom">{{ size_facts(p) }}{% if p.limit_reached %}<button class="btn" disabled>You already have this plan</button>{% else %}<button class="btn primary" data-size-go="Choose this size">Choose this size</button>{% endif %}</div>
+</form></article>
+{% endmacro %}
+
 {% macro plan_card(p, href, button) %}
 <article class="card plan{{ ' recommended' if p.recommended }}">
   <div class="stack sm">
