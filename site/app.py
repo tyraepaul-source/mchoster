@@ -1264,7 +1264,7 @@ def api_backup_server(server_id):
         spec.update({k: v for k, v in (remote.info().get("spec") or {}).items() if v})
     except HosterError:
         pass
-    row_id = imports.from_backup(auth.current_user(), srv, spec, backup, open_it)
+    row_id = imports.from_backup(auth.current_user(), srv, spec, backup, open_it, kept=place == "site")
     db.audit(actor(), "backup.server", f"#{server_id} {srv['name']}: {name} ({place})")
     return jsonify(url=url_for(page, **{"import": row_id}))
 

@@ -222,11 +222,17 @@ is deleting a server that belongs to an order.
 
 By default every server is backed up every 30 minutes while it runs, and the newest two
 backups are kept. A backup is skipped if nobody played, used the console or changed a file
-since the last one. It holds the worlds, settings, plugins and mods, as a .zip.
+since the last one.
+
+A backup is a `.zip` of everything the server needs: worlds, settings, plugins, mods, the modpack it was
+made from, and the server software itself with its mod loader. So the exact same server comes back, even if its
+modpack or loader can't be downloaded any more. Only logs, crash reports, downloads that aren't needed any more and other backups stay out.
+Backups from before 0.26 don't have the software and modpack.
 
 **On the server**: the default. They count as the server's own disk space, in its `backups`
 folder. If space runs short, the oldest automatic one makes way, and they never cause a server
-to be stopped for using too much disk.
+to be stopped for using too much disk. If the software doesn't fit as well, it is left out of the backup on
+the server, and downloaded again when it is needed.
 
 **On the site's machine**: extra ones that survive the hoster's disk. Off unless an admin
 allows them, in a plan or in a server's settings. The folder is set under **Settings > Backups on
@@ -238,7 +244,8 @@ can press **Back up now**. Backups made by hand are never replaced automatically
 
 **New server** next to a backup makes a second server from it. You get the page for a new server with everything filled in,
 and choose its size and hoster as usual. Customers choose a plan instead. The site fetches the backup right away, so it
-needs room for it until the new server has it. A server made from a modpack's backup keeps the mods. Tell it which pack that is under **Settings > Modpack**.
+needs room for it until the new server has it. The new server runs exactly what the old one did, modpack included. Only for a backup from before 0.26
+you have to tell it which pack that is, under **Settings > Modpack**.
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded
@@ -296,7 +303,8 @@ runs and on which version, and you can correct it before anything is installed.
 
 The world, settings, players, plugins and mods come along. The server software doesn't: it is downloaded
 fresh, so old server `.jar` files in the `.zip` never run. Purpur, Spigot and similar continue on Paper, and
-Quilt on Fabric. A world can't go to an older Minecraft version than it was last played on. You still accept
+Quilt on Fabric. The exception is a backup or export made by mchoster itself: an admin's, or one kept on the site's machine, runs
+with the software that is in it. A world can't go to an older Minecraft version than it was last played on. You still accept
 Minecraft's EULA yourself.
 
 The browser sends the file in pieces, so it can be many GB, also behind a proxy with an upload limit. It is kept in
@@ -472,7 +480,7 @@ site/      app.py (pages, API), fleet.py (live status), provisioning.py (placeme
            theme.py, modpacks.py, packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
-           mirror.py (receiving copies), bring.py (importing), pieces.py (large uploads), unzip.py, datapacks.py, backup.py (making, exporting, restoring). Standard library only
+           mirror.py (receiving copies), bring.py (importing), pieces.py (large uploads), unzip.py, datapacks.py, backup.py (making, exporting, restoring), whole.py (software and modpack in a backup). Standard library only
 router/    router.py (follows the site's wishes), minecraft.py (Java, Bedrock), web.py (Caddy)
 common.sh  shared by mchoster-site, mchoster-hoster and mchoster-router (start-* are their old names)
 updater.py installs a new version, or puts the old one back

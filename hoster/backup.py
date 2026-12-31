@@ -1,7 +1,7 @@
 """Backups, exports, and going back to a backup.
 
-A backup is a .zip of what makes a server that server: worlds, settings, plugins,
-mods. It is kept in one of two places:
+A backup is a .zip of the whole server: worlds, settings, plugins, mods, and the software
+and modpack it runs (whole.py). It is kept in one of two places:
 
 * in the server's own ``backups`` folder, where it counts as the server's disk use;
 * "outside": in ``.backups`` next to the servers, only until the site has fetched it.
@@ -29,16 +29,18 @@ from pathlib import Path
 import config as cfg
 import mirror
 import safefs
+import whole
 from safefs import FsError
 
 FOLDER = "backups"
 NAME = re.compile(r"(auto|manual)_(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)\.zip")     # time in UTC
 OTHER_BACKUPS = {FOLDER, "simplebackups", "ftbbackups", "ftbbackups2"}        # made by mods
-# At the top of a server's folder: can be downloaded again or says nothing about the server.
-# These stay as they are when a backup is put back.
+# At the top of a server's folder: says nothing about the server, or is its software. These stay as they
+# are when a backup is put back, except for the software if the backup has it.
 LEFT_OUT = OTHER_BACKUPS | {
     "logs", "crash-reports", "libraries", "versions", "cache", "server.jar", "fabric-server-launch.jar",
     "eula.txt", "bedrock_server", "definitions", "premium_cache"}
+NOT_KEPT = LEFT_OUT - whole.SOFTWARE
 NOT_EXPORTED = OTHER_BACKUPS | {"logs", "crash-reports"}
 # A running server rewrites these even if nobody plays.
 NOISE = re.compile(r"(^|/)(level\.dat(_old)?|usercache\.json|raids(_end)?\.dat|random_sequences\.dat"
@@ -132,6 +134,11 @@ def contents(base, leave) -> dict:
             "dirs": [d for d in found["dirs"] if keep(d)]}
 
 
+def everything(base) -> dict:
+    """For a backup. The cache holds downloads that end up in versions, where there is such a folder."""
+    return contents(base, NOT_KEPT | ({"cache"} if os.path.isdir(Path(base, "versions")) else set()))
+
+
 def mark(found) -> str:
     """The same for two moments between which no file worth a backup has changed. On a
     running server that is never so, because animals walk around: see agent.touch."""
@@ -154,9 +161,10 @@ def _size(n) -> str:
     return f"{n / GB:.1f} GB" if n >= GB // 10 else f"{max(1, round(n / (1 << 20)))} MB"
 
 
-def write_zip(base, found, fh, limit, lengths, progress, cancelled, called=lambda path: path, first=()) -> int:
+def write_zip(base, found, fh, limit, lengths, progress, cancelled, called=lambda path: path, first=(), keep=None) -> int:
     """`lengths`: how much of a file counts, for files that may still be growing.
-    `called`: the name a file gets in the .zip. `first`: (name, text) of files to begin with."""
+    `called`: the name a file gets in the .zip. `first`: (name, text) of files to begin with.
+    `keep`: a whole.Keep, which adds what else is needed."""
     total, done = sum(size for size, _ in found["files"].values()) or 1, 0
     with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
         for name, text in first:
@@ -167,6 +175,7 @@ def write_zip(base, found, fh, limit, lengths, progress, cancelled, called=lambd
             try:
                 path.encode()
                 info = _entry(called(path), found["files"][path][1])
+                known = hashlib.sha256() if keep and keep.software and whole.is_software(path) else None
                 for part in _read(base, path, lengths.get(path)):
                     if isinstance(part, int):          # comes first: the size
                         info.file_size = part
@@ -176,17 +185,25 @@ def write_zip(base, found, fh, limit, lengths, progress, cancelled, called=lambd
                         out.close()
                         raise Cancelled
                     out.write(part)
+                    if known:
+                        known.update(part)
                     done += len(part)
                     progress(min(99, 100 * done // total))
                     if fh.tell() > limit:
                         out.close()
                         raise FsError(f"it takes more than the {_size(limit)} that can be used for it")
                 out.close()
+                if known:
+                    keep.sums[path] = known.hexdigest()
             except FsError as exc:
                 if exc.status != 404:                  # deleted meanwhile
                     raise
             except UnicodeEncodeError:
                 continue                               # a name no .zip can hold
+        if keep:
+            keep.finish(zf)
+            if fh.tell() > limit:
+                raise FsError(f"it takes more than the {_size(limit)} that can be used for it")
     fh.flush()
     os.fsync(fh.fileno())
     return fh.tell()
@@ -237,34 +254,45 @@ def require_place(rec, keep):
 
 
 def make(rec, found, kind, server, out, keep, ratio, lengths, progress, cancelled) -> dict:
-    """Write one backup to the server's folder, outside of it, or both."""
-    raw = sum(size for size, _ in found["files"].values())
-    need = int(raw * min(1, ratio * 1.1)) + (1 << 20)
-    name = new_name(kind)
+    """Write one backup to the server's folder, outside of it, or both. The one in the server's folder
+    does without the software if there is no room for it, rather than take the place of older ones."""
+    base, name, extra = rec["datadir"], new_name(kind), whole.Keep(rec).extra()
+    weigh = lambda what: sum(size for size, _ in what["files"].values()) + extra
+    needs = lambda what: int(weigh(what) * min(1, ratio * 1.1)) + (1 << 20)
+    small, size = None, 0
     if server:
         require_place(rec, keep)
-        while server_room(rec) < need and drop_oldest_automatic(rec, at_least=2):
-            pass
-        room = server_room(rec)
-        if room < need:
-            raise FsError(f"there isn't enough disk space for it on this server. It needs about {_size(need)}, "
-                          f"and {_size(max(0, room))} can be used", 413)
-        with safefs.create(rec["datadir"], f"{FOLDER}/{name}") as fh:
-            size = write_zip(rec["datadir"], found, fh, room, lengths, progress, cancelled)
-    if out:
+        if server_room(rec) < needs(found):
+            small = whole.without_software(found)
+            while server_room(rec) < needs(small) and drop_oldest_automatic(rec, at_least=2):
+                pass
+            if (room := server_room(rec)) < needs(small):
+                raise FsError(f"there isn't enough disk space for it on this server. It needs about {_size(needs(small))}, "
+                              f"and {_size(max(0, room))} can be used", 413)
+    if out:                                  # first, and copied from there, so nobody can change it in between
         folder = outside(rec["id"])
         folder.mkdir(parents=True, exist_ok=True)
-        room = machine_room()
-        if room < (size if server else need):
+        if (room := machine_room()) < needs(found):
             raise FsError("the hoster's disk is too full for it", 413)
         with safefs.create(folder, name) as fh:
-            if server:
-                src, _ = safefs.open_read(rec["datadir"], f"{FOLDER}/{name}")
-                with src:
-                    shutil.copyfileobj(src, fh, 1 << 20)
-            else:
-                size = write_zip(rec["datadir"], found, fh, room, lengths, progress, cancelled)
-    return {"name": name, "size": size, "raw": raw}
+            size = write_zip(base, found, fh, room, lengths, progress, cancelled, keep=whole.Keep(rec))
+        if server and not small and server_room(rec) < size:
+            small = whole.without_software(found)
+    if server:
+        try:
+            with safefs.create(base, f"{FOLDER}/{name}") as fh:
+                if out and not small:
+                    with open(outside(rec["id"]) / name, "rb") as src:
+                        shutil.copyfileobj(src, fh, 1 << 20)
+                else:
+                    wrote = write_zip(base, small or found, fh, server_room(rec), lengths, progress, cancelled,
+                                      keep=whole.Keep(rec, software=not small))
+                    size = size or wrote
+        except BaseException:
+            if out:
+                (outside(rec["id"]) / name).unlink(missing_ok=True)
+            raise
+    return {"name": name, "size": size, "raw": weigh(found if out or not small else small)}
 
 
 def prune(rec, keep):
@@ -292,22 +320,28 @@ def exported(rec, name="export.zip") -> dict | None:
 
 # ------------------------------------------------------------------ going back
 
-def unpack(rec, name, out, progress, cancelled):
+def unpack(rec, name, out, progress, cancelled) -> dict | None:
     """Unpack a backup to one side. A backup in the server's folder may have been
-    changed by its owner or a plugin, so its contents are not trusted."""
+    changed by its owner or a plugin, so its contents are not trusted. Returns what it says
+    about itself (whole.read), or None for one from before 0.26."""
     fh, _ = open_backup(rec, name, out)
     work = _restoring(rec["id"])
     shutil.rmtree(work, ignore_errors=True)
     (work / "new").mkdir(parents=True)
     try:
         with fh, zipfile.ZipFile(fh) as zf:
-            entries = [i for i in zf.infolist() if safefs.split(i.filename)
-                       and safefs.split(i.filename)[0] not in LEFT_OUT]
+            about = whole.read(zf, trusted=out)
+            if about and not (out or about["signed"] and about["server"] == rec["id"]):
+                about = None
+            software = about["software"] if about else {}
+            entries = [i for i in zf.infolist() if (parts := safefs.split(i.filename)) and parts[0] != whole.FOLDER
+                       and (parts[0] not in LEFT_OUT or "/".join(parts) in software)]
             total = sum(i.file_size for i in entries)
             if not entries:
                 raise FsError("this backup is empty")
+            replaced = NOT_KEPT if software else LEFT_OUT
             stays = safefs.usage_bytes(rec["datadir"]) - sum(
-                size for size, _ in contents(rec["datadir"], LEFT_OUT)["files"].values())
+                size for size, _ in contents(rec["datadir"], replaced)["files"].values())
             if total + max(0, stays) > int(rec["spec"]["disk_gb"]) * GB:
                 raise FsError(f"it takes {_size(total)}, more than fits on this server next to its backups", 413)
             if total > machine_room():
@@ -320,11 +354,18 @@ def unpack(rec, name, out, progress, cancelled):
                     safefs.mkdir(work / "new", info.filename)
                     continue
                 with zf.open(info) as src:             # compares the checksum at the end
+                    if known := software.get("/".join(safefs.split(info.filename))):
+                        src = whole.Checked(src, known)
                     safefs.write(work / "new", info.filename, src, info.file_size)
                     if src.read(1):
                         raise FsError("it is damaged")
+                    if known:
+                        src.check()
                 done += info.file_size
                 progress(min(99, 100 * done // (total or 1)))
+            if about:
+                whole.client(zf, work / "client.zip")
+            return about
     except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError) as exc:
         shutil.rmtree(work, ignore_errors=True)
         raise FsError("the backup is damaged, so nothing was changed") from exc
@@ -333,14 +374,15 @@ def unpack(rec, name, out, progress, cancelled):
         raise
 
 
-def swap(rec):
+def swap(rec, software=False):
     """Trade the server's files for the unpacked ones. The server is not running."""
     work, base = _restoring(rec["id"]), Path(rec["datadir"])
+    leave = NOT_KEPT if software else LEFT_OUT
     (work / "old").mkdir(exist_ok=True)
     (work / "swapping").write_text(json.dumps(sorted(os.listdir(work / "new"))))
     try:
         for name in os.listdir(base):
-            if name not in LEFT_OUT and not name.startswith(".mchoster-"):
+            if name not in leave and not name.startswith(".mchoster-"):
                 os.rename(base / name, work / "old" / name)
         for name in os.listdir(work / "new"):
             os.rename(work / "new" / name, base / name)
@@ -348,7 +390,10 @@ def swap(rec):
         swap_back(rec)
         raise FsError(f"the files could not be replaced, so nothing was changed ({exc.strerror})") from exc
     (work / "swapping").unlink()
-    shutil.rmtree(work, ignore_errors=True)
+
+
+def swapped(rec):
+    shutil.rmtree(_restoring(rec["id"]), ignore_errors=True)
 
 
 def swap_back(rec):

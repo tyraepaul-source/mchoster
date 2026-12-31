@@ -66,6 +66,7 @@ import presets
 import safefs
 import software
 import unzip
+import whole
 import updater
 import worldmap
 from backends import BackendError, is_bedrock
@@ -312,14 +313,18 @@ def do_install(rec, curseforge_key=None):
         pack = rec["spec"]["preset"] == "modpack"
         if pack:
             packs.client_file(rec).parent.mkdir(parents=True)
-        brought = rec.get("incoming")
+        brought, about = rec.get("incoming"), None
         if brought:
             say("Unpacking the files")
-            bring.unpack(rec, lambda pct: rec.update(phase=f"Unpacking the files, {pct}%"))
+            about = bring.unpack(rec, lambda pct: rec.update(phase=f"Unpacking the files, {pct}%"))
         placed = presets.install(rec["spec"], datadir, say,
                                  lambda java, args, cwd: BACKEND.run_java(java, args, cwd, say),
                                  cfg.data_root() / ".uploads", curseforge_key, packs.client_file(rec) if pack else None,
-                                 level=brought["level"] if brought else None)
+                                 level=brought["level"] if brought else None, there=about["spec"] if about and about["software"] else None)
+        if about:                                        # the same server again, not only one like it
+            how = {k: rec["spec"].get(k) or about["spec"][k] for k in ("java", "launch", "flags", "version", "loader_version")}
+            whole.adopt(rec, {**about, "spec": {**about["spec"], **how}}, bring.client(rec["id"]))
+            rec["adopted"] = True
         if pack:
             packs.remember(rec, packs.tree(datadir, placed))
     except Exception as exc:
@@ -367,7 +372,7 @@ def first_start(rec):
     if rec["spec"]["preset"] == "modpack" and rec["spec"].get("autofix"):
         # An author's own server pack is only touched if it fails to start.
         official = bool((rec["spec"].get("modpack") or {}).get("manifest_url"))
-        do_fix(rec, client_only=not official)
+        do_fix(rec, client_only=not official and not rec.get("adopted"))
     else:
         do_start(rec)
 
@@ -910,13 +915,13 @@ def begin_job(rec, kind, text, fn, first=None):
     job.start()
 
 
-def snapshot(rec, job, leave, use):
-    """use(contents, lengths) while the server's files hold still."""
+def snapshot(rec, job, what, use):
+    """use(contents, lengths) while the server's files hold still. `what(folder)`: which of them."""
     moment = lambda: (rec["status"], rec.get("started_at"))
     before = moment()
     held = freeze(rec, True, BACKUP_LIMIT)
     try:
-        found = backup.contents(rec["datadir"], leave)
+        found = what(rec["datadir"])
         lengths = held.get("lengths") or {}
         if lengths:                            # of its worlds, only what Bedrock named
             found["files"] = {p: m for p, m in found["files"].items()
@@ -955,7 +960,7 @@ def start_backup(rec, body):
             return {"result": "made", "mark": now, "files": files, "made": int(time.time()), "name": made["name"], "size": made["size"],
                     "ratio": round(made["size"] / max(1, made["raw"]), 3)}
         try:
-            done = snapshot(rec, job, backup.LEFT_OUT, use)
+            done = snapshot(rec, job, backup.everything, use)
         except ApiError:
             newest = next(iter(backup.on_server(rec)), None)
             if newest and server and newest["at"] >= job.began:
@@ -975,8 +980,8 @@ def start_export(rec, body):
         if again:
             holding(rec, do_stop)
         try:
-            snapshot(rec, job, backup.NOT_EXPORTED, lambda found, lengths: backup.export(
-                rec, found, lengths, job.progress, job.stop.is_set))
+            snapshot(rec, job, lambda base: backup.contents(base, backup.NOT_EXPORTED), lambda found, lengths: backup.export(
+                rec, found, lengths, job.progress, job.stop.is_set, keep=whole.Keep(rec)))
         finally:
             if again and rec["status"] == "stopped" and rec["id"] in SERVERS:
                 holding(rec, do_start)
@@ -1014,7 +1019,7 @@ def start_folder(rec, path, names=None) -> str:
                      "dirs": [d for d in found["dirs"] if chosen(d)]}
             backup.export(rec, found, lengths, job.progress, job.stop.is_set, FOLDER_ZIP, called=lambda p: p[above:])
         try:
-            snapshot(rec, job, (), use)
+            snapshot(rec, job, lambda base: backup.contents(base, ()), use)
         except BaseException:
             (backup.outside(rec["id"]) / FOLDER_ZIP).unlink(missing_ok=True)
             raise
@@ -1102,7 +1107,7 @@ def start_move(rec, body):
 def safety_backup(rec, job, keep):
     job.text = "Making a backup first"
     ratio = (rec.get("backup") or {}).get("ratio", 1)
-    snapshot(rec, job, backup.LEFT_OUT, lambda found, lengths: backup.make(
+    snapshot(rec, job, backup.everything, lambda found, lengths: backup.make(
         rec, found, "manual", True, False, keep, ratio, lengths, job.progress, job.stop.is_set))
     backup.prune(rec, keep)
 
@@ -1260,11 +1265,17 @@ def start_restore(rec, body):
     backup.open_backup(rec, name, out)[0].close()
 
     def run(job):
-        backup.unpack(rec, name, out, job.progress, job.stop.is_set)
+        about = backup.unpack(rec, name, out, job.progress, job.stop.is_set)
         # The mods in the backup may belong to an earlier version of the pack.
-        then = packs.at_time(rec, backup.made_at(name))
+        then = None if about else packs.at_time(rec, backup.made_at(name))
         work, loader = packs.stage(rec), []
-        if then and then["at"] != rec["packs"][-1]["at"] and any(
+        if about and not about["software"] and any(
+                about["spec"][k] != (rec["spec"].get(k) or "") for k in ("preset", "version", "loader", "loader_version")) \
+                and about["spec"]["preset"] != "bedrock":
+            spec = about["spec"]
+            loader = packs.stage_loader(spec, work, lambda _: None,
+                                        lambda java, args, cwd: BACKEND.run_java(java, args, cwd, lambda _: None))
+        elif then and then["at"] != rec["packs"][-1]["at"] and any(
                 k in then and then[k] != rec["spec"].get(k) for k in ("loader_version", "loader", "version")):
             loader = packs.stage_loader({**rec["spec"], **{k: then[k] for k in ("loader_version", "loader", "version") if k in then}}, work, lambda _: None,
                                         lambda java, args, cwd: BACKEND.run_java(java, args, cwd, lambda _: None))
@@ -1273,11 +1284,14 @@ def start_restore(rec, body):
             again = rec["status"] in ("starting", "running")
             if again:
                 do_stop(rec)
-            backup.swap(rec)
+            backup.swap(rec, bool(about and about["software"]))
             touch(rec)
             for src, to in loader:
                 packs._gone(rec["datadir"], to)
                 os.rename(work / src, Path(rec["datadir"], to))
+            if about:
+                whole.adopt(rec, about, backup._restoring(rec["id"]) / "client.zip")
+            backup.swapped(rec)
             if then:
                 packs.go_back(rec["spec"], {k: v for k, v in then.items() if k != "at"})
                 rec["packs"] = [p for p in rec["packs"] if p["at"] <= then["at"]]

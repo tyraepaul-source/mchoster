@@ -280,7 +280,7 @@ def stage_loader(spec, work: Path, say, run_java) -> list:
     """Install the loader a spec asks for in the work folder. Returns what to put in place."""
     folder = work / "loader"
     folder.mkdir()
-    presets.put_loader(spec, folder, say, run_java)
+    presets.put_loader(spec if spec.get("loader") else {**spec, "loader": spec["preset"]}, folder, say, run_java)
     return [[f"loader/{p.name}", p.name] for p in sorted(folder.iterdir()) if p.name not in ("user_jvm_args.txt", "installer.jar.log")]
 
 

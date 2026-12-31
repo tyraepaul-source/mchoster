@@ -25,6 +25,7 @@ import presets
 import pieces
 import safefs
 import unzip
+import whole
 import software
 
 
@@ -625,6 +626,101 @@ class Backups(Capacity):
         with self.assertRaises(safefs.FsError):
             backup.open_backup(self.rec, "../server.properties")
 
+    def whole_server(self):
+        """A modpack server that knows everything about itself."""
+        self.addCleanup(setattr, whole.cfg, "token_hash", whole.cfg.token_hash)
+        whole.cfg.token_hash = lambda: "secret"
+        self.rec["spec"].update(preset="modpack", loader="forge", version="1.20.1", loader_version="47.2.0", java=17, launch=["@libraries/net/forge/unix_args.txt"],
+                                flags=["-XX:+UseG1GC"], autofix=True, modpack={"source": "upload", "name": "P", "version_name": "1"}, disk_gb=3)
+        for path in ("libraries/net/forge/unix_args.txt", "versions/a.jar", "cache/big", "mods/a.jar", "eula.txt"):
+            safefs.write_text(self.base, path, "old " + path)
+        packs.remember(self.rec, {"mods": {"a.jar": {"sha1": "1", "ids": ["a"]}}, "other": {"config/a": "2"}})
+        with zipfile.ZipFile(packs.client_file(self.rec), "w") as z:
+            z.writestr("manifest.json", "{}")
+
+    def switched(self):
+        """It runs something else since."""
+        self.rec["spec"].update(loader="fabric", version="1.21.1", loader_version="9", launch=["-jar", "fabric-server-launch.jar"], modpack={"source": "upload", "name": "Q"})
+        for path in ("libraries/net/forge/unix_args.txt", "libraries/new", "server.jar", "eula.txt"):
+            safefs.write_text(self.base, path, "new")
+        shutil.rmtree(packs.home(self.rec["id"]))
+
+    def restore(self, name, **more):
+        agent.start_restore(self.rec, {"name": name, **more})
+        if job := agent.JOBS.get(self.rec["id"]):
+            job.join(10)
+        return self.rec["error"]
+
+    def test_everything_comes_back(self):
+        self.whole_server()
+        spec = dict(self.rec["spec"])
+        made = self.make(outside=True)
+        self.assertTrue(made["ok"], made)
+        here, away = self.base / "backups" / made["name"], backup.outside(self.rec["id"]) / made["name"]
+        self.assertEqual(here.read_bytes(), away.read_bytes())
+        with zipfile.ZipFile(here) as z:
+            self.assertEqual(set(z.namelist()) - {"libraries/", "libraries/net/", "libraries/net/forge/", "versions/", "mods/", "world/"}, {
+                "world/r.mca", "server.properties", "server.jar", "libraries/net/forge/unix_args.txt", "versions/a.jar", "mods/a.jar",
+                ".mchoster-backup/about.json", ".mchoster-backup/client.zip", ".mchoster-backup/signature"})
+        for out in (False, True):
+            self.switched()
+            presets_, presets._INSTALL = presets._INSTALL, {}                   # nothing may be downloaded
+            self.addCleanup(setattr, presets, "_INSTALL", presets_)
+            self.assertIsNone(self.restore(made["name"], outside=out))
+            presets._INSTALL = presets_
+            read = lambda path: safefs.read_text(self.base, path)
+            self.assertEqual((read("libraries/net/forge/unix_args.txt"), read("server.jar"), read("eula.txt")),
+                             ("old libraries/net/forge/unix_args.txt", "server.jar", "new"))
+            self.assertFalse((self.base / "libraries/new").exists() or (self.base / whole.FOLDER).exists())
+            self.assertEqual({k: self.rec["spec"][k] for k in spec}, spec)
+            self.assertEqual(packs.known_files(self.rec, None, None, None)["other"], {"config/a": "2"})
+            self.assertTrue(presets.is_client_pack(packs.client_file(self.rec)))
+            self.assertFalse(backup._restoring(self.rec["id"]).exists())
+
+    def test_software_somebody_changed_in_a_backup(self):
+        self.whole_server()
+        path = self.base / "backups" / self.make()["name"]
+        with zipfile.ZipFile(path) as z:
+            had = {i: z.read(i) for i in z.namelist()}
+
+        def put(**changes):
+            with zipfile.ZipFile(path, "w") as z:
+                for name, data in {**had, **changes}.items():
+                    z.writestr(name, data)
+        about = json.loads(had[".mchoster-backup/about.json"])
+        about["spec"]["preset"] = "vanilla"
+        put(**{"server.jar": b"evil"})
+        self.assertIn("software was changed", self.restore(path.name))
+        put(**{"server.jar": b"evil", ".mchoster-backup/about.json": json.dumps(about).encode()})      # then nothing it says counts
+        spec = json.dumps(self.rec["spec"])
+        self.assertIsNone(self.restore(path.name))
+        self.assertEqual((safefs.read_text(self.base, "server.jar"), json.dumps(self.rec["spec"])), ("server.jar", spec))
+        # nor what is no way to start a server
+        for launch in (["-javaagent:x", "-jar", "server.jar"], ["@libraries/../../x.txt"], ["-jar", "../server.jar"], [], ["-jar", 5]):
+            about["spec"]["launch"] = launch
+            put(**{".mchoster-backup/about.json": json.dumps(about).encode()})
+            with zipfile.ZipFile(path) as z:
+                self.assertIsNone(whole.read(z, trusted=True), launch)
+
+    def test_no_room_for_the_software(self):
+        self.whole_server()
+        safefs.write_text(self.base, "libraries/big", "x" * (3 << 20))
+        self.addCleanup(setattr, backup, "server_room", backup.server_room)
+        backup.server_room = lambda rec: 2 << 20
+        made = self.make(outside=True)
+        self.assertTrue(made["ok"], made)
+        names = lambda path: zipfile.ZipFile(path).namelist()
+        here, away = names(self.base / "backups" / made["name"]), names(backup.outside(self.rec["id"]) / made["name"])
+        self.assertNotIn("libraries/big", here)
+        self.assertIn(".mchoster-backup/about.json", here)
+        self.assertIn("libraries/big", away)
+        # what it can't bring back itself is downloaded
+        self.switched()
+        self.addCleanup(setattr, presets, "_INSTALL", presets._INSTALL)
+        presets._INSTALL = {"forge": lambda spec, mc, datadir, log, run: (datadir / "server.jar").write_text(f"{mc} {spec['loader_version']}")}
+        self.assertIsNone(self.restore(made["name"]))
+        self.assertEqual((safefs.read_text(self.base, "server.jar"), self.rec["spec"]["modpack"]["name"]), ("1.20.1 47.2.0", "P"))
+
     def test_never_in_the_way_of_the_server(self):
         self.make(), self.make()
         self.rec["spec"]["disk_gb"] = 0
@@ -842,6 +938,35 @@ class Brought(Capacity):
         settings = presets.parse_properties(got["server.properties"])
         self.assertEqual((settings["motd"], settings["online-mode"], settings["enable-status"]), ("mine", "false", "true"))
         self.assertFalse(bring.file(self.SID).exists())
+
+    def test_a_backup_becomes_the_same_server(self):
+        files = {"server.properties": "motd=mine\n", "world/level.dat": "w", "mods/a.jar": "m", "server.jar": "mine", "other.jar": "?"}
+        spec = {"preset": "modpack", "loader": "fabric", "version": "1.21.1", "loader_version": "0.16", "java": 21, "launch": ["-jar", "server.jar"],
+                "flags": [], "autofix": True, "modpack": {"source": "modrinth", "project": "P1", "name": "Pack", "url": "https://x/y"}}
+        about = {"format": 1, "server": "srv_old", "spec": spec, "pack_at": 5, "pack_files": {"mods": {}, "other": {"a": "b"}}, "parked": [],
+                 "software": {"server.jar": whole.hashlib.sha256(b"mine").hexdigest()}}
+        for exact, jar in ((True, "mine"), (False, "fresh")):
+            data = self.zip({**files, ".mchoster-backup/about.json": json.dumps(about)})
+            rec = self.make(data, preset="fabric")
+            rec["incoming"]["exact"] = exact
+            self.send(rec, data)
+            if exact:
+                presets._INSTALL = {}
+            agent.files_arrived(rec)
+            self.assertEqual((rec["status"], rec["spec"]["preset"], rec["spec"]["modpack"]["name"]), ("eula", "modpack", "Pack"), rec["error"])
+            got = self.files(rec)
+            self.assertEqual((got["server.jar"], got["mods/a.jar"], "other.jar" in got), (jar, "m", False))
+            self.assertIn("eula=false", got["eula.txt"])
+            self.assertEqual(packs.known_files(rec, None, None, None)["other"], {"a": "b"})
+            agent.SERVERS.clear()
+            shutil.rmtree(rec["datadir"])
+        # another version was chosen: a server like it, not the same one
+        about["spec"]["version"] = "1.20.1"
+        data = self.zip({**files, ".mchoster-backup/about.json": json.dumps(about)})
+        rec = self.make(data, preset="fabric")
+        self.send(rec, data)
+        agent.files_arrived(rec)
+        self.assertEqual(rec["spec"]["preset"], "fabric")
 
     def test_only_a_world(self):
         data = self.zip({"My World/level.dat": "w", "My World/region/r.0.0.mca": "r"})

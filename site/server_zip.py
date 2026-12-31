@@ -12,6 +12,7 @@ import zipfile
 import zlib
 
 BEDROCK_WORLD = "Bedrock level"
+OURS = ".mchoster-backup/about.json"      # see whole.py on the hoster
 LOADERS = ("fabric", "forge", "neoforge")
 # These stay behind, see bring.py on the hoster. For the size only.
 SOFTWARE = {"logs", "crash-reports", "libraries", "versions", "cache", "backups", "simplebackups", "ftbbackups", "ftbbackups2", "definitions",
@@ -75,11 +76,15 @@ class Look:
         """Servers made from a modpack often still have its list of mods lying around, so that alone doesn't tell."""
         if "server.properties" in self.files or any(re.fullmatch(r"(?!overrides/)[^/]+/level\.dat", n) for n in self.files):
             return False
+        if OURS in self.files:
+            return False
         return "modrinth.index.json" in self.files or '"minecraftModpack"' in self._read("manifest.json", whole=True)
 
     def _root(self) -> str:
         if not self.backup and self._is_pack():
             raise NoServer("This is a modpack, not a server. Choose Modpack and then Upload.")
+        if ours := min((n for n in self.files if n == OURS or n.endswith("/" + OURS)), key=len, default=""):
+            return ours[:-len(OURS)]
         if (root := self._shallowest(self._named("server.properties"))) is not None:
             return root
         world = self._shallowest(self._named("level.dat"))
@@ -208,6 +213,17 @@ class Look:
             return "paper", mc, ""
         return self._by_mods() or "vanilla", mc, ""
 
+    def _ours(self) -> dict | None:
+        """What a backup or export from mchoster says about its server."""
+        try:
+            spec = json.loads(self._read(OURS, 64 << 20))["spec"]
+            out = {"preset": spec.get("loader") or spec["preset"], "version": spec.get("version") or "", "loader_version": spec.get("loader_version") or ""}
+            if out["preset"] not in ("vanilla", "paper", "folia", "bedrock", *LOADERS) or not all(re.fullmatch(r"[\w.+\-]{0,64}", v) for v in out.values()):
+                return None
+            return {**out, "pack": str((spec.get("modpack") or {}).get("name") or "")[:80] if spec["preset"] == "modpack" else None}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+
     def _by_mods(self) -> str:
         seen = {}
         for n in [n for n in self.names if re.fullmatch(r"mods/[^/]+\.jar", n)][:40]:
@@ -231,6 +247,7 @@ class Look:
         level = props.get("level-name") or self.level or "world"
         bedrock = any(n in ("bedrock_server", "bedrock_server.exe") or re.match(r"worlds/[^/]+/db/", n) for n in self.names) \
             or self.into.startswith("worlds/")
+        ours = self._ours()
         kept = [n for n in self.names if self.into or not (
             n.split("/")[0] in SOFTWARE or n.startswith(".") or "/" not in n and n.lower().endswith((".jar", ".exe")))]
         out = {"root": self.root, "into": self.into, "level": self.level, "size": sum(self.files[self.root + n].file_size for n in kept),
@@ -238,7 +255,13 @@ class Look:
         if bedrock:
             return {**out, "preset": "bedrock", "notes": self.notes}
         out["world"] = self._world_version(level)
-        out["preset"], version, out["loader_version"] = self._software()
+        if ours:
+            out["ours"], version = True, ours["version"]
+            out["preset"], out["loader_version"] = ours["preset"], ours["loader_version"]
+            if ours["pack"] is not None:
+                self.notes.append(f"Its modpack comes along{': ' + ours['pack'] if ours['pack'] else ''}.")
+        else:
+            out["preset"], version, out["loader_version"] = self._software()
         out["version"] = max(version, out["world"], key=number)
         if not self.into and not out["world"] and not any(n.startswith(level + "/region/") or n == f"{level}/level.dat" for n in self.names):
             if not any("no world" in n for n in self.notes):

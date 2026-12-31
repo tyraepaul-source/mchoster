@@ -1094,6 +1094,16 @@ class LookingIntoZips(unittest.TestCase):
                 f.flush()
                 self.assertEqual(server_zip.look(f.name, backup=True)["preset"], "forge")
 
+    def test_our_own_backup(self):
+        about = lambda **spec: json.dumps({"spec": {"preset": "modpack", "loader": "forge", "version": "1.20.1", "loader_version": "47.2.0", "modpack": {"name": "Big Pack"}, **spec}})
+        files = {"server.properties": "", "world/level.dat": level_dat("1.20.1"), "manifest.json": '"minecraftModpack"'}
+        got = self.is_({**files, ".mchoster-backup/about.json": about()}, "forge", "1.20.1", "47.2.0")
+        self.assertIn("Big Pack", got["notes"][0])
+        self.assertTrue(got["ours"])
+        self.is_({"x/" + n: t for n, t in {**files, ".mchoster-backup/about.json": about(preset="paper", loader="", loader_version="", modpack=None)}.items()}, "paper", "1.20.1", "")
+        for bad in ("{", about(loader="<b>"), about(version=5)):
+            self.assertNotIn("ours", self.look({**files, ".mchoster-backup/about.json": bad}))
+
     def test_other_files(self):
         for files, why in (({"a.txt": ""}, "no Minecraft server"), ({"modrinth.index.json": "{}"}, "modpack")):
             with self.assertRaisesRegex(server_zip.NoServer, why):
@@ -1166,7 +1176,7 @@ class Imports(Paying):
         self.ahead = 0
         self.hoster_takes(fail_once=True)
         self.assertEqual(self.paid(oid), 200)
-        self.assertEqual(self.request["import"], {"id": row["id"], "size": len(self.data), "root": "", "into": "", "level": ""})
+        self.assertEqual(self.request["import"], {"exact": False, "id": row["id"], "size": len(self.data), "root": "", "into": "", "level": ""})
         self.assertFalse(self.request["spec"]["online_mode"])
         srv = db.one("SELECT * FROM servers")
         self.assertEqual((srv["import"], srv["online_mode"]), (row["id"], 0))
@@ -1328,7 +1338,7 @@ class Imports(Paying):
         self.assertEqual((found["preset"], found["version"], found["loader_version"]), ("fabric", "1.21.4", "0.16.9"))
         form = dict(name="New", kind="import", import_id=row["id"], import_kind="fabric", import_version="1.21.4", vcpus=1, ram_gb=2, disk_gb=5, hoster_id=self.hid)
         self.assertEqual(self.post(c, "/servers/new", **form).status_code, 302)
-        self.assertEqual((self.request["spec"]["ram_gb"], self.request["import"]["id"]), (2, row["id"]))
+        self.assertEqual((self.request["spec"]["ram_gb"], self.request["import"]["id"], self.request["import"]["exact"]), (2, row["id"], True))
         # one kept here: the original stays when the import is thrown away
         kept = Path(TMP.name, "kept.zip")
         kept.write_bytes(data)

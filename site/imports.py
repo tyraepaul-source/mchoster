@@ -116,12 +116,12 @@ def begin(user, name, size) -> dict:
     return {"id": row_id, "got": 0, "piece": PIECE}
 
 
-def from_backup(user, server, spec, backup, open_it) -> str:
+def from_backup(user, server, spec, backup, open_it, kept=False) -> str:
     """Get a backup ready to be made into another server, and return the id of its file.
-    `backup`: its size and time. `open_it()`: a path on this machine, or a response to read."""
+    `kept`: it was kept here, where its owner can't change it. `backup`: its size and time. `open_it()`: a path on this machine, or a response to read."""
     row_id = begin(user, f"Backup of {server['name']}", backup["size"])["id"]
     db.run("UPDATE imports SET source=? WHERE id=?", json.dumps({
-        "name": server["name"], "at": backup["at"], "pack": server["preset"] == "modpack", "hoster_id": server["hoster_id"],
+        "name": server["name"], "at": backup["at"], "kept": kept, "pack": server["preset"] == "modpack", "hoster_id": server["hoster_id"],
         "preset": spec.get("loader") if server["preset"] == "modpack" else server["preset"],
         **{k: spec.get(k) or "" for k in ("version", "loader_version")},
         **{k: server[k] for k in ("vcpus", "ram_gb", "disk_gb")}}), row_id)
@@ -223,7 +223,7 @@ def look(row) -> dict:
     except server_zip.NoServer as exc:
         remove(row["id"])
         raise ImportProblem(str(exc)) from exc
-    if row["source"] and found["preset"] != "bedrock":   # no need to guess, and the software isn't in a backup
+    if row["source"] and found["preset"] != "bedrock" and not found.get("ours"):   # no need to guess, and the software isn't in a backup
         source = json.loads(row["source"])
         if source["preset"] in KINDS and source["version"] and server_zip.number(source["version"]) >= server_zip.number(found["world"]):
             found.update({k: source[k] for k in ("preset", "version", "loader_version")})
@@ -259,7 +259,8 @@ def chosen(user, form, disk_gb) -> dict:
         raise ImportProblem(f"Unpacked, this server takes {need:.1f} GB. That doesn't fit on {disk_gb} GB of disk.")
     return {"preset": kind, "version": version, "loader": kind if kind in server_zip.LOADERS else "", "loader_version": build,
             "modpack": None, "online_mode": found["online"],
-            "import": {"id": row["id"], "size": row["size"], **{k: found[k] for k in ("root", "into", "level")}}}
+            # Nobody's software runs just because it is in a .zip, unless it is ours or an admin's.
+            "import": {"exact": bool(json.loads(row["source"] or "{}").get("kept")) or has_perm("manage_servers", user), "id": row["id"], "size": row["size"], **{k: found[k] for k in ("root", "into", "level")}}}
 
 
 # --------------------------------------------------------------- to the hoster

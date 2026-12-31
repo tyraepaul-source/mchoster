@@ -30,7 +30,7 @@
   </fieldset>
   {% if imports %}<fieldset data-for="import" class="stack" id="import" hidden>
     <input type="hidden" name="import_id" value="{{ form.get('import_id', '') }}">
-    <label class="field" data-pick><span>Your server</span><input type="file" accept=".zip,.mcworld"><small>A .zip of the whole server folder, a backup or export from mchoster, or only a world. The world, settings, players, plugins and mods come along. The server software is downloaded fresh.</small></label>
+    <label class="field" data-pick><span>Your server</span><input type="file" accept=".zip,.mcworld"><small>A .zip of the whole server folder, a backup or export from mchoster, or only a world. The world, settings, players, plugins and mods come along. The server software is downloaded fresh. A backup from mchoster also brings its modpack.</small></label>
     <div class="stack sm" data-sending hidden><div class="row"><span style="flex:1;min-width:0;overflow-wrap:anywhere"></span><button type="button" class="btn sm">Cancel</button></div><div class="bar"><i></i></div></div>
     <div class="stack" data-found hidden>
       <div class="card"><div class="row" style="padding:12px 16px"><div class="stack sm" style="flex:1 1 220px;gap:2px;min-width:0"><b style="overflow-wrap:anywhere"></b><span class="soft"></span></div><button type="button" class="btn sm">Choose another</button></div></div>

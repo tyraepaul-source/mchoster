@@ -6,7 +6,8 @@ is only a world, where that goes (`into`). It sends the file in pieces, which ar
 
 What belongs to the server is unpacked: worlds, settings, plugins, mods, players. The software
 is not. It is downloaded fresh afterwards, so nothing in the .zip gets to run that
-its owner couldn't also upload as a plugin.
+its owner couldn't also upload as a plugin. The exception is a backup made by mchoster (whole.py) that the site says
+can be trusted (`exact`): that server comes back as it was, without downloading anything.
 """
 import os
 import shutil
@@ -17,6 +18,7 @@ from pathlib import Path
 import backup
 import config as cfg
 import safefs
+import whole
 from safefs import FsError
 
 PIECE = 1 << 28
@@ -27,8 +29,14 @@ def file(sid) -> Path:
     return cfg.data_root() / ".incoming" / f"{sid}.zip"
 
 
+def client(sid) -> Path:
+    """The modpack that was in the .zip."""
+    return cfg.data_root() / ".incoming" / f"{sid}.pack"
+
+
 def discard(sid):
     file(sid).unlink(missing_ok=True)
+    client(sid).unlink(missing_ok=True)
 
 
 def tidy(known):
@@ -39,7 +47,7 @@ def tidy(known):
 
 def read(raw) -> dict:
     """What the site says about a .zip, checked."""
-    out = {"size": int(raw["size"]), "got": 0, "ready": False}
+    out = {"size": int(raw["size"]), "got": 0, "ready": False, "exact": bool(raw.get("exact"))}
     if out["size"] < 1:
         raise ValueError
     for key in ("root", "into", "level"):
@@ -88,7 +96,16 @@ def receive(rec, at: int, reader, length: int, commit) -> int:
     return incoming["got"]
 
 
-def wanted(name: str, incoming: dict) -> str | None:
+def same(spec, about) -> bool:
+    """Whether the server is to run what the one in the .zip did."""
+    then = about["spec"]
+    if spec["preset"] == "bedrock" or then["preset"] == "bedrock":
+        return spec["preset"] == then["preset"]
+    return (spec["preset"], spec["version"]) == (then["loader"] or then["preset"], then["version"]) \
+        and (spec.get("loader_version") or then["loader_version"]) == then["loader_version"]
+
+
+def wanted(name: str, incoming: dict, software=()) -> str | None:
     """Where a file of the .zip goes, or None if it stays behind."""
     if "/" not in name:
         name = name.replace("\\", "/")               # some Windows programs write them that way
@@ -100,19 +117,28 @@ def wanted(name: str, incoming: dict) -> str | None:
     if incoming["into"]:
         return incoming["into"] + rel
     top, _, rest = rel.partition("/")
+    if rel in software:
+        return rel
     if top in SOFTWARE or top.startswith(".") or top == "__MACOSX" or not rest and top.lower().endswith((".jar", ".exe")):
         return None
     return rel
 
 
-def unpack(rec, progress):
+def unpack(rec, progress) -> dict | None:
+    """Returns what the .zip says about its server (whole.read), if this is to be the same."""
     incoming, base = rec["incoming"], rec["datadir"]
     if not file(rec["id"]).exists():
         raise FsError("the uploaded file is gone. Delete this server and import it again")
     Path(base).mkdir(parents=True, exist_ok=True)
     try:
         with zipfile.ZipFile(file(rec["id"])) as zf:
-            entries = [(info, to) for info in zf.infolist() if (to := wanted(info.filename, incoming))]
+            about = whole.read(zf, incoming["root"], trusted=True) if not incoming["into"] else None
+            if about and not same(rec["spec"], about):
+                about = None
+            if about and not incoming.get("exact"):
+                about["software"] = {}
+            software = about["software"] if about else {}
+            entries = [(info, to) for info in zf.infolist() if (to := wanted(info.filename, incoming, software))]
             total = sum(info.file_size for info, _ in entries)
             if not entries:
                 raise FsError("there is no server in this file")
@@ -127,15 +153,22 @@ def unpack(rec, progress):
                         safefs.mkdir(base, to)
                         continue
                     with zf.open(info) as src:           # compares the checksum at the end
+                        if known := software.get(to):
+                            src = whole.Checked(src, known)
                         safefs.write(base, to, src, info.file_size)
                         if src.read(1):
                             raise FsError("the .zip is damaged")
+                        if known:
+                            src.check()
                 except FsError as exc:
                     raise FsError(f"{info.filename[-200:]}: {exc}", exc.status) from exc
                 done += info.file_size
                 if time.time() - told > 1:
                     told = time.time()
                     progress(min(99, 100 * done // (total or 1)))
+            if about:
+                whole.client(zf, client(rec["id"]), incoming["root"])
+            return about
     except RuntimeError as exc:
         raise FsError("the .zip has a password" if "encrypted" in str(exc) else "the .zip can't be read") from exc
     except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, ValueError, OSError) as exc:
