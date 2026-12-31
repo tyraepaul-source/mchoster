@@ -2,11 +2,14 @@
 import gzip
 import hashlib
 import hmac
+import http.server
 import io
 import json
 import re
 import sys
+import socket
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -31,6 +34,7 @@ import fleet
 import hosters
 import imports
 import kinds
+import limits
 import modpacks
 import mods
 import billing
@@ -41,6 +45,8 @@ import properties
 import server_zip
 import subscriptions
 import theme
+import webhooks
+from werkzeug.datastructures import ImmutableMultiDict
 
 auth.ITERATIONS = 1000
 CAP = {"available_threads": 8, "available_ram_gb": 32, "available_disk_gb": 100, "isolated": True,
@@ -2115,6 +2121,184 @@ class Access(Base):
         config.update(mode="homelab")
         self.addCleanup(config.update, mode="public")
         self.assertEqual(c.get("/servers").status_code, 302)
+
+
+class Webhooks(Base):
+    def setUp(self):
+        super().setUp()
+        db.run("DELETE FROM webhooks")
+        self.sent = []
+        self.addCleanup(setattr, webhooks._queue, "put_nowait", webhooks._queue.put_nowait)
+        webhooks._queue.put_nowait = self.sent.append
+        webhooks._last.clear(), webhooks._down.clear()
+        self.hid = self.hoster()
+        self.row = db.one("SELECT * FROM hosters WHERE id=?", self.hid)
+        self.ann, self.ben = self.user("ann"), self.user("ben")
+        self.root = self.user("root", "superadmin")
+        self.sid = db.run("INSERT INTO servers (user_id, hoster_id, hoster_server_id, name, preset, version, vcpus, ram_gb, disk_gb, host_port) "
+                          "VALUES (?,?,'srv_a','Castle','vanilla','1.21.1',1,1,1,25600)", self.ann, self.hid).lastrowid
+
+    def hook(self, uid, *events, **more):
+        return webhooks.save({"name": "x", "url": "https://example.com/x", "kind": "json", "events": json.dumps(events), **more}, uid)
+
+    def live(self, status="running", **more):
+        webhooks.look(self.row, {"ok": True, "servers": {"srv_a": {"status": status, "live": {}, **more}}})
+        out = [(h, d["event"], d["text"]) for h, d in self.sent]
+        self.sent.clear()
+        return out
+
+    def test_what_is_noticed(self):
+        mine = self.hook(self.ann, *[e for e, x in webhooks.EVENTS.items() if not x[2]])
+        self.assertEqual(self.live("stopped"), [])                    # the first look is only a start
+        self.live("starting")
+        self.assertEqual(self.live("running"), [(mine, "server.started", "Castle is running.")])
+        players = lambda *n, online=None: {"live": {"players": {"online": len(n) if online is None else online, "names": list(n)}}}
+        self.live(**players())
+        self.assertEqual(self.live(**players("Kim")), [(mine, "player.joined", "Kim joined Castle. 1 online.")])
+        self.assertEqual(self.live(**players("Lee")), [(mine, "player.joined", "Lee joined Castle. 1 online."), (mine, "player.left", "Kim left Castle. 1 online.")])
+        self.assertEqual(self.live(**players("Kim", online=40)), [])   # it doesn't name everybody any more
+        self.assertEqual([e for _, e, _ in self.live("starting", crash={"at": 5, "why": "Boom."})], ["server.crashed"])
+        self.assertEqual(self.live("running", crash={"at": 5, "why": "Boom."})[0][1], "server.started")
+        self.live("stopping"), self.live("starting")                   # a restart is no stop
+        self.assertEqual([e for _, e, _ in self.live("running")], ["server.started"])
+        self.assertEqual(self.live("crashed", error="No memory."), [(mine, "server.crashed", "Castle crashed. No memory.")])
+        self.assertEqual(self.live("fixing", question={"id": "q", "text": "Remove Core"}), [
+            (mine, "fix.question", "The pack fixer of Castle waits for an answer. Remove Core?")])
+        self.assertEqual(self.live("fixing", question={"id": "q", "text": "Remove Core"}), [])
+        self.assertEqual([e for _, e, _ in self.live("crashed", unfixed=True, error="No.")], ["fix.failed"])
+        self.live("fixing")
+        self.assertEqual([e for _, e, _ in self.live("starting", unfixed=False)], ["fix.done"])
+        self.assertEqual([e for _, e, _ in self.live("starting", backup={"at": 9, "ok": False, "error": "Full"})], ["backup.failed"])
+        self.assertEqual(self.live("starting", backup={"at": 10, "ok": True, "result": "same"}), [])
+
+    def test_who_is_told(self):
+        anns, bens = self.hook(self.ann, "server.stopped"), self.hook(self.ben, "server.stopped")
+        whole, other = self.hook(self.root, "server.stopped", "hoster.down", whole=1), self.hook(self.root, "server.stopped", servers="[999]")
+        told = lambda: (self.live("running"), sorted(h for h, _, _ in self.live("stopped")))[1]
+        self.assertEqual(told(), sorted([anns, whole]))
+        db.run("INSERT INTO user_groups (name, limits) VALUES ('G', ?)", limits.NOTHING)
+        gid = db.one("SELECT id FROM user_groups")["id"]
+        self.addCleanup(db.run, "DELETE FROM user_groups")
+        db.run("UPDATE users SET group_id=? WHERE id IN (?,?)", gid, self.ann, self.ben)
+        db.run("UPDATE servers SET shared=1 WHERE id=?", self.sid)
+        self.assertEqual(told(), sorted([anns, bens, whole]))         # shared with ben now
+        db.run("UPDATE servers SET shared=0 WHERE id=?", self.sid)
+        db.run("UPDATE users SET disabled=1 WHERE id=?", self.ann)
+        self.assertEqual(told(), [whole])
+        # Hosters that are away for a moment are nobody's business.
+        webhooks.look(self.row, {"ok": False, "error": "no"})
+        self.assertEqual(self.sent, [])
+        webhooks._down[self.hid][0] -= 100
+        webhooks.look(self.row, {"ok": False, "error": "no"})
+        webhooks.look(self.row, {"ok": False, "error": "no"})
+        self.assertEqual([(h, d["event"]) for h, d in self.sent], [(whole, "hoster.down")])
+        db.run("UPDATE users SET role='admin', perms='[]' WHERE id=?", self.root)
+        self.sent.clear()
+        self.assertEqual(told(), [])                                   # no longer an admin of everything
+
+    def test_nobody_reaches_another_ones(self):
+        c, bens = self.client("ann"), self.hook(self.ben, "server.stopped")
+        for action in ("test", "toggle", "delete"):
+            self.assertEqual(self.post(c, f"/webhooks/{bens}/{action}").status_code, 404)
+        self.assertEqual(self.post(c, "/webhooks/save", id=bens, url="https://evil.com", event="server.stopped").status_code, 404)
+        self.assertNotIn(f"hook-{bens}", c.get("/webhooks").text)
+        self.post(c, "/webhooks/save", url="https://discord.com/api/webhooks/1/x", event=["server.stopped", "user.registered"], whole="1", some="1", server=[self.sid, 12345])
+        w = db.one("SELECT * FROM webhooks WHERE user_id=?", self.ann)
+        self.assertEqual((w["kind"], w["whole"], w["events"], w["servers"]), ("discord", 0, '["server.stopped"]', f"[{self.sid}]"))
+        page = self.client("root").get("/webhooks").text
+        self.assertIn(f"hook-{bens}", page)
+        self.assertNotIn(db.one("SELECT secret FROM webhooks WHERE id=?", bens)["secret"], page)
+        self.assertEqual(self.post(self.client("root"), f"/webhooks/{bens}/toggle").status_code, 302)
+        self.assertEqual(db.one("SELECT enabled FROM webhooks WHERE id=?", bens)["enabled"], 0)
+        for bad in ("ftp://a.com", "javascript:x", "https://u:p@a.com/", "https://a.com:99999/", "http://a b.com", "nothing"):
+            with self.assertRaises(webhooks.WebhookError, msg=bad):
+                webhooks.read(ImmutableMultiDict([("url", bad), ("event", "server.stopped")]), None, False)
+
+    def test_only_the_outside_can_be_called(self):
+        for ip in ("127.0.0.1", "10.0.0.1", "192.168.77.1", "172.17.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1%eth0", "fd00::1",
+                   "::ffff:192.168.77.1", "64:ff9b::c0a8:1", "2002:c0a8:1::", "224.0.0.1", "::"):
+            self.assertFalse(webhooks.outside(ip), ip)
+        for ip in ("1.1.1.1", "2606:4700:4700::1111", "::ffff:1.1.1.1"):
+            self.assertTrue(webhooks.outside(ip), ip)
+        got = []
+
+        class Receiver(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append((self.path, dict(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(302 if self.path == "/go" else 429 if self.path == "/busy" else 204)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Retry-After", "2.5")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Receiver)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        here = f"http://127.0.0.1:{server.server_port}"
+        anns, mine = (db.one("SELECT * FROM webhooks WHERE id=?", self.hook(u, "server.stopped", url=here + "/x")) for u in (self.ann, self.root))
+        data = {"event": "server.stopped", "text": "Castle stopped.", "at": 0, "server": {"id": 1, "name": "Castle", "owner": "ann", "address": "a.b"}}
+        with self.assertRaisesRegex(webhooks.WebhookError, "private network"):
+            webhooks.deliver(anns, data)
+        # A name that leads outside at first and inside a moment later: only the first answer is used.
+        look = socket.getaddrinfo
+        self.addCleanup(setattr, socket, "getaddrinfo", look)
+        asked = []
+        socket.getaddrinfo = lambda *a, **k: asked.append(a) or [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.77.1" if len(asked) > 1 else "203.0.113.9", 80))]
+        real = webhooks.socket.socket.connect
+        self.addCleanup(setattr, webhooks, "outside", webhooks.outside)
+        webhooks.outside = lambda ip: ip == "203.0.113.9"
+        to = []
+
+        class Fake(socket.socket):
+            def connect(self, where):
+                to.append(where)
+                raise OSError("stop")
+        self.addCleanup(setattr, socket, "socket", socket.socket)
+        plain, socket.socket = socket.socket, Fake
+        with self.assertRaises(webhooks.WebhookError):
+            webhooks.deliver(anns, data)
+        socket.socket, socket.getaddrinfo = plain, look
+        self.assertEqual((to, len(asked)), ([("203.0.113.9", 80)], 1))
+        self.assertEqual(got, [])
+        webhooks.deliver(mine, data)                                   # an admin of everything may use the own network
+        path, headers, sent = got.pop()
+        self.assertEqual(headers["X-Mchoster-Signature"], "sha256=" + hmac.new(mine["secret"].encode(), sent, "sha256").hexdigest())
+        self.assertEqual(json.loads(sent)["server"]["name"], "Castle")
+        with self.assertRaisesRegex(webhooks.WebhookError, "302"):     # not followed
+            webhooks.deliver({**mine, "url": here + "/go"}, data)
+        self.assertEqual([p for p, *_ in got], ["/go"])
+        with self.assertRaises(webhooks.WebhookError) as caught:
+            webhooks.deliver({**mine, "url": here + "/busy"}, data)
+        self.assertEqual(caught.exception.later, 3)
+
+    def test_the_shape_of_a_message(self):
+        data = {"event": "player.joined", "text": "@everyone <b>&", "at": 0, "server": {"name": "Castle", "owner": "ann", "address": "a.b"}}
+        hook = {"kind": "discord", "message": ""}
+        out = json.loads(webhooks.body(hook, data))
+        self.assertEqual((out["allowed_mentions"], out["embeds"][0]["title"]), ({"parse": []}, "Player joined: Castle"))
+        self.assertIn("&lt;b&gt;&amp;", json.loads(webhooks.body({**hook, "kind": "slack"}, data))["text"])
+        self.assertEqual(json.loads(webhooks.body({**hook, "kind": "teams"}, data))["type"], "message")
+        self.assertEqual(json.loads(webhooks.body({"kind": "json", "message": "{server} at {address}: {text}"}, data))["text"], "Castle at a.b: @everyone <b>&")
+
+    def test_it_gives_up_in_the_end(self):
+        self.addCleanup(setattr, webhooks, "deliver", webhooks.deliver)
+        self.addCleanup(setattr, webhooks, "TRIES", webhooks.TRIES)
+        webhooks.TRIES = (0, 0)
+        tries = []
+
+        def fail(hook, data):
+            tries.append(1)
+            exc = webhooks.WebhookError("nope")
+            exc.later = None
+            raise exc
+        webhooks.deliver = fail
+        hid = self.hook(self.ann, "server.stopped")
+        for _ in range(webhooks.GIVE_UP + 3):
+            webhooks._send(hid, {})
+        w = db.one("SELECT * FROM webhooks WHERE id=?", hid)
+        self.assertEqual((w["enabled"], w["fails"], len(tries)), (0, webhooks.GIVE_UP, webhooks.GIVE_UP * 2))
+        self.assertIn("turned off", w["error"])
 
 
 if __name__ == "__main__":

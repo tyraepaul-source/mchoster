@@ -16,6 +16,7 @@ import holds
 import hosters as hoster_api
 import pages
 import properties
+import webhooks
 from hosters import HosterError
 
 INTERVAL = 4
@@ -63,6 +64,7 @@ def poll(hoster) -> dict:
     if current and current["asked"] > asked:
         return current           # a newer answer arrived while we waited
     _snap[hoster["id"]] = snap
+    webhooks.look(hoster, snap)
     if snap["ok"]:
         db.run("UPDATE hosters SET last_seen=datetime('now'), last_capacity=? WHERE id=?",
                json.dumps(snap["capacity"]), hoster["id"])

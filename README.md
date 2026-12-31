@@ -501,6 +501,21 @@ its address. `{group}` is left out for owners who are in no group.
 
 Bedrock servers have no addresses of their own, because Bedrock never says which name a player typed.
 
+## Webhooks
+
+**Webhooks** in the menu sends a message to Discord, Slack, Mattermost or Microsoft Teams, or calls your own program, when
+a server starts, stops or crashes, a player joins, a backup fails, the pack fixer needs an answer, and more.
+
+- **Everybody has their own.** They tell about servers that person can use, and stop doing so when that ends.
+- **For the whole site**: admins who control every server can also make webhooks about all servers, hosters that can't be
+  reached, new accounts and orders. They see everybody's webhooks too, and can change or turn them off.
+- **Your own words**: under **Advanced**, with `{server}`, `{text}`, `{address}` and others filled in.
+- **Your own program** gets JSON. The header `X-Mchoster-Signature` is `sha256=` and the HMAC-SHA256 of the body, made with
+  the secret shown under **Advanced**.
+
+Only admins who control every server can call an address inside your own network. For everyone else that is refused. A webhook
+that fails 25 times in a row is turned off.
+
 ## Updates
 
 The site asks GitHub for a new release every 6 hours, and shows admins without limits a
@@ -555,7 +570,7 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           theme.py, modpacks.py, mods.py (adding single mods), packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           names.py (who names addresses), webhooks.py, theme.py, modpacks.py, mods.py (adding single mods), packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), curseforge.py, packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
            mirror.py (receiving copies), bring.py (importing), pieces.py (large uploads), unzip.py, datapacks.py, backup.py (making, exporting, restoring), whole.py (software and modpack in a backup). Standard library only

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, ago, confirm, csrf_field with context %}
+{% block title %}Webhooks{% endblock %}
+{% macro editor(id, w=None, whole=False) %}{% set on = w.events|from_json if w else USUAL %}{% set some = w.servers|from_json if w else [] %}{% set whole = w.whole if w else whole %}
+<dialog id="{{ id }}" class="mid"><form method="post" action="{{ url_for('webhook_save') }}" data-conditional>{{ csrf_field() }}
+  <header><h2>{{ w.name if w else 'New webhook' }}</h2><p>{% if whole %}Tells about every server and about the site itself.{% elif w and w.user_id != user.id %}Belongs to {{ w.owner }}. It only tells about servers they can use.{% else %}Tells about servers you can use.{% endif %}</p></header>
+  <input type="hidden" name="id" value="{{ w.id if w else '' }}">{% if whole %}<input type="hidden" name="whole" value="1">{% endif %}
+  <label class="field"><span>Address</span><input name="url" type="url" value="{{ w.url if w else '' }}" required maxlength="2000" autocomplete="off" placeholder="https://discord.com/api/webhooks/…"><small>In Discord: the channel's settings, Integrations, Webhooks, Copy Webhook URL. Keep it to yourself: anyone who has it can post there</small></label>
+  <div class="cols"><label class="field"><span>Name</span><input name="name" value="{{ w.name if w else '' }}" maxlength="60" placeholder="Server channel"></label>
+  <label class="field"><span>Goes to</span><select name="kind">{% if not w %}<option value="">Recognise it by the address</option>{% endif %}{% for key, label in HOOK_KINDS.items() %}<option value="{{ key }}" {{ 'selected' if w and w.kind == key }}>{{ label }}</option>{% endfor %}</select></label></div>
+  <fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Tell me when</legend><div class="ticks open">{% for key, (label, _, site) in EVENTS.items() if whole or not site %}<label class="check"><input type="checkbox" name="event" value="{{ key }}" {{ 'checked' if key in on or not w and site }}><span>{{ label }}</span></label>{% endfor %}</div></fieldset>
+  {% if whole or choices|length > 1 or some %}<fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Servers</legend>
+    <label class="check"><input type="checkbox" name="some" value="1" {{ 'checked' if some }}><span>Only some of them<small>Otherwise all{% if not whole %} you can use{% endif %}, also ones that are made later</small></span></label>
+    <div class="ticks" data-when="some=1" hidden>{% for s in choices %}<label class="check"><input type="checkbox" name="server" value="{{ s.id }}" {{ 'checked' if s.id in some }}><span>{{ s.name }}</span></label>{% endfor %}</div></fieldset>{% endif %}
+  <details class="more" {{ 'open' if w and w.message }}><summary>Advanced</summary><div class="stack" style="padding-top:12px">
+    <label class="field"><span>Message <span class="faint">(optional)</span></span><textarea name="message" rows="2" maxlength="1000" placeholder="{text}">{{ w.message if w else '' }}</textarea><small>Your own words. These are filled in: {% for x in WORDS %}<code>{{ '{' ~ x ~ '}' }}</code> {% endfor %}</small></label>
+    {% if w and w.kind == 'json' and w.user_id == user.id %}<label class="field"><span>Secret</span><input value="{{ w.secret }}" readonly><small>The header X-Mchoster-Signature is the HMAC-SHA256 of the message with this, so your program can check that it comes from here</small></label>{% endif %}</div></details>
+  <div class="actions">{% if w %}<button type="button" class="btn danger" data-open="delete-hook-{{ w.id }}" style="margin-right:auto">Delete</button>{% endif %}<button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
+</form></dialog>
+{% if w %}{{ confirm('delete-hook-' ~ w.id, url_for('webhook_action', hook_id=w.id, action='delete'), 'Delete ' ~ w.name ~ '?', 'Nothing is sent there any more.', 'Delete') }}{% endif %}
+{% endmacro %}
+{% macro list(rows, owner=False) %}
+<div class="card"><table class="table responsive"><thead><tr><th>Name</th>{% if owner %}<th>Of</th>{% endif %}<th>Tells about</th><th>Last sent</th><th></th></tr></thead><tbody>
+{% for w in rows %}{% set on = w.events|from_json %}{% set some = w.servers|from_json %}
+<tr><td class="full"><span style="font-weight:500">{{ w.name }}</span><small>{{ HOOK_KINDS[w.kind] }}</small></td>{% if owner %}<td data-label="Of">{{ w.owner }}</td>{% endif %}
+  <td data-label="Tells about"><span class="soft">{{ on|length }} thing{{ 's' if on|length != 1 }}{% if some %}, {{ some|length }} server{{ 's' if some|length != 1 }}{% endif %}</span></td>
+  <td data-label="Last sent">{% if not w.enabled %}<span class="badge">Off</span>{% endif %}{% if w.error %}<span class="status" data-tone="bad" style="white-space:normal"><i class="dot"></i><span>{{ w.error }}</span></span>{% elif w.at %}<span class="status" data-tone="ok"><i class="dot"></i><span>{{ ago(w.at|utc) }}</span></span>{% elif w.enabled %}<span class="soft">Not yet</span>{% endif %}</td>
+  <td class="end"><div class="row tight"><form method="post" action="{{ url_for('webhook_action', hook_id=w.id, action='test') }}">{{ csrf_field() }}<button class="btn sm">Test</button></form><form method="post" action="{{ url_for('webhook_action', hook_id=w.id, action='toggle') }}">{{ csrf_field() }}<button class="btn sm">Turn {{ 'off' if w.enabled else 'on' }}</button></form><button type="button" class="btn sm" data-open="hook-{{ w.id }}">Edit</button></div></td></tr>
+{% endfor %}</tbody></table></div>{% for w in rows %}{{ editor('hook-' ~ w.id, w) }}{% endfor %}
+{% endmacro %}
+{% block content %}
+<div class="head"><div><h1>Webhooks</h1><p>Get a message in Discord, Slack or Teams, or call your own program, when something happens to a server.</p></div>
+  <button type="button" class="btn {{ 'primary' if not every }}" data-open="new-hook">{{ icon('plus') }}New webhook</button></div>
+{{ editor('new-hook') }}
+{% if mine %}{{ list(mine) }}{% elif not (every and (whole or others)) %}<div class="empty">{{ icon('send') }}<h2>No webhooks yet</h2><p>For example, a message in your Discord when a server crashes.</p></div>{% endif %}
+{% if every %}
+<section class="stack"><div class="head"><div><h2>For the whole site</h2><p>Every server, hosters that can't be reached, new accounts and orders. Shared by all admins who control every server.</p></div><button type="button" class="btn" data-open="new-whole">{{ icon('plus') }}New for the site</button></div>
+{{ editor('new-whole', whole=True) }}{% if whole %}{{ list(whole) }}{% endif %}</section>
+{% if others %}<section class="stack"><div class="head"><div><h2>Of others</h2><p>What users and other admins set up for themselves.</p></div></div>{{ list(others, True) }}</section>{% endif %}
+{% endif %}
+{% endblock %}

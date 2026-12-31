@@ -49,6 +49,7 @@ import subscriptions
 import routing_views
 import theme
 import updates
+import webhooks
 from auth import has_perm, login_required, needs
 from backups import BackupError
 from copies import CopyError
@@ -60,6 +61,7 @@ from modpacks import PackError
 from provisioning import ProvisionError
 from routing import RoutingError
 from updater import UpdateError
+from webhooks import WebhookError
 
 app = Flask(__name__)
 app.config.update(
@@ -246,6 +248,12 @@ def _money(cents):
     return "Free" if not cents else f"${cents / 100:,.2f}"
 
 
+@app.template_filter("utc")
+def _utc(at):
+    """A moment in seconds, the way the database writes them."""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(at))
+
+
 @app.template_filter("from_json")
 def _from_json(value):
     return json.loads(value or "[]")
@@ -397,6 +405,7 @@ def register():
             auth.register_throttle.hit(request.remote_addr)
             auth.login(user)
             db.audit(user["username"], "user.register")
+            webhooks.emit("user.registered", text=f"{user['username']} made an account.")
             return redirect(url_for("plans"))
     return render_template("register.html", captcha=captcha.new() if site_cfg.captcha() else None)
 
@@ -494,6 +503,75 @@ def group():
         hosters=[(h, given["hosters"][str(h["id"])], limits.used(h["id"], group_id=mine["id"])) for h in usable_hosters()],
         members=[(m, limits.used(user_id=m["id"])) for m in groups.members(mine["id"])] if mine["sharing"] else [],
         shared=[s for s in visible_servers() if s["owner_group"] == mine["id"] and (s["shared"] or groups.shared_with(s["id"]))] if mine["sharing"] else [])
+
+
+# ----------------------------------------------------------------- webhooks
+
+def _webhook(hook_id):
+    """One this person may change: their own, or any for an admin who controls every server."""
+    me = auth.current_user()
+    hook = db.one("SELECT * FROM webhooks WHERE id=?", hook_id)
+    if not hook or hook["user_id"] != me["id"] and not limits.sees_all(me):
+        abort(404)
+    return hook
+
+
+@app.get("/webhooks")
+@login_required
+def webhooks_page():
+    me = auth.current_user()
+    every = limits.sees_all(me)
+    rows = db.all("SELECT w.*, u.username owner FROM webhooks w JOIN users u ON u.id=w.user_id "
+                  + ("" if every else "WHERE w.user_id=? ") + "ORDER BY w.name COLLATE NOCASE", *(() if every else (me["id"],)))
+    return render_template("webhooks.html", every=every, mine=[w for w in rows if w["user_id"] == me["id"] and not w["whole"]],
+                           whole=[w for w in rows if w["whole"]], others=[w for w in rows if w["user_id"] != me["id"] and not w["whole"]],
+                           EVENTS=webhooks.EVENTS, HOOK_KINDS=webhooks.KINDS, USUAL=webhooks.USUAL, WORDS=webhooks.WORDS,
+                           choices=[{"id": s["id"], "name": s["name"]} for s in visible_servers()])
+
+
+@app.post("/webhooks/save")
+@login_required
+def webhook_save():
+    me = auth.current_user()
+    old = _webhook(request.form["id"]) if request.form.get("id") else None
+    try:
+        values = webhooks.read(request.form, me, limits.sees_all(me))
+        allowed = {s["id"] for s in visible_servers()}
+        values["servers"] = json.dumps([i for i in json.loads(values["servers"]) if i in allowed])
+        if request.form.get("some") and values["servers"] == "[]":
+            raise WebhookError("Choose at least one server, or all of them.")
+        webhooks.save(values, me["id"], old and old["id"])
+        db.audit(actor(), "webhook.update" if old else "webhook.create", f"{values['name']} ({webhooks.KINDS[values['kind']]})")
+        flash("Webhook saved. Press Test to see if it arrives.", "ok")
+    except WebhookError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("webhooks_page"))
+
+
+@app.post("/webhooks/<int:hook_id>/<any(toggle, delete, test):action>")
+@login_required
+def webhook_action(hook_id, action):
+    hook = _webhook(hook_id)
+    if action == "test":
+        if auth.webhook_throttle.blocked(str(auth.current_user()["id"])):
+            flash("That's a lot of tests. Wait a few minutes.", "error")
+            return redirect(url_for("webhooks_page"))
+        auth.webhook_throttle.hit(str(auth.current_user()["id"]))
+        try:
+            webhooks.deliver(hook, {"event": "test", "text": "It works. This is what messages look like.", "at": int(time.time())})
+            db.run("UPDATE webhooks SET at=?, error='', fails=0 WHERE id=?", time.time(), hook_id)
+            flash("Sent. Look if it arrived.", "ok")
+        except WebhookError as exc:
+            db.run("UPDATE webhooks SET at=?, error=? WHERE id=?", time.time(), str(exc)[:300], hook_id)
+            flash(f"That didn't work: {exc}.", "error")
+        return redirect(url_for("webhooks_page"))
+    if action == "toggle":
+        db.run("UPDATE webhooks SET enabled=1-enabled, fails=0 WHERE id=?", hook_id)
+    else:
+        db.run("DELETE FROM webhooks WHERE id=?", hook_id)
+    db.audit(actor(), f"webhook.{action}", hook["name"])
+    flash({"toggle": f"{hook['name']} is {'off' if hook['enabled'] else 'on'}.", "delete": f"{hook['name']} was deleted."}[action], "ok")
+    return redirect(url_for("webhooks_page"))
 
 
 # ------------------------------------------------------------------ servers
@@ -1525,6 +1603,7 @@ def server_delete(server_id):
         return redirect(url_for("server_settings", server_id=server_id))
     backups.remove_all(server_id)
     db.audit(actor(), "server.delete", f"#{server_id} {srv['name']} on {srv['hoster']} ({status})")
+    webhooks.emit("server.deleted", srv)
     fleet.poll(remote.hoster)
     routing.publish()
     flash(f"{srv['name']} was deleted." + (
@@ -1846,6 +1925,7 @@ def order_new(listing_id):
                     user["id"], plan["id"], plan["price_cents"], int(bool(plan["price_cents"]) and site_cfg.monthly()),
                     json.dumps({"name": name, "chosen": chosen})).lastrowid
             db.audit(actor(), "order.create", f"order {order_id}: {plan['name']}")
+            webhooks.emit("order.placed", text=f"{user['username']} ordered {plan['name']}.")
             if not plan["price_cents"]:
                 try:
                     sid = provisioning.fulfil(order_id, ("pending_payment",), paid=False)
@@ -2637,6 +2717,7 @@ def main():
     subscriptions.start()
     imports.start()
     updates.start()
+    webhooks.start()
     # Read every page now: during an update the files change before this program does.
     for name in app.jinja_env.list_templates():
         app.jinja_env.get_template(name)

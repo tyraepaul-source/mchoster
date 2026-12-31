@@ -108,6 +108,22 @@ CREATE TABLE IF NOT EXISTS imports (             -- servers brought along as a .
     at REAL NOT NULL,
     found TEXT NOT NULL DEFAULT ''               -- JSON, what is in it
 );
+CREATE TABLE IF NOT EXISTS webhooks (            -- see webhooks.py
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    whole INTEGER NOT NULL DEFAULT 0,            -- for the whole site, made by an admin
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,                          -- discord | slack | teams | json
+    url TEXT NOT NULL,
+    events TEXT NOT NULL,                        -- JSON list
+    servers TEXT NOT NULL DEFAULT '[]',          -- JSON list of ids, [] = all they may use
+    message TEXT NOT NULL DEFAULT '',
+    secret TEXT NOT NULL,                        -- signs what is sent as JSON
+    enabled INTEGER NOT NULL DEFAULT 1,
+    at REAL NOT NULL DEFAULT 0,                  -- last tried
+    error TEXT NOT NULL DEFAULT '',
+    fails INTEGER NOT NULL DEFAULT 0             -- in a row
+);
 CREATE TABLE IF NOT EXISTS mod_pairs (           -- the same mod in both places, see mods.py
     modrinth TEXT NOT NULL,
     curseforge TEXT NOT NULL,

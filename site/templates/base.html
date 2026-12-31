@@ -14,6 +14,7 @@
       {% if may('create') %}{{ item('plans', 'Get a server', 'package', ('order_new',)) }}{% endif %}
       {{ item('orders', 'My orders', 'receipt') }}
       {% endif %}
+      {{ item('webhooks_page', 'Webhooks', 'send') }}
       {% if group %}{{ item('group', 'My group', 'users') }}{% endif %}
       {% set admin_items %}
       {% if 'manage_hosters' in perms %}{{ item('admin_hosters', 'Hosters', 'hard-drive') }}{% endif %}

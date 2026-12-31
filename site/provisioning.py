@@ -20,6 +20,7 @@ import kinds
 import hosters as hoster_api
 import limits
 import modpacks
+import webhooks
 from hosters import HosterError
 
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
@@ -125,6 +126,7 @@ def _add(user, hoster, row, request) -> int:
     fleet.poll(hoster)
     db.audit(auth.named(user["username"]), "server.create",
              f"#{server_id} {name} on {hoster['name']} ({vcpus} vCPU, {ram_gb} GiB)")
+    webhooks.emit("server.created", (hoster["id"], sid))
     return server_id
 
 
