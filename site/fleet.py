@@ -24,6 +24,7 @@ NEW_GRACE = 30      # a server this young may not be on the hoster's list yet
 
 WITHOUT_MODS = ("vanilla", "paper", "folia", "bedrock")
 PLUGINS = ("paper", "folia")
+PATIENCE = 10            # seconds a server gets to stop before the page offers to kill it
 MODDED = {"modpack", "fabric", "forge", "neoforge"}      # a server can become another one of these, see packs.py
 
 # status: (label, tone, is it changing right now)
@@ -153,7 +154,10 @@ def describe(srv) -> dict:
         error = "The hoster has no record of this server, so there is nothing to start. " \
                 "You can remove the entry."
     label, tone, busy = STATUS.get(status, (status, "off", False))
-    if ending := status == "fixing" and phase == "Stopping":          # the pack fixer was told to stop
+    since = live.get("stopping") if live else None
+    if since is not None:
+        since += round(time.time() - snap["at"])
+    if ending := status == "fixing" and (since is not None or phase == "Stopping"):      # the pack fixer was told to stop
         label, phase = "Stopping", None
     asleep = (live.get("sleep") or "") if live and status in ("stopped", "crashed", "eula", "error") else ""
     if asleep:
@@ -165,6 +169,7 @@ def describe(srv) -> dict:
     return {
         "id": srv["id"], "status": status, "asleep": asleep, "label": label, "tone": tone, "busy": busy,
         "error": error, "phase": phase, "started_at": started,
+        "patience": max(0, PATIENCE - since) if since is not None else None,       # until it can be forced
         "players": players, "job": live.get("job") if live else None,
         "waiting": waiting(srv, live) if live and status == "running" else None,
         "crash": live.get("crash") if live and status in ("starting", "running") else None,
@@ -177,6 +182,7 @@ def describe(srv) -> dict:
         "can": {
             "start": status in ("stopped", "crashed") and wakes,
             "stop": status in ("starting", "running", "fixing") and not ending,
+            "kill": since is not None and since >= PATIENCE,
             "restart": status == "running",
             "retry": status == "error" and wakes, "eula": status == "eula" and wakes,
             "fix": (status == "crashed" or status == "stopped" and bool(live.get("unfixed"))) and wakes and srv["preset"] not in WITHOUT_MODS,

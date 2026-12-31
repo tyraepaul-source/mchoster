@@ -482,6 +482,12 @@ class ProcessBackend(Backend):
             os.killpg(p.pid, signal.SIGKILL)
             p.wait(timeout=10)
 
+    def kill(self, rec):
+        p = self._procs.get(rec["id"])
+        if p and p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait(timeout=10)
+
     def states(self):
         return {sid: {"running": p.poll() is None, "exit": p.returncode or 0, "oom": False}
                 for sid, p in list(self._procs.items())}

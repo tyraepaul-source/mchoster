@@ -189,7 +189,12 @@ function fixable() {
   btn.disabled = !["stopped", "crashed"].includes(status);
   btn.title = status === "running" ? "Stop the server first" : "";
 }
+let forceSoon;
 function show(live) {
+  if (live.patience > 0) {           // the next look would come seconds after it can be forced
+    clearTimeout(forceSoon);
+    forceSoon = setTimeout(() => refresh(), live.patience * 1000 + 300);
+  }
   $$(`[data-server="${live.id}"]`).forEach((root) => {
     root.dataset.status = live.status;
     // Linked, unlinked or moved elsewhere: the rest of the page has changed too.

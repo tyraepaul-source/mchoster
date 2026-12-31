@@ -165,7 +165,7 @@ LOOKING = {"api_console", "order_new", "order_server"}           # fine as long 
 # The settings page leaves out what isn't allowed. Players' games download textures, without an account.
 FOR_ALL = {"server_console", "server_settings", "api_server", "textures"}
 MOD_FILE = re.compile(r"(mods|plugins)(-disabled)?/[^/\\\0]+\.jar|([^/\\\0]+/)?datapacks(-disabled)?/[^/\\\0]+\.zip", re.I)
-CAN = {"start": "power", "stop": "power", "restart": "power", "retry": "power", "eula": "power", "fix": "power",
+CAN = {"start": "power", "stop": "power", "kill": "power", "restart": "power", "retry": "power", "eula": "power", "fix": "power",
        "command": "console", "duplicate": "resources", "unlink": "resources", "backup": "backups"}
 
 
@@ -1204,17 +1204,17 @@ def server_unlink(server_id):
     return redirect(url_for("server_console", server_id=server_id))
 
 
-@app.post("/api/servers/<int:server_id>/<any(start, stop, restart, retry, fix, eula):action>")
+@app.post("/api/servers/<int:server_id>/<any(start, stop, kill, restart, retry, fix, eula):action>")
 @login_required
 def api_server_action(server_id, action):
     srv, remote = load_server(server_id)
     if srv["live"]["held"] and not srv["live"]["can"].get(action):
         abort(409, srv["live"]["phase"] or "This server stands by for another one. Unlink it first.")
-    if srv["live"]["paused"] and action != "stop":
+    if srv["live"]["paused"] and action not in ("stop", "kill"):
         abort(409, "This server is paused because it isn't paid for. It can start again after a payment.")
     extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action in ("retry", "fix", "eula") else {}
     extra["public_host"] = provisioning.public_host(remote.hoster)
-    if srv["asleep"] and action != "stop" and not limits.sees_all(auth.current_user()):
+    if srv["asleep"] and action not in ("stop", "kill") and not limits.sees_all(auth.current_user()):
         try:
             provisioning.wake(srv, remote.hoster, lambda: remote.action(action, **extra))
         except ProvisionError as exc:

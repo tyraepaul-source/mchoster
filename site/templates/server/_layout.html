@@ -26,6 +26,7 @@
   <div class="note" data-f="job" {{ 'hidden' if not live.job }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.job.text if live.job }}</span></div>
   <div class="note" data-f="crash" {{ 'hidden' if not live.crash }}>{{ icon('circle-alert') }}<span>{{ live.crash.why if live.crash }}</span></div>
   <div class="note" data-f="waiting" hidden>{{ icon('rotate-cw') }}<span></span><button type="button" class="btn sm push" data-action="restart" data-id="{{ srv.id }}">Restart now</button></div>
+  <div class="note" data-f="can" data-can="kill" {{ 'hidden' if not live.can.kill }}>{{ icon('circle-alert') }}<span>Stopping takes a while. A big world can need a minute to save. <b>Force stop</b> ends the server at once, and what isn't saved yet is lost.</span></div>
   <div class="note" data-f="phase" {{ 'hidden' if not live.phase }}><i class="dot" data-tone="busy" style="margin-top:7px"></i><span>{{ live.phase or '' }}</span></div>
   <div class="note bad" role="alert" data-f="error" {{ 'hidden' if not live.error }}>{{ icon('circle-alert') }}<span>{{ live.error or '' }}</span></div>
   {% if live.link %}{% set link = live.link %}

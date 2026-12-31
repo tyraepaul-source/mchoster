@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -861,6 +862,32 @@ class Life(Capacity):
         self.assertEqual(agent.public(rec)["waiting"], {})
         rec["status"] = "stopped"
         self.assertEqual(change(max_players=50), {})
+
+    def test_forcing_a_server_to_stop(self):
+        self.add("running")
+        rec = next(iter(agent.SERVERS.values()))
+        rec["installed"] = True
+        self.addCleanup(setattr, agent, "require_room", agent.require_room)
+        agent.require_room = lambda *a, **k: None
+        up, gone, started = [True], threading.Event(), []
+        for name, fn in (("stop", lambda rec: gone.wait(5)), ("kill", lambda rec: (up.clear(), gone.set())),
+                         ("states", lambda: {rec["id"]: {"running": bool(up)}})):
+            self.addCleanup(setattr, agent.BACKEND, name, getattr(agent.BACKEND, name))
+            setattr(agent.BACKEND, name, fn)
+        self.addCleanup(setattr, agent, "do_start", agent.do_start)
+        agent.do_start = started.append
+        with self.assertRaises(agent.ApiError):          # only what was told to stop before
+            agent.action(rec, "kill", {})
+        self.assertIsNone(agent.public(rec)["stopping"])
+        agent.action(rec, "restart", {})
+        self.assertEqual((rec["status"], agent.public(rec)["stopping"]), ("stopping", 0))
+        agent.action(rec, "kill", {})
+        self.assertEqual((rec["status"], started, rec.get("forced")), ("stopped", [], None))
+        # nobody is working on it, for example because the hoster was restarted
+        rec["status"] = "stopping"
+        up.append(True)
+        agent.action(rec, "kill", {})
+        self.assertEqual(rec["status"], "stopped")
 
     def test_a_fix_that_was_stopped_can_go_on(self):
         self.add("stopped")

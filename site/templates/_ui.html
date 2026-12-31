@@ -25,8 +25,8 @@
 
 {# Start / stop buttons; app.js shows the ones that apply right now. #}
 {% macro power(live, small=False) %}
-{% for name, label, ic in [('start', 'Start', 'play'), ('retry', 'Retry install', 'rotate-cw'), ('fix', 'Fix pack', 'wrench'), ('restart', 'Restart', 'rotate-cw'), ('stop', 'Stop', 'square')] %}
-<button type="button" class="btn {{ 'ghost sm icon-only' if small }} {{ 'primary' if not small and name in ('start', 'retry') }}" data-action="{{ name }}" data-id="{{ live.id }}" data-f="can" data-can="{{ name }}" {{ 'hidden' if not live.can[name] }} {% if small %}aria-label="{{ label }}" title="{{ label }}"{% endif %}>{{ icon(ic) }}{{ '' if small else label }}</button>
+{% for name, label, ic in [('start', 'Start', 'play'), ('retry', 'Retry install', 'rotate-cw'), ('fix', 'Fix pack', 'wrench'), ('restart', 'Restart', 'rotate-cw'), ('stop', 'Stop', 'square'), ('kill', 'Force stop', 'x')] %}
+<button type="button" class="btn {{ 'ghost sm icon-only' if small }} {{ 'primary' if not small and name in ('start', 'retry') }} {{ 'danger' if name == 'kill' }}" data-action="{{ name }}" data-id="{{ live.id }}" data-f="can" data-can="{{ name }}" {{ 'hidden' if not live.can[name] }} {% if small %}aria-label="{{ label }}" title="{{ label }}"{% endif %}>{{ icon(ic) }}{{ '' if small else label }}</button>
 {% endfor %}
 {% endmacro %}
 

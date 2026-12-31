@@ -141,8 +141,16 @@ def save_state():
 
 def update(rec, **changes):
     with LOCK:
+        if changes.get("status") == "stopping" and rec.get("status") != "stopping":
+            rec["stopping_at"] = time.time()
+            rec.pop("forced", None)
         rec.update(changes)
         save_state()
+
+
+def ending(rec) -> bool:
+    """Whether it was told to stop and hasn't yet. That goes for the pack fixer too."""
+    return rec["status"] == "stopping" or rec["status"] == "fixing" and rec["id"] in CANCEL
 
 
 def public(rec) -> dict:
@@ -156,6 +164,7 @@ def public(rec) -> dict:
     out["job"] = job.public() if job else None
     out["backup"] = {k: last.get(k) for k in ("at", "ok", "error", "result")} if last else None
     out["crash"] = rec.get("crash")
+    out["stopping"] = max(0, round(time.time() - rec.get("stopping_at", 0))) if ending(rec) else None      # seconds
     # The last fix didn't get to the end, and the server hasn't run since.
     out["unfixed"] = bool(rec.get("unfixed", (rec.get("packfix") or {}).get("state") == "stuck"))
     out["waiting"] = {k: new for k, (_, new) in (rec.get("waiting") or {}).items()}
@@ -462,7 +471,27 @@ def do_stop(rec, error=None):
 
 def do_restart(rec):
     do_stop(rec)
-    do_start(rec)
+    if not rec.pop("forced", None):                  # else somebody wanted it to be off
+        do_start(rec)
+
+
+def force_stop(rec):
+    """End a server that doesn't stop. The thread that is stopping it notices, and finishes."""
+    if not ending(rec):
+        raise ApiError("press Stop first", 409)
+    log(f"{rec['id']}: forced to stop")
+    rec["forced"] = True
+    BACKEND.kill(rec)
+    if (BACKEND.states().get(rec["id"]) or {}).get("running"):
+        raise ApiError("the server could not be killed. Restart its machine", 502)
+    lock = OP_LOCKS.setdefault(rec["id"], threading.Lock())
+    if lock.acquire(timeout=5):                      # nobody is waiting for it any more
+        try:
+            if ending(rec):
+                CANCEL.discard(rec["id"])
+                update(rec, status="stopped", phase=None, error=None)
+        finally:
+            lock.release()
 
 
 def resize(rec, body):
@@ -514,11 +543,14 @@ def do_resize(rec):
             rec["spec"].update(rec["resize"])
     finally:
         update(rec, resize=None)
-    do_start(rec)
+    if not rec.pop("forced", None):
+        do_start(rec)
 
 
 def action(rec, name, body):
     """Waking up a server in deep sleep takes the room it gave away, if that is still there."""
+    if name == "kill":
+        return force_stop(rec)
     if (asleep := rec.get("sleep")) and name != "stop":
         if asleep == "admin":
             raise ApiError("an admin put this server into deep sleep, so only an admin can wake it", 409)
@@ -584,7 +616,7 @@ def act(rec, name, body):
         if name != "stop":
             raise ApiError("the pack is being fixed - stop that first", 409)
         CANCEL.add(rec["id"])
-        rec["phase"] = "Stopping"
+        rec.update(phase="Stopping", stopping_at=time.time())
         return
     if name == "fix":
         if rec["spec"]["preset"] in presets.WITHOUT_MODS:
@@ -1612,6 +1644,8 @@ def resume():
                 rec["packfix"].update(state="stuck", summary="The hoster restarted during the fix.")
             update(rec, status="stopped", phase=None,
                    error="The hoster restarted while fixing the pack. Run it again from Mods.")
+        elif rec["status"] == "stopping" and states.get(rec["id"], {}).get("running"):
+            in_background(rec, do_stop)                  # or nobody would ever finish that
         elif rec["status"] in ("starting", "running") and not rec.get("standby") \
                 and not states.get(rec["id"], {}).get("running"):
             log(f"{rec['id']}: was running before the restart, starting it again")
@@ -2135,7 +2169,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
             set_standby(rec, bool(data.get("on")), data.get("listing_id"))
             return self.reply(200, public(rec))
-        elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "restart", "retry", "fix", "eula"):
+        elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "kill", "restart", "retry", "fix", "eula"):
             body = self.body()
             refuse_while_updating()
             action(rec, rest[0], body)
