@@ -1081,6 +1081,19 @@ class LookingIntoZips(unittest.TestCase):
         self.assertIn("Online mode is off", " ".join(self.look({"server.properties": "online-mode=false"})["notes"]))
         self.assertIn("24w14a", " ".join(self.look({"level.dat": level_dat("24w14a")})["notes"]))
 
+    def test_a_server_with_its_modpacks_list(self):
+        world = {"world/level.dat": level_dat("1.20.1"), "mods/a.jar": a_zip({"META-INF/mods.toml": ""})}
+        for name, text in (("manifest.json", '{"manifestType": "minecraftModpack"}'), ("modrinth.index.json", "{}")):
+            self.is_({**world, name: text, "server.properties": "level-name=world"}, "forge", "1.20.1", "")
+            self.is_({**world, name: text}, "forge", "1.20.1", "")
+            for pack in ({name: text, "overrides/server.properties": ""}, {name: text, "overrides/level.dat": ""}, {name: text, "mods/a.jar": ""}):
+                with self.assertRaisesRegex(server_zip.NoServer, "modpack"):
+                    self.look(pack)
+            with tempfile.NamedTemporaryFile(suffix=".zip") as f:      # a backup from before its first start
+                f.write(a_zip({name: text, "mods/a.jar": world["mods/a.jar"]}))
+                f.flush()
+                self.assertEqual(server_zip.look(f.name, backup=True)["preset"], "forge")
+
     def test_other_files(self):
         for files, why in (({"a.txt": ""}, "no Minecraft server"), ({"modrinth.index.json": "{}"}, "modpack")):
             with self.assertRaisesRegex(server_zip.NoServer, why):

@@ -29,7 +29,8 @@ def number(version) -> tuple:
     return tuple(int(n) for n in re.findall(r"\d+", version or ""))
 
 
-def look(path) -> dict:
+def look(path, backup=False) -> dict:
+    """`backup`: it was made here, so it is a server, whatever else is in it."""
     with _one:
         try:
             with open(path, "rb") as fh:
@@ -39,7 +40,7 @@ def look(path) -> dict:
             if end[zipfile._ECD_ENTRIES_TOTAL] > MAX_ENTRIES or end[zipfile._ECD_SIZE] > MAX_INDEX:
                 raise NoServer("There are too many files in this .zip.")
             with zipfile.ZipFile(path) as zf:
-                return Look(zf).answer()
+                return Look(zf, backup).answer()
         except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, zlib.error) as exc:
             raise NoServer("This isn't a .zip, or it is damaged. Other kinds, such as .rar or .tar.gz, can't be used.") from exc
         except RuntimeError as exc:                      # also: a compression Python doesn't know
@@ -47,8 +48,8 @@ def look(path) -> dict:
 
 
 class Look:
-    def __init__(self, zf):
-        self.zf, self.files = zf, {}
+    def __init__(self, zf, backup=False):
+        self.zf, self.files, self.backup = zf, {}, backup
         for info in zf.infolist():
             name = info.filename if "/" in info.filename else info.filename.replace("\\", "/")
             if not info.is_dir() and not name.endswith("/") and not name.startswith("__MACOSX/"):
@@ -70,8 +71,14 @@ class Look:
     def _named(self, *endings) -> list[str]:
         return [n for n in self.files if n.rpartition("/")[2] in endings]
 
+    def _is_pack(self) -> bool:
+        """Servers made from a modpack often still have its list of mods lying around, so that alone doesn't tell."""
+        if "server.properties" in self.files or any(re.fullmatch(r"(?!overrides/)[^/]+/level\.dat", n) for n in self.files):
+            return False
+        return "modrinth.index.json" in self.files or '"minecraftModpack"' in self._read("manifest.json", whole=True)
+
     def _root(self) -> str:
-        if "modrinth.index.json" in self.files or "manifest.json" in self.files and '"minecraftModpack"' in self._read("manifest.json", whole=True):
+        if not self.backup and self._is_pack():
             raise NoServer("This is a modpack, not a server. Choose Modpack and then Upload.")
         if (root := self._shallowest(self._named("server.properties"))) is not None:
             return root

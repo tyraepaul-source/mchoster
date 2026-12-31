@@ -219,7 +219,7 @@ def look(row) -> dict:
     if got(row["id"]) != row["size"] or row["id"] in _fetching:
         raise ImportProblem("The file hasn't arrived completely. Choose it again.")
     try:
-        found = server_zip.look(path(row["id"]))
+        found = server_zip.look(path(row["id"]), backup=bool(row["source"]))
     except server_zip.NoServer as exc:
         remove(row["id"])
         raise ImportProblem(str(exc)) from exc
