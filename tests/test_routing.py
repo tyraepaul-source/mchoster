@@ -9,6 +9,7 @@ import zipfile
 import test_site as t
 import config
 import db
+import names
 import nginx_export
 import nginx_import
 import routing
@@ -96,6 +97,95 @@ class Routing(t.Base):
         db.run("DELETE FROM servers WHERE id=?", second)
         routing.publish()
         self.assertEqual(list(json.loads(routing.STATE.read_text())["java"]), ["my-server.mc.com"])
+
+    def hosts(self, sid):
+        return names.every(db.one("SELECT * FROM servers WHERE id=?", sid))
+
+    def test_who_names_an_address(self):
+        self.hid = self.hoster()
+        routing.save(join_pattern="{group}-{owner}-{random_id}.mc.com")
+        db.run("DELETE FROM users WHERE username IN ('ann', 'ben')")
+        ann, ben = self.user("ann"), self.user("ben")
+        one, two = self.server("One"), self.server("Two", 25601)
+        db.run("UPDATE servers SET user_id=?, random_id='aaa' WHERE id=?", ann, one)
+        db.run("UPDATE servers SET user_id=?, random_id='bbb' WHERE id=?", ben, two)
+        gid = db.run("INSERT INTO user_groups (name, limits) VALUES ('My Friends', ?)", t.site.limits.NOTHING).lastrowid
+        self.addCleanup(db.run, "DELETE FROM user_groups")
+        db.run("UPDATE users SET group_id=? WHERE id=?", gid, ann)
+        routing.assign()
+        self.assertEqual((self.hosts(one), self.hosts(two)), (["my-friends-ann-aaa.mc.com"], ["ben-bbb.mc.com"]))      # no group: no gap
+        # Nobody may choose, until their group, plan or account says so.
+        c, d = self.client("ann"), self.client("ben")
+        self.assertEqual(self.post(c, f"/servers/{one}/address", own_name="sky").status_code, 403)
+        db.run("UPDATE user_groups SET naming=?", json.dumps({"own": True, "pattern": ""}))
+        self.post(c, f"/servers/{one}/address", own_name="Sky-Block", custom="1", hosts="evil.com")
+        self.assertEqual(self.hosts(one), ["sky-block.mc.com"])
+        self.assertIn('name="own_name"', c.get(f"/servers/{one}/settings").text)
+        self.assertNotIn('name="hosts"', c.get(f"/servers/{one}/settings").text)
+        self.assertEqual(self.post(d, f"/servers/{two}/address", own_name="x").status_code, 403)
+        db.run("UPDATE users SET naming=? WHERE id=?", json.dumps({"own": True, "pattern": "{id}.vip.mc.com"}), ben)
+        routing.save(reserved_names="event  big-one")
+        for bad, why in (("sky.block", "letters"), ("a", "3 characters"), ("admin", "another name"), ("event", "another name"), ("-x-", "letters")):
+            with self.assertRaisesRegex(routing.RoutingError, why, msg=bad):
+                names.choose(db.one("SELECT * FROM servers WHERE id=?", two), bad)
+        self.post(d, f"/servers/{two}/address", own_name="sky-block")
+        self.assertEqual(self.hosts(two), ["sky-block.vip.mc.com"])
+        db.run("UPDATE users SET naming=? WHERE id=?", json.dumps({"own": True, "pattern": ""}), ben)
+        with self.assertRaisesRegex(routing.RoutingError, "taken"):
+            names.choose({**db.one("SELECT * FROM servers WHERE id=?", two), "own_name": ""}, "sky-block")
+        # The user's rule goes before the group's, and that before what goes for everyone.
+        db.run("UPDATE users SET naming=? WHERE id=?", json.dumps({"own": False, "pattern": "{name}.b.com"}), ann)
+        self.assertEqual(names.of(one), {"own": False, "pattern": "{name}.b.com"})
+        self.post(c, f"/servers/{one}/address", own_name="")
+        self.assertEqual(self.hosts(one), ["sky-block.mc.com"])
+        found = json.loads(json.dumps(routing.build()))["java_names"]
+        for host, ours in (("gone.b.com", True), ("a-b-c.mc.com", True), ("ben-xyz.mc.com", True), ("any.mc.com", True), ("mc.com", False), ("x.y.com", False)):
+            self.assertEqual(bool(routing.re.fullmatch(found, host)), ours, host)
+
+    def test_an_admins_own_addresses(self):
+        self.hid = self.hoster()
+        routing.save(join_pattern="{name}.mc.com")
+        one, two = self.server("One"), self.server("Two", 25601)
+        c = self.client("root")
+        self.post(c, f"/servers/{one}/address", custom="1", hosts="https://Play.Example.com/\nmc.other.net", keep="1")
+        self.assertEqual(self.hosts(one), ["play.example.com", "mc.other.net", "one.mc.com"])
+        java = routing.build()["java"]
+        self.assertEqual({h for h, r in java.items() if r["target"].endswith(":25600")}, {"play.example.com", "mc.other.net", "one.mc.com"})
+        self.assertEqual(routing.join_address(db.one("SELECT * FROM servers WHERE id=?", one)), "play.example.com")
+        self.assertIn("play.example.com", c.get(f"/servers/{one}").text)
+        self.post(c, f"/servers/{two}/address", custom="1", hosts="play.example.com", keep="1")
+        self.assertIn("already belongs to One", self.msg(None, c))
+        self.assertEqual(self.hosts(two), ["two.mc.com"])
+        self.assertIsNotNone(routing.taken({"kind": "java", "host": "mc.other.net", "path": ""}))
+        self.post(c, f"/servers/{one}/address", custom="1", hosts="play.example.com")
+        routing.assign(again=True)
+        self.assertEqual(self.hosts(one), ["play.example.com"])
+        self.post(c, f"/servers/{one}/address", custom="1", hosts="")
+        self.assertEqual(self.hosts(one), ["one.mc.com"])
+
+    def test_long_names_still_make_an_address(self):
+        long = {"random_id": "k7m2xq", "name": "n" * 60, "id": 1, "owner": "o" * 32, "group": "g" * 40}
+        host = routing._fill("{group}-{owner}-{name}-{random_id}.mc.com", long)
+        self.assertLessEqual(len(host.split(".")[0]), 63)
+        self.assertTrue(host.endswith("-k7m2xq.mc.com"))
+        routing.clean_host(host)
+        for pattern, wanted in (("{group}.{random_id}.x.com", "k7m2xq.x.com"), ("{random_id}-{group}.x.com", "k7m2xq.x.com"), ("x.com/{group}/{random_id}", "x.com//k7m2xq")):
+            self.assertEqual(routing._fill(pattern, {**long, "group": ""}).replace("//", "/"), wanted.replace("//", "/"))
+
+    def test_rules_from_the_forms(self):
+        c = self.client("root")
+        uid = self.user("cal")
+        self.post(c, f"/admin/users/{uid}/perms", naming="1", name_mode="own", name_pattern="{id}.cal.com")
+        self.assertEqual(json.loads(db.one("SELECT naming FROM users WHERE id=?", uid)["naming"]), {"own": True, "pattern": "{id}.cal.com"})
+        self.post(c, f"/admin/users/{uid}/perms", naming="1", name_mode="own", name_pattern="nothing.com")
+        self.assertIn("so that every server", self.msg(None, c))
+        self.post(c, f"/admin/users/{uid}/perms")                         # a form without it changes nothing
+        self.assertTrue(db.one("SELECT naming FROM users WHERE id=?", uid)["naming"])
+        self.post(c, "/admin/groups/save", name="Team", naming="1", name_mode="given", name_pattern="{group}-{id}.t.com")
+        self.assertEqual(json.loads(db.one("SELECT naming FROM user_groups WHERE name='Team'")["naming"])["pattern"], "{group}-{id}.t.com")
+        db.run("DELETE FROM user_groups")
+        for page in ("/admin/users", "/admin/plans/new", "/admin/routing/addresses"):
+            self.assertIn("name_mode" if "routing" not in page else "own_names", c.get(page).text)
 
     def test_the_site_can_not_be_locked_out(self):
         c = self.client("root")

@@ -11,6 +11,7 @@ from flask import (Blueprint, Response, abort, current_app, flash, jsonify, redi
 import auth
 import config as site_cfg
 import db
+import names
 import nginx_export
 import nginx_import
 import routing
@@ -89,8 +90,9 @@ def routes():
     s = routing.settings()
     rows = [{**dict(r), "options": json.loads(r["options"])} for r in db.all(
         "SELECT * FROM routes ORDER BY host='*', kind='bedrock', host, path")]
-    given = db.all("SELECT s.id, s.name, s.join_host, h.name hoster FROM servers s JOIN hosters h ON "
-                   "h.id=s.hoster_id WHERE s.join_host!='' ORDER BY s.name COLLATE NOCASE")
+    given = [{**dict(r), "join_host": host} for r in db.all(
+        "SELECT s.id, s.name, s.join_host, s.hosts, h.name hoster FROM servers s JOIN hosters h ON h.id=s.hoster_id "
+        "WHERE s.join_host!='' OR s.hosts!='' ORDER BY s.name COLLATE NOCASE") for host in names.every(r)]
     guess = re.sub(r":\d+$", "", request.host)
     forward = []
     if s["mode"] == "all":
@@ -208,6 +210,8 @@ def addresses():
             reserved = {r.rule.split("/")[1] for r in current_app.url_map.iter_rules()} - {"<path:path>"}
             changes = {"join_pattern": routing.clean_join_pattern(form.get("join_pattern", "")),
                        "page_pattern": routing.clean_page_pattern(form.get("page_pattern", ""), reserved),
+                       "own_names": bool(form.get("own_names")),
+                       "reserved_names": " ".join(form.get("reserved_names", "").split())[:4000],
                        "tcpshield": bool(form.get("tcpshield")),
                        "java_direct": bool(form.get("java_direct"))}
             changes["java_public_port"] = routing.whole(form.get("java_public_port"), 1, 65535,
@@ -229,9 +233,9 @@ def addresses():
             checked["state"] = {True: "here", False: "wrong"}.get(routing.shield_reaches_us(record), "silent")
         elif s["tcpshield"] and checked["state"] == "here":
             checked["state"] = "bypass"
-    rows = db.all("SELECT s.id, s.name, s.join_host, s.web_page, h.name hoster FROM servers s JOIN "
-                  "hosters h ON h.id=s.hoster_id WHERE s.join_host!='' OR s.web_page!='' "
-                  "ORDER BY s.name COLLATE NOCASE")
+    rows = [{**dict(r), "hosts": names.every(r)} for r in db.all(
+        "SELECT s.id, s.name, s.join_host, s.hosts, s.web_page, h.name hoster FROM servers s JOIN "
+        "hosters h ON h.id=s.hoster_id WHERE s.join_host!='' OR s.web_page!='' OR s.hosts!='' ORDER BY s.name COLLATE NOCASE")]
     domain = s["site_domain"] or re.sub(r":\d+$", "", request.host)
     return render_template("routing/addresses.html", tab="addresses", s=s, f=form or s, rows=rows,
                            checked=checked, TOKENS=routing.TOKENS, lan_ip=routing.lan_ip(),

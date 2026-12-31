@@ -38,6 +38,7 @@ import hosters as hoster_api
 import limits
 import modpacks
 import mods
+import names
 import packs
 import pages
 import properties
@@ -57,6 +58,7 @@ from imports import ImportProblem
 from limits import LimitError
 from modpacks import PackError
 from provisioning import ProvisionError
+from routing import RoutingError
 from updater import UpdateError
 
 app = Flask(__name__)
@@ -150,7 +152,7 @@ NEEDS = {name: tuple(actions.split()) for actions, names in {
     "mods": "server_mods api_mods api_mod_search api_mod_source api_mod_install api_pack api_modpack api_players_pack players_pack api_server_pack server_pack server_plugins "
             "api_plugins api_plugin_search api_plugin_install "
             "server_datapacks api_datapacks api_datapack_search api_datapack_install api_datapack_upload api_datapack_textures",
-    "settings": "api_software server_rename server_page_settings server_properties server_managed_files",
+    "settings": "api_software server_address server_rename server_page_settings server_properties server_managed_files",
     "backups": "server_backups api_backups api_backup api_restore api_export server_backup_settings",
     "resources": "server_size server_unlink",
     "resources create": "server_duplicate",
@@ -230,7 +232,8 @@ def _globals():
                 csrf=auth.csrf_token, v=STATIC_VERSION, type_label=provisioning.type_label,
                 ORDER_STATUS=ORDER_STATUS, HOSTER_STATUS=HOSTER_STATUS, WITHOUT_MODS=fleet.WITHOUT_MODS, WITH_PLUGINS=fleet.PLUGINS,
                 advertise=backups.advertise, monthly=site_cfg.monthly(), theme_version=theme.version(user), effects=theme.effects(user),
-                STARTUP=STARTUP)
+                STARTUP=STARTUP, naming_rule=names.shown, NAMING=names.CHOICES if routing.settings()["mode"] != "external" else None,
+                NAMING_USUAL=routing.settings()["join_pattern"])
 
 
 @app.template_filter("threads")
@@ -1046,7 +1049,7 @@ def server_settings(server_id):
     hosters = []
     if has_perm("manage_servers") and auth.can("create") and srv["live"]["can"].get("duplicate") and not srv["copy_kind"]:
         hosters = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters("status!='offline'")]
-    return render_template("server/settings.html", srv=srv, tab="settings", curseforge=modpacks.curseforge_enabled(), main=main, more=more,
+    return render_template("server/settings.html", srv=srv, tab="settings", address=addresses(srv), curseforge=modpacks.curseforge_enabled(), main=main, more=more,
                            hosters=hosters, plan=backups.settings(srv), every=backups.EVERY,
                            may_delete=limits.may_delete(auth.current_user(), srv) and not (g.real and ordered(server_id)), resizing=resizing(srv, remote.hoster),
                            may_allow=has_perm("manage_servers"), may_allow_site=limits.sees_all(auth.current_user()),
@@ -1056,6 +1059,17 @@ def server_settings(server_id):
                            kept_here=len(backups.on_site(server_id)),
                            share_with=group_to_share_with(srv), members=groups.members(srv["owner_group"]), may_give=limits.may_hand_over(auth.current_user(), srv),
                            follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote))
+
+
+def addresses(srv) -> dict | None:
+    """What the settings say about its address, unless something else than mchoster handles those."""
+    if srv["preset"] == "bedrock" or routing.settings()["mode"] == "external":
+        return None
+    rule, custom, admin = names.of(srv["id"]), names.custom(srv), limits.sees_all(auth.current_user())
+    if not (rule["pattern"] or admin):
+        return None
+    return {"own": rule["own"] or admin, "base": names.base(rule["pattern"]), "admin": admin, "custom": custom,
+            "all": [(routing.with_port(h), routing.dns(h) if admin and h in custom["hosts"] else None) for h in names.every(srv)]}
 
 
 def resizing(srv, hoster) -> dict | None:
@@ -1269,6 +1283,27 @@ def server_rename(server_id):
     except ProvisionError as exc:
         flash(str(exc), "error")
     return redirect(url_for("server_settings", server_id=server_id))
+
+
+@app.post("/servers/<int:server_id>/address")
+@login_required
+def server_address(server_id):
+    """The owner's part of the address, if they may choose it, and an admin's own ones."""
+    srv, _ = load_server(server_id)
+    admin = limits.sees_all(auth.current_user())
+    if srv["preset"] == "bedrock" or not (admin or names.of(server_id)["own"]):
+        abort(403)
+    try:
+        if admin and request.form.get("custom"):
+            names.give(srv, request.form.get("hosts", ""), not request.form.get("keep"))
+        names.choose(srv, request.form.get("own_name", srv["own_name"]), admin)
+        now = db.one("SELECT * FROM servers WHERE id=?", server_id)
+        db.audit(actor(), "server.address", f"#{server_id} {srv['name']}: {', '.join(names.every(now))}"[:300])
+        routing.publish()
+        flash("Address saved.", "ok")
+    except RoutingError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("server_settings", server_id=server_id) + "#address")
 
 
 @app.post("/servers/<int:server_id>/managed-files")
@@ -2138,6 +2173,7 @@ def admin_plan_edit(plan_id):
                 per_user=form_int("per_user", 0, 1000, "Servers per customer"),
                 backups=form_int("backups", -1, 10_000, "Backups on the server"),
                 site_backups=form_int("site_backups", -1, 10_000, "Backups on this site's machine"),
+                naming=names.read(f, plan["naming"] if plan else ""),
                 price_cents=cents, enabled=int(bool(f.get("enabled"))), hoster_ids=json.dumps(ids))
             if plan:
                 db.run(f"UPDATE listings SET {', '.join(k + '=?' for k in values)} WHERE id=?",
@@ -2148,7 +2184,7 @@ def admin_plan_edit(plan_id):
             db.audit(actor(), "plan.update" if plan else "plan.create", name)
             flash("Plan saved.", "ok")
             return redirect(url_for("admin_plans"))
-        except (ProvisionError, ValueError) as exc:
+        except (ProvisionError, RoutingError, ValueError) as exc:
             flash(str(exc), "error")
     rows = [(h, fleet.hoster_state(h["id"])) for h in usable_hosters()]
     picked = request.form.getlist("kind") if request.form else ["any"] if not plan else ["keep"] if plan["preset"] != "any" else \
@@ -2272,16 +2308,18 @@ def admin_group_save():
     if f.get("id"):
         old = groups.get(f["id"]) or abort(404)
     try:
+        naming = names.read(f, old["naming"] if old else "")
         known = {u["id"] for u in db.all("SELECT id FROM users WHERE role='user'")}
         gid = groups.save(old and old["id"], f.get("name", ""), limits.read(f, "user"),
                           read_denied(auth.taken(old) if old else set()), bool(f.get("sharing")),
                           {int(i) for i in f.getlist("member") if i.isascii() and i.isdigit()} & known)
+        db.run("UPDATE user_groups SET naming=? WHERE id=?", naming, gid)
         new = groups.get(gid)
         db.audit(actor(), "group.update" if old else "group.create",
                  f"{new['name']}: {new['limits']} without {new['denied']}, "
                  f"{', '.join(m['username'] for m in groups.members(gid)) or 'nobody'}")
         flash(f"{new['name']} was {'saved' if old else 'created'}.", "ok")
-    except (GroupError, LimitError) as exc:
+    except (GroupError, LimitError, RoutingError) as exc:
         flash(str(exc), "error")
     return redirect(url_for("admin_users") + "#groups")
 
@@ -2405,11 +2443,11 @@ def admin_user_action(user_id, action):
     elif action == "perms":
         try:
             limited, without = read_limits(target["limits"], target["role"]), json.dumps(read_denied(auth.taken(target)))
-            group_id = read_group(target["group_id"])
-        except LimitError as exc:
+            group_id, naming = read_group(target["group_id"]), names.read(request.form, target["naming"])
+        except (LimitError, RoutingError) as exc:
             flash(str(exc), "error")
             return redirect(url_for("admin_users"))
-        db.run("UPDATE users SET perms=?, limits=?, denied=? WHERE id=?",
+        db.run("UPDATE users SET naming=?, perms=?, limits=?, denied=? WHERE id=?", naming,
                json.dumps(grantable_perms() if target["role"] == "admin" else []), limited, without, user_id)
         if target["role"] == "user" and group_id != target["group_id"]:
             db.together(*groups.moving(user_id, group_id))

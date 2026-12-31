@@ -1,9 +1,20 @@
 {% extends "server/_layout.html" %}
-{% from "_ui.html" import icon, confirm, csrf_field, sleep_choice with context %}
+{% from "_ui.html" import icon, confirm, copy, csrf_field, sleep_choice with context %}
 {% block tab %}
 {% if may('settings') %}<form class="card" method="post" action="{{ url_for('server_rename', server_id=srv.id) }}">{{ csrf_field() }}
   <header><h2>Name</h2><p>Only shown on this site. Players see the message in the server list instead.</p></header>
   <div class="body"><div class="row"><input name="name" value="{{ srv.name }}" maxlength="60" required aria-label="Name" style="flex:1 1 200px;width:auto"><button class="btn">Save</button></div></div>
+</form>{% endif %}
+{% if address and may('settings') %}{% set custom = address.custom %}<form class="card" id="address" method="post" action="{{ url_for('server_address', server_id=srv.id) }}">{{ csrf_field() }}
+  <header><h2>Address</h2><p>What players type to join.{% if not address.own and not address.admin %} It was given by mchoster.{% endif %}</p></header>
+  <div class="body stack">
+    {% if address.own and address.base %}<label class="field"><span>Name</span><span class="row tight" style="flex-wrap:nowrap"><input name="own_name" value="{{ srv.own_name }}" maxlength="40" placeholder="{{ srv.join_host.split('.')[0] or 'sky-block' }}" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1 1 140px;min-width:0"><span class="soft" style="overflow-wrap:anywhere">.{{ address.base }}</span></span><small>Letters, digits and dashes. The old address stops working. Leave empty for an automatic one</small></label>{% endif %}
+    {% if address.admin %}<input type="hidden" name="custom" value="1">
+    <label class="field"><span>Your own addresses <span class="faint">(admins only)</span></span><textarea name="hosts" rows="3" autocapitalize="none" spellcheck="false" placeholder="play.example.com">{{ custom.hosts|join('\n') }}</textarea><small>Any complete domain names, one per line. The first is the one shown. Each needs a DNS record that leads here, like the others</small></label>
+    <label class="check"><input type="checkbox" name="keep" value="1" {{ 'checked' if not custom.only }}><span>Keep the automatic address too<small>Besides your own ones. Without your own ones it always stays</small></span></label>{% endif %}
+    <div class="stack sm">{% for host, state in address.all %}<div class="row tight">{{ copy(host, 60) }}{% if state %}<span class="status" data-tone="{{ 'ok' if state in ('here', 'tcpshield') else 'busy' if state == 'none' else 'bad' }}"><i class="dot"></i><span>{{ {'here': 'Leads here', 'tcpshield': 'Goes to TCPShield', 'none': 'No DNS record yet', 'cloudflare': 'Cloudflare proxy is on, turn it off'}.get(state, 'Points to ' ~ state) }}</span></span>{% endif %}</div>{% endfor %}</div>
+  </div>
+  {% if address.own or address.admin %}<footer><button class="btn primary">Save address</button></footer>{% endif %}
 </form>{% endif %}
 {% macro setting(f) %}
 {% if f.kind == 'bool' and not f.managed %}<label class="check" data-find="{{ f.label|lower }} {{ f.key }}"><input type="checkbox" name="{{ f.key }}" value="1" {{ 'checked' if f.value == 'true' }}><span>{{ f.label }}{% if f.help %}<small>{{ f.help }}</small>{% endif %}</span></label>

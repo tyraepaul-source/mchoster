@@ -161,6 +161,11 @@ MIGRATIONS = [
     ("servers", "modpack", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "random_id", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "join_host", "TEXT NOT NULL DEFAULT ''"),     # its own address, if any
+    ("servers", "own_name", "TEXT NOT NULL DEFAULT ''"),      # the first part of it, chosen by its owner, see names.py
+    ("servers", "hosts", "TEXT NOT NULL DEFAULT ''"),         # JSON, addresses that an admin gave it
+    ("users", "naming", "TEXT NOT NULL DEFAULT ''"),          # JSON, who names their servers' addresses
+    ("user_groups", "naming", "TEXT NOT NULL DEFAULT ''"),
+    ("listings", "naming", "TEXT NOT NULL DEFAULT ''"),
     ("servers", "web_page", "TEXT NOT NULL DEFAULT ''"),      # domain/path of its public page
     ("servers", "page_cfg", "TEXT NOT NULL DEFAULT ''"),      # JSON, what that page shows, see pages.py
     ("servers", "import", "TEXT NOT NULL DEFAULT ''"),        # the file its hoster is still waiting for

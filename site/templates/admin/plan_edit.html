@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import csrf_field with context %}
+{% from "_ui.html" import csrf_field, name_fields with context %}
 {% block title %}{{ plan.name if plan else 'New plan' }}{% endblock %}
 {% block width %}narrow{% endblock %}
 {% macro val(key, default='') %}{{ form.get(key) if form else (plan[key] if plan else default) }}{% endmacro %}
@@ -28,6 +28,7 @@
     <label class="field"><span>Price (USD)</span><input name="price" inputmode="decimal" value="{{ form.get('price') if form else ('%.2f'|format(plan.price_cents / 100) if plan else '5.00') }}" required><small>{{ 'Every month' if monthly else 'One-time' }}. 0 makes it free</small></label>
     <label class="field"><span>Servers per customer</span><input name="per_user" type="number" min="0" value="{{ val('per_user', 1) }}" required><small>0 means no limit</small></label></div>
     <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if (form.get('enabled') if form else (plan.enabled if plan else True)) }}><span>On sale</span></label></section>
+  {{ name_fields(plan.naming if plan else '', 'everyone') }}
   <div class="row"><button class="btn primary">Save plan</button><a class="btn ghost" href="{{ url_for('admin_plans') }}">Cancel</a></div>
 </form>
 {% endblock %}

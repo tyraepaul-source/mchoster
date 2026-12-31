@@ -486,6 +486,21 @@ because TCPShield answers for them all itself. mchoster gives it a neutral one.
 Servers see routed players as coming from the router's address, so IP bans in the
 game would hit everyone. Ban by name instead.
 
+### Who names the addresses
+
+The rule under **Routing > Server addresses**, such as `{group}-{owner}-{random_id}.play.example.com`, gives every server
+its address. `{group}` is left out for owners who are in no group.
+
+- **Let people choose.** Tick **Everyone can choose the name of their own servers** there, or set it for one plan, group or
+  user (**Plans**, **Users > Manage**). They then choose the first part under **Settings > Address** of the server,
+  never the domain behind it.
+- **A rule of their own.** A plan, group or user can also have a different rule. The user's counts first, then the plan's,
+  then the group's, then the usual one.
+- **Any address you like.** Admins who control every server can give a server complete addresses under **Settings > Address**,
+  as many as they want, on any domain that leads here. The page shows whether its DNS record is right.
+
+Bedrock servers have no addresses of their own, because Bedrock never says which name a player typed.
+
 ## Updates
 
 The site asks GitHub for a new release every 6 hours, and shows admins without limits a

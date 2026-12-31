@@ -1979,7 +1979,7 @@ $$("[data-all]").forEach((box) => box.addEventListener("change", () => {
 /* ---- address patterns: show what a server would get ---- */
 const patterns = $("[data-patterns]");
 if (patterns) {
-  const sample = { random_id: "k7m2xq", name: "my-server", id: "12", owner: "alex" };
+  const sample = { random_id: "k7m2xq", name: "my-server", id: "12", owner: "alex", group: "friends" };
   let last = patterns.join_pattern;
   $$("[data-preview]", patterns).forEach((note) => {
     const input = patterns[note.dataset.preview], idle = note.textContent;

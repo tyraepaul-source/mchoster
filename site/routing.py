@@ -43,7 +43,7 @@ KINDS = {
     "redirect": ("Redirect", "Send visitors to another address"),
 }
 DEFAULTS = {
-    "mode": "external", "site_domain": "", "join_pattern": "", "page_pattern": "",
+    "mode": "external", "site_domain": "", "join_pattern": "", "page_pattern": "", "own_names": False, "reserved_names": "",
     "trusted_proxies": "",
     "max_upload_mb": 10240, "timeout": 600, "redirect_https": True, "compress": True, "http3": True,
     "hsts": False, "cloudflare": True, "access_log": True, "blocked": "", "email": "",
@@ -51,7 +51,7 @@ DEFAULTS = {
     "tcpshield": False, "java_direct": False, "java_public_port": 25565,       # the port TCPShield connects to
 }
 TOKENS = {"random_id": "a random code, like k7m2xq", "name": "the server's name",
-          "id": "its number", "owner": "the owner's username"}
+          "id": "its number", "owner": "the owner's username", "group": "the owner's group, if any"}
 LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
 HOSTNAME = re.compile(rf"{LABEL}(?:\.{LABEL})*")
 HEADER = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}")
@@ -237,8 +237,8 @@ def taken(route, ignore=None) -> str | None:
     if route["kind"] in ("http", "redirect") and s["site_domain"] \
             and (route["host"], route["path"]) == (s["site_domain"], ""):
         return f"{route['host']} is this site's own domain."
-    if route["kind"] == "java" and db.one("SELECT 1 FROM servers WHERE join_host=? AND join_host!=''",
-                                          route["host"]):
+    if route["kind"] == "java" and any(route["host"] in names.every(s) for s in db.all(
+            "SELECT join_host, hosts FROM servers WHERE join_host!='' OR hosts!=''")):
         return f"{route['host']} already belongs to one of your servers."
     return None
 
@@ -251,14 +251,24 @@ def add(route) -> int:
 
 # ------------------------------------------------------ addresses for servers
 
+def _groupless(pattern: str) -> str:
+    """For somebody without a group: {group}-{owner} is just the owner."""
+    return re.sub(r"\{group\}[-_.]?|(?<=[\w}])[-_]\{group\}(?=\.|/|$)", "", pattern)
+
+
 def _fill(pattern: str, server) -> str:
-    slug = lambda t: re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:40].strip("-") or "server"
-    values = {"random_id": server["random_id"], "name": slug(server["name"]),
-              "id": str(server["id"]), "owner": slug(server["owner"])}
-    return re.sub(r"\{(\w+)\}", lambda m: values[m[1]], pattern)
+    """A label can't be longer than 63 characters, so long names are cut until it fits."""
+    for most in (40, 24, 16, 10, 6):
+        slug = lambda t: re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:most].strip("-") or "server"
+        values = {"random_id": server["random_id"], "name": slug(server["name"]), "id": str(server["id"]),
+                  "owner": slug(server["owner"]), "group": slug(server["group"]) if server.get("group") else ""}
+        out = re.sub(r"\{(\w+)\}", lambda m: values[m[1]], pattern if values["group"] else _groupless(pattern))
+        if max(map(len, out.split("/")[0].split("."))) <= 63:
+            break
+    return out
 
 
-SAMPLE = {"random_id": "k7m2xq", "name": "My server", "id": 12, "owner": "alex"}
+SAMPLE = {"random_id": "k7m2xq", "name": "My server", "id": 12, "owner": "alex", "group": "friends"}
 
 
 def _check_tokens(pattern):
@@ -313,40 +323,61 @@ def assign(again=False):
     that already have one get a new one if the rules changed."""
     with _lock:
         s = settings()
-        for column, pattern in (("join_host", s["join_pattern"]), ("web_page", s["page_pattern"])):
-            if not pattern:
-                db.run(f"UPDATE servers SET {column}='' WHERE {column}!=''")
-                continue
-            rows = db.all("SELECT s.*, u.username owner FROM servers s JOIN users u ON u.id=s.user_id "
-                          + ("WHERE s.preset!='bedrock' " if column == "join_host" else "")
-                          + "ORDER BY s.id")      # Bedrock never says which name a player typed
+        rows = [{**dict(r), "group": r["owner_group_name"]} for r in db.all(names.SQL + "ORDER BY s.id")]
+        rules = {r["id"]: names.rule(r) for r in rows}
+        for column in ("join_host", "web_page"):
+            pattern = {r["id"]: s["page_pattern"] if column == "web_page" else rules[r["id"]]["pattern"] for r in rows}
             used = {r[column] for r in rows if r[column] and not again}
             if column == "join_host":
                 used |= {r["host"] for r in db.all("SELECT host FROM routes WHERE kind='java'")}
+                used |= {h for r in rows for h in names.custom(r)["hosts"]}
             for row in rows:
+                # Bedrock never says which name a player typed.
+                if not pattern[row["id"]] or column == "join_host" and (row["preset"] == "bedrock" or names.custom(row)["only"]):
+                    if row[column]:
+                        db.run(f"UPDATE servers SET {column}='' WHERE id=?", row["id"])
+                    continue
                 if row[column] and not again:
                     continue
-                row = dict(row)
                 if not row["random_id"]:
                     letters = "abcdefghjkmnpqrstuvwxyz23456789"      # none that look alike
                     row["random_id"] = "".join(secrets.choice(letters) for _ in range(
-                        6 if column == "join_host" or s["join_pattern"] else 10))
+                        6 if column == "join_host" or pattern[row["id"]] and s["join_pattern"] else 10))
                     db.run("UPDATE servers SET random_id=? WHERE id=?", row["random_id"], row["id"])
-                value, n = _fill(pattern, row), 1
+                own = f"{row['own_name']}.{names.base(pattern[row['id']])}" if column == "join_host" and row["own_name"] else ""
+                value, n = own if own and own not in used else _fill(pattern[row["id"]], row), 1
                 while value in used:
                     n += 1
                     unique = {**row, "name": f"{row['name'][:36]}-{n}",
                               "random_id": f"{row['random_id']}{n}"}
-                    value = _fill(pattern, unique)
+                    value = _fill(pattern[row["id"]], unique)
                 used.add(value)
-                db.run(f"UPDATE servers SET {column}=? WHERE id=?", value, row["id"])
+                if value != row[column]:
+                    db.run(f"UPDATE servers SET {column}=? WHERE id=?", value, row["id"])
 
 
 def join_address(server) -> str | None:
-    s = settings()
-    if s["mode"] == "external" or not server["join_host"]:
+    """The one to show. All of them work, see names.every."""
+    if settings()["mode"] == "external" or server["preset"] == "bedrock" or not (hosts := names.every(server)):
         return None
-    return server["join_host"] + ("" if s["tcpshield"] or s["java_port"] == 25565 else f":{s['java_port']}")
+    return with_port(hosts[0])
+
+
+def with_port(host) -> str:
+    s = settings()
+    return host + ("" if s["tcpshield"] or s["java_port"] == 25565 else f":{s['java_port']}")
+
+
+def _nobodys(s) -> str | None:
+    """What addresses of servers look like, for the router. One of these that leads nowhere belonged
+    to a server that is gone."""
+    rules = [json.loads(r["naming"]) for table in ("users", "user_groups", "listings")
+             for r in db.all(f"SELECT DISTINCT naming FROM {table} WHERE naming!=''")]
+    patterns = {s["join_pattern"], *(r["pattern"] for r in rules)} - {""}
+    out = {"[^.]+".join(map(re.escape, re.split(r"\{\w+\}", p))) for q in patterns for p in (q, _groupless(q))}
+    if s["own_names"] or any(r["own"] for r in rules):
+        out |= {r"[^.]+\." + re.escape(names.base(p)) for p in patterns}
+    return "|".join(sorted(out)) or None
 
 
 def dns_name(pattern: str) -> str:
@@ -429,7 +460,7 @@ def _tls(host, wish, names) -> str:
 def build() -> dict:
     s = settings()
     certs = certificates()
-    names = {n for c in certs for n in c["names"]}
+    covers = {n for c in certs for n in c["names"]}
     rows = [{**dict(r), "options": json.loads(r["options"])}
             for r in db.all("SELECT * FROM routes WHERE enabled=1 ORDER BY id")]
     here = f"http://127.0.0.1:{site_cfg.port()}"
@@ -444,14 +475,14 @@ def build() -> dict:
     rows += [{"id": 0, "kind": "http", "host": h, "path": p, "target": here, "port": None,
               "options": {"tls": site_tls}} for h, p in own]
     routes = [{**{k: r[k] for k in ("id", "kind", "host", "path", "target", "port", "options")},
-               "tls": _tls(r["host"], r["options"].get("tls", "auto"), names)} for r in rows]
+               "tls": _tls(r["host"], r["options"].get("tls", "auto"), covers)} for r in rows]
     java = {r["host"]: {"target": r["target"], "name": r["host"] if r["host"] != "*" else "This server",
                         "proxy": bool(r["options"].get("proxy"))}
             for r in rows if r["kind"] == "java"}
-    for srv in db.all("SELECT s.name, s.join_host, s.host_port, h.host FROM servers s "
-                      "JOIN hosters h ON h.id=s.hoster_id WHERE s.join_host!='' AND s.host_port"):
-        java.setdefault(srv["join_host"], {"target": f"{srv['host']}:{srv['host_port']}",
-                                           "name": srv["name"], "proxy": False})
+    for srv in db.all("SELECT s.name, s.join_host, s.hosts, s.host_port, h.host FROM servers s JOIN hosters h ON h.id=s.hoster_id "
+                      "WHERE (s.join_host!='' OR s.hosts!='') AND s.host_port AND s.preset!='bedrock'"):
+        for host in names.every(srv):
+            java.setdefault(host, {"target": f"{srv['host']}:{srv['host_port']}", "name": srv["name"], "proxy": False})
     # While a server changes machines, say so instead of "isn't running".
     for srv in db.all("SELECT o.name, o.host_port, h.host FROM servers c JOIN servers o ON o.id=c.copy_of "
                       "JOIN hosters h ON h.id=o.hoster_id WHERE c.copy_step IN ('switch', 'start', 'failover')"):
@@ -464,7 +495,7 @@ def build() -> dict:
     if s.get("acme_ca"):
         web["acme_ca"] = s["acme_ca"]
     return {"mode": s["mode"], "java_port": s["java_port"], "tcpshield": s["tcpshield"],
-            "java_names": "[^.]+".join(map(re.escape, re.split(r"\{\w+\}", s["join_pattern"]))) or None,
+            "java_names": _nobodys(s),
             "java_direct": s["java_direct"], "web": web, "certs": certs,
             "routes": routes, "java": java}
 
@@ -674,3 +705,6 @@ def check(route, status) -> dict:
 def check_all(status) -> dict:
     rows = db.all("SELECT * FROM routes")
     return dict(zip([r["id"] for r in rows], _pool.map(lambda r: check(r, status), rows)))
+
+
+import names  # noqa: E402  (it needs this module too)

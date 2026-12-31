@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import icon, ago, confirm, csrf_field, permission_checks, limit_fields, action_checks with context %}
+{% from "_ui.html" import icon, ago, confirm, csrf_field, permission_checks, limit_fields, action_checks, name_fields with context %}
 {# Which group somebody is in. app.js hides what the group decides instead. #}
 {% macro group_field(current=0) %}{% if may_group and groups %}<label class="field"><span>Group</span><select name="group" data-group><option value="0">None</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == current }}>{{ g.name }}</option>{% endfor %}</select><small>They share the group's hosters and limits with its other members, and can do what the group can</small></label>{% endif %}{% endmacro %}
 {% macro new_dialog(id, title, action, admin) %}
@@ -27,7 +27,7 @@
 {% for u in rows if manageable(u) %}
 <dialog id="user-{{ u.id }}" class="mid"><div class="form">
   <h2>{{ u.username }}</h2>
-  <form method="post" id="access-{{ u.id }}" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='perms') }}">{{ csrf_field() }}{% if admin %}{{ permission_checks(permissions, perms, u.perms|from_json) }}{% else %}{{ group_field(u.group_id) }}{% endif %}{% if may_share %}{{ limit_fields(hosters, servers, limits_of(u) if admin else own_limits(u), admin) }}{% endif %}{{ action_checks(actions, denied(user), taken(u), 'Everything their group can, unless you turn more off here.' if u.group_id else 'Everything, unless you turn something off here.') }}</form>
+  <form method="post" id="access-{{ u.id }}" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='perms') }}">{{ csrf_field() }}{% if admin %}{{ permission_checks(permissions, perms, u.perms|from_json) }}{% else %}{{ group_field(u.group_id) }}{% endif %}{% if may_share %}{{ limit_fields(hosters, servers, limits_of(u) if admin else own_limits(u), admin) }}{% endif %}{{ name_fields(u.naming, 'their plan, their group or everyone') }}{{ action_checks(actions, denied(user), taken(u), 'Everything their group can, unless you turn more off here.' if u.group_id else 'Everything, unless you turn something off here.') }}</form>
   {% if may_take_over(u) %}<form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='password') }}">{{ csrf_field() }}<label class="field"><span>Set a new password</span><span class="row" style="flex-wrap:nowrap"><input name="password" type="password" minlength="8" required autocomplete="new-password"><button class="btn">Set</button></span></label></form>{% endif %}
   {% if may_become(u) or may_change_role %}<div class="row" style="border-top:1px solid var(--line);padding-top:16px">
     {% if may_become(u) %}<form method="post" style="padding:0" action="{{ url_for('become', user_id=u.id) }}">{{ csrf_field() }}<button class="btn" title="Use the site exactly as they see it">{{ icon('user') }}Become this user</button></form>{% endif %}
@@ -57,6 +57,7 @@
   {% else %}<span class="soft">There are no regular users yet. Admins can't be in a group.</span>{% endif %}</fieldset>
   {{ limit_fields(hosters, servers, lim, False, True) }}
   <label class="check"><input type="checkbox" name="sharing" value="1" {{ 'checked' if not g or g.sharing }}><span>Members see each other and can share servers<small>Without this they only see how much of the group's hosters is used</small></span></label>
+  {{ name_fields(g.naming if g else '', 'everyone') }}
   {{ action_checks(actions, (), taken(g) if g else ()) }}
   <div class="actions">{% if g %}<button type="button" class="btn danger" data-open="delete-group-{{ g.id }}" style="margin-right:auto">Delete</button>{% endif %}<button type="button" class="btn" data-close>Cancel</button><button class="btn primary">{{ 'Save' if g else 'Create' }}</button></div></form></dialog>
 {% if g %}{{ confirm('delete-group-' ~ g.id, url_for('admin_group_delete', group_id=g.id), 'Delete the group ' ~ g.name ~ '?', 'Its members keep their accounts and servers, but lose what the group gave them. Servers they shared are no longer shared.', 'Delete group') }}{% endif %}

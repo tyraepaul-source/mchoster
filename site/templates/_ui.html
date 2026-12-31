@@ -107,3 +107,10 @@
   {% else %}<a class="btn primary" href="{{ href }}">{{ button }}</a>{% endif %}
 </article>
 {% endmacro %}
+
+{# Who names the addresses of somebody's servers, see names.py. #}
+{% macro name_fields(naming, whose) %}{% if NAMING %}{% set rule = naming_rule(naming) %}
+<fieldset class="stack sm"><legend class="label" style="margin-bottom:8px">Server addresses</legend><input type="hidden" name="naming" value="1">
+  <label class="field"><select name="name_mode" aria-label="Who names the addresses">{% for key, (label, text) in NAMING.items() %}<option value="{{ key }}" {{ 'selected' if rule.mode == key }}>{{ label }}</option>{% endfor %}</select><small>As usual: what goes for {{ whose }} otherwise</small></label>
+  <label class="field"><span>Rule <span class="faint">(optional)</span></span><input name="name_pattern" value="{{ rule.pattern }}" placeholder="{{ NAMING_USUAL or '{random_id}.play.example.com' }}" autocapitalize="none" spellcheck="false" autocomplete="off"><small>For example {group}-{owner}-{random_id}.play.example.com. Leave empty for the usual one. Servers that have an address keep it</small></label>
+</fieldset>{% endif %}{% endmacro %}
