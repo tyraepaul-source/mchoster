@@ -25,6 +25,7 @@ import auth
 import backups
 import captcha
 import billing
+import broken
 import config as site_cfg
 import copies
 import datapacks
@@ -757,7 +758,7 @@ def api_pack(server_id):
     if srv["live"]["job"] or srv["live"]["status"] not in ("running", "stopped", "crashed"):
         return jsonify(error="The server is busy. Try again in a moment."), 409
     key = site_cfg.get("curseforge_key") or None
-    wishes = {"keep": srv["backups"], "backup": bool(request.form.get("backup")) and srv["backups"] != 0, "curseforge_key": key}
+    wishes = {"keep": srv["backups"], "backup": bool(request.form.get("backup")) and srv["backups"] != 0, "curseforge_key": key, "broken": broken.names()}
     upload, version = request.files.get("pack_file"), request.form.get("version", "")
     if upload and upload.filename or version:
         if srv["preset"] != "modpack":
@@ -831,7 +832,8 @@ def api_modpack(server_id):
     if f.get("world") not in ("keep", "new"):
         return jsonify(error="Choose what happens to the world."), 409
     remote.update_pack(modpack=pack, switch={"world": f["world"], **hint}, keep=srv["backups"],
-                       backup=bool(f.get("backup")) and srv["backups"] != 0, curseforge_key=site_cfg.get("curseforge_key") or None)
+                       backup=bool(f.get("backup")) and srv["backups"] != 0, curseforge_key=site_cfg.get("curseforge_key") or None,
+                       broken=broken.names())
     db.run("UPDATE servers SET mods_from='' WHERE id=?", server_id)       # the new pack says it
     fleet.poll(remote.hoster)
     db.audit(actor(), "pack.switch", f"#{server_id} {srv['name']}: {pack['name']} {pack.get('version_name', '')}".strip() + f", {f['world']} world")
@@ -1311,7 +1313,7 @@ def api_server_action(server_id, action):
         abort(409, srv["live"]["phase"] or "This server stands by for another one. Unlink it first.")
     if srv["live"]["paused"] and action not in ("stop", "kill"):
         abort(409, "This server is paused because it isn't paid for. It can start again after a payment.")
-    extra = {"curseforge_key": site_cfg.get("curseforge_key") or None} if action in ("retry", "fix", "eula") else {}
+    extra = {"curseforge_key": site_cfg.get("curseforge_key") or None, "broken": broken.names()} if action in ("retry", "fix", "eula") else {}
     extra["public_host"] = provisioning.public_host(remote.hoster)
     if srv["asleep"] and action not in ("stop", "kill") and not limits.sees_all(auth.current_user()):
         try:
@@ -2596,7 +2598,7 @@ def admin_settings():
         webhook_url=url_for("stripe_webhook", _external=True), autostart=site_cfg.autostart(),
         may_choose_folders=may_choose_folders(), backup_dir=cfg.get("backup_dir", ""),
         usual_folder=str(backups.standard_folder()), theme=theme.current(), funny=theme.funny(),
-        own_look=theme.own(auth.current_user()), **LOOK_FIELDS)
+        broken=broken.current(), own_look=theme.own(auth.current_user()), **LOOK_FIELDS)
 
 
 def update_secrets(*keys):
@@ -2606,7 +2608,7 @@ def update_secrets(*keys):
     site_cfg.update(**changes)
 
 
-@app.post("/admin/settings/<any(general, startup, curseforge, stripe, backups, theme):section>")
+@app.post("/admin/settings/<any(general, startup, curseforge, stripe, backups, theme, broken):section>")
 @needs("manage_settings", "manage_billing")
 def admin_settings_save(section):
     if not has_perm("manage_billing" if section == "stripe" else "manage_settings"):
@@ -2639,6 +2641,12 @@ def admin_settings_save(section):
             else:
                 site_cfg.update(theme=theme.read(request.form), funny=theme.read_funny(request.form))
         except theme.ThemeError as exc:
+            flash(f"Not saved. {exc}", "error")
+            return redirect(url_for("admin_settings"))
+    elif section == "broken":
+        try:
+            site_cfg.update(broken_mods=broken.read(request.form))
+        except broken.ListError as exc:
             flash(f"Not saved. {exc}", "error")
             return redirect(url_for("admin_settings"))
     elif section == "curseforge":

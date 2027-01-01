@@ -51,6 +51,12 @@
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='curseforge') }}">{{ csrf_field() }}
   <header><h2>CurseForge modpacks</h2><p>Modrinth works without setup. CurseForge needs an API key from <a class="link" href="https://console.curseforge.com" rel="noreferrer" target="_blank">console.curseforge.com</a>, which they may have to approve. Personal access tokens (<code>cfc_pat_</code>) don't work.</p></header>
   <div class="body">{{ secret('curseforge_key', 'API key', '') }}</div><footer><button class="btn primary">Save</button></footer></form>
+<form class="card" id="broken" method="post" action="{{ url_for('admin_settings_save', section='broken') }}">{{ csrf_field() }}
+  <header><h2>Mods that break packs</h2><p>Pack fixer takes these out of new servers before it tries anything else, along with every mod that needs them. Players' modpacks leave them out too.</p></header>
+  <div class="body"><label class="check"><input type="checkbox" name="on" value="1" {{ 'checked' if broken.on }}><span>Use this list</span></label>
+    <label class="field"><span>Mods, one per line</span><textarea name="mods" rows="{{ [[broken.mods|length + 2, 5]|max, 16]|min }}" spellcheck="false">{{ broken.mods|join('\n') }}</textarea><small>The name as a server's Mods page shows it, or the mod's id.</small></label>
+    <p class="hint">On a server that already has a world they only go if the pack doesn't start, because their blocks and items would go too. To keep one on a single server, switch it back on under Mods there.</p></div>
+  <footer><button class="btn primary">Save</button></footer></form>
 {% endif %}
 {% if 'manage_billing' in perms %}
 <form class="card" method="post" action="{{ url_for('admin_settings_save', section='stripe') }}">{{ csrf_field() }}

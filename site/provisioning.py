@@ -11,6 +11,7 @@ import threading
 
 import auth
 import backups
+import broken
 import config as site_cfg
 import copies
 import db
@@ -103,6 +104,7 @@ def _send(user, hoster, name, chosen, vcpus, ram_gb, disk_gb, listing_id=None,
         modpack=json.dumps(pack) if pack else "", vcpus=vcpus, ram_gb=ram_gb, disk_gb=disk_gb,
         online_mode=int(online_mode), status="provisioning", **({"import": brought["id"]} if brought else {})), {
             "public_host": public_host(hoster), "listing_id": listing_id, "hold": hold, "import": brought, "curseforge_key": site_cfg.get("curseforge_key") or None,
+            "broken": broken.names(),
             "spec": {"autofix": True, **chosen, "vcpus": vcpus, "ram_gb": ram_gb, "disk_gb": disk_gb,
                      "online_mode": online_mode, "motd": name}})
 

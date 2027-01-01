@@ -39,6 +39,7 @@ import limits
 import modpacks
 import mods
 import billing
+import broken
 import packs
 import pages
 import plugins
@@ -580,6 +581,42 @@ class Settings(unittest.TestCase):
         for bad in ({"light_text": "#ffffff"}, {"dark_bg": "red;}"}, {"accent_on": "1", "accent": "x"}):
             with self.assertRaises(theme.ThemeError):
                 theme.read(bad)
+
+
+class BrokenMods(Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(config.update, broken_mods=None)
+        self.user("boss", "superadmin")
+        self.c = self.client("boss")
+
+    def save(self, **form):
+        return self.post(self.c, "/admin/settings/broken", **form)
+
+    def test_the_list(self):
+        self.assertEqual(broken.names(), ["Neroland Core"])
+        self.assertIn(">Neroland Core</textarea>", self.c.get("/admin/settings").text)
+        self.save(on=1, mods=" Neroland  Core\r\n\r\nneroland_core\nAztec's Core\n")
+        self.assertEqual(broken.names(), ["Neroland Core", "Aztec's Core"])
+        for bad in ("https://www.curseforge.com/minecraft/mc-mods/x", "---", "x" * 101, "\n".join(f"m{n}" for n in range(301))):
+            self.save(on=1, mods=bad)
+            self.assertEqual(len(broken.names()), 2, bad[:30])
+        self.save(mods="A")
+        self.assertEqual((broken.names(), broken.current()["mods"]), ([], ["A"]), "off, and still there")
+        self.save(on=1, mods="")
+        self.assertEqual(broken.names(), [])
+        self.user("ann")
+        self.assertEqual(self.post(self.client("ann"), "/admin/settings/broken", on=1, mods="B").status_code, 403)
+
+    def test_hosters_are_told(self):
+        hid, told = self.hoster(), []
+        hosters.call = lambda h, m, p, q=None, body=None, **k: told.append((p, body)) or {}
+        provisioning.create_direct(db.one("SELECT * FROM users"), db.one("SELECT * FROM hosters WHERE id=?", hid), "s", {
+            "preset": "vanilla", "version": "1.21.1", "loader": None, "loader_version": None}, 1, 2, 5, True)
+        self.assertEqual(told[0][1]["broken"], ["Neroland Core"])
+        sid = db.one("SELECT id, hoster_server_id s FROM servers")
+        self.c.post(f"/api/servers/{sid['id']}/fix", headers={"X-CSRF-Token": self.c.token})
+        self.assertEqual([b["broken"] for p, b in told if p.endswith("/fix")], [["Neroland Core"]])
 
 
 class Plugins(unittest.TestCase):

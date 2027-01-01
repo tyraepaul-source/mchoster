@@ -405,6 +405,7 @@ def do_fix(rec, client_only=True, curseforge_key=None):
     try:
         fixer.complete()
         if client_only:
+            fixer.check_list()
             fixer.remove_client_only()
         ok = fixer.repair()
     except packfix.Stopped:
@@ -681,6 +682,7 @@ def create(body) -> dict:
                "public_host": str(body.get("public_host") or "")[:253],
                "host_port": alloc_port(), "datadir": str(cfg.data_root() / sid),
                "created_at": now_iso(), "started_at": None, "error": None, "installed": False}
+        packfix.note_broken(rec, body)
         if incoming:
             rec.update(incoming=incoming, phase="Waiting for the files")
         elif spec["preset"] == "bedrock":
@@ -1164,6 +1166,7 @@ def start_pack(rec, body):
     keep, wanted, key = int(body.get("keep", 2)), bool(body.get("backup")), body.get("curseforge_key")
     if wanted:
         backup.require_place(rec, keep)
+    packfix.note_broken(rec, body)
     uploads, upload = cfg.data_root() / ".uploads", str((pack or {}).get("upload_id") or "")
 
     def run(job):
@@ -1229,6 +1232,7 @@ def trade_pack(rec, plan, work, whole, again, key=None):
         if whole:
             pack = rec["spec"].get("modpack") or {}
             if rec["spec"].get("autofix") and not pack.get("manifest_url"):
+                fixer.check_list()
                 fixer.remove_client_only(set(plan["fresh"]))
             if not fixer.repair(leave_running=False):
                 raise ApiError(f"the server didn't start with the new version, so the old one is back. {rec['packfix']['summary']}")
@@ -1933,8 +1937,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("invalid mod")
                 a, b = (packfix.OFF, packfix.MODS) if on else (packfix.MODS, packfix.OFF)
                 safefs.move(rec["datadir"], f"{a}/{file}", f"{b}/{file}")
-                reasons = rec.setdefault("packfix", {}).setdefault("reasons", {})
-                reasons.pop(file, None) if on else reasons.update({file: "switched off by hand"})
+                packfix.switched(rec, file, on)
                 save_state()
                 return self.reply(200, {"ok": True})
         elif rest == ["mods", "install"] and method == "POST":
@@ -2216,6 +2219,7 @@ class Handler(BaseHTTPRequestHandler):
         elif len(rest) == 1 and method == "POST" and rest[0] in ("start", "stop", "kill", "restart", "retry", "fix", "eula"):
             body = self.body()
             refuse_while_updating()
+            packfix.note_broken(rec, body)
             action(rec, rest[0], body)
             return self.reply(202, public(rec))
         raise ApiError("unknown endpoint", 404)

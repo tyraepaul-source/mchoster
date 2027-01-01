@@ -59,7 +59,8 @@ CLIENT_ONLY = {"optifine", "oculus", "iris", "embeddium", "rubidium", "sodium", 
 
 
 # Why a mod is off that can come back once the other one is there.
-LACKED = re.compile(r"^needs .*(?:missing from the pack|which was removed|from CurseForge by hand)$")
+LACKED = re.compile(r"^needs .*(?:missing from the pack|which was removed|from CurseForge by hand|known to break packs)$")
+BROKEN = "on the site's list of mods that break packs"
 
 
 # Off only while the others are tried without it.
@@ -205,6 +206,32 @@ def by_hand(rec) -> list[dict]:
     have = {k: d for folder in (OFF, MODS) for k, d in scan(rec["datadir"], folder).items()}
     sums, names = {d.get("sha1") for d in have.values()}, {f.lower() for f in have}
     return [w for w in waiting if w["sha1"] not in sums and w["file"].lower() not in names]
+
+
+def plain(name) -> str:
+    """For comparing names: spaces, capitals and signs don't matter."""
+    return "".join(c for c in str(name).casefold() if c.isalnum())
+
+
+def note_broken(rec, body):
+    """The site sends its list of mods that break packs along with whatever may start the fixer."""
+    if isinstance(body.get("broken"), list):
+        rec["broken"] = [str(x)[:200] for x in body["broken"][:1000]]
+
+
+def switched(rec, file, on):
+    """Somebody switched a mod on or off. One from the list that they want stays from then on."""
+    reasons = rec.setdefault("packfix", {}).setdefault("reasons", {})
+    d = scan(rec["datadir"], MODS if on else OFF).get(file)
+    names = {plain(title(file, d)), *(plain(m["id"]) for m in d["mods"])} if d else set()
+    if on and names & {plain(n) for n in rec.get("broken") or ()}:
+        rec["wanted"] = sorted({*rec.get("wanted", ()), *names})
+    elif not on and rec.get("wanted"):
+        rec["wanted"] = sorted(set(rec["wanted"]) - names)
+    if on:
+        reasons.pop(file, None)
+    else:
+        reasons[file] = "switched off by hand"
 
 
 def put_back_tried(rec):
@@ -647,6 +674,52 @@ class Fixer:
                 pass            # not a CurseForge pack, or it can't be asked: only nice to have
         return self._listed
 
+    # -- mods the site's admins know to be broken
+
+    def has_world(self) -> bool:
+        settings = presets.parse_properties(safefs.read_text(self.dir, "server.properties"))
+        try:
+            safefs.listdir(self.dir, settings.get("level-name") or "world")
+            return True
+        except safefs.FsError:
+            return False
+
+    def is_broken(self, *names) -> bool:
+        names = {plain(n) for n in names}
+        return bool(names & {plain(n) for n in self.rec.get("broken") or ()}) and not names & set(self.rec.get("wanted") or ())
+
+    def broken(self) -> dict:
+        return {f: d for f, d in scan(self.dir).items() if self.is_broken(title(f, d), *(m["id"] for m in d["mods"]))}
+
+    def remove_broken(self) -> bool:
+        """Take out what is on the list, with the mods that need it."""
+        found = self.broken()
+        if not found:
+            return False
+        mods = scan(self.dir)
+        items = {}
+        for f, d in found.items():
+            also = ", ".join(title(x, mods[x]) for x in self.needed_by(f, mods))
+            items[("off", f)] = (title(f, d), f"These need it and go too: {also}." if also else "")
+        yes = self.agreed("Remove mods that are known to break packs", "An admin of this site put them on a list.", items)
+        for f, d in found.items():
+            if ("off", f) not in yes:
+                self.rec["wanted"] = sorted({*self.rec.get("wanted", ()), plain(title(f, d)), *(plain(m["id"]) for m in d["mods"])})
+            elif f in mods:
+                self.disable(f, BROKEN, mods, sure=True)
+        self.save()
+        return bool(yes)
+
+    def check_list(self):
+        """Before the first test start. In a world that exists, taking out a mod takes its blocks
+        with it, so there they only go if the pack doesn't start, see repair."""
+        if not self.has_world():
+            self.remove_broken()
+        elif found := self.broken():
+            names = ", ".join(title(f, d) for f, d in found.items())
+            self.say(f"Known to break packs: {names}. Left in for now, because this world may have things from "
+                     f"{'it' if len(found) == 1 else 'them'}", step=True)
+
     # -- step 1
 
     def remove_client_only(self, among=None):
@@ -792,11 +865,7 @@ class Fixer:
                 self.say("Gave slow mods more time: the server may be busy for 3 minutes at once before it counts as frozen", step=True)
         if FREEZES in self.report["reasons"].values():       # blamed by a version that didn't know better, perhaps
             self.one_thread()
-        try:
-            safefs.listdir(self.dir, level)
-            scratch = True
-        except safefs.FsError:
-            scratch = False
+        scratch = self.has_world()
         began = time.time()
         try:
             for n in range(1, MAX_STARTS + 1):
@@ -821,6 +890,8 @@ class Fixer:
                 if time.time() - began - self.searching > MAX_SECONDS:
                     self.finish(False, "Gave up after two hours. The steps so far are kept.")
                     return False
+                if self.remove_broken():
+                    continue
                 if not self.fix(text):
                     if (found := self.search()) is True:
                         continue
@@ -1043,7 +1114,7 @@ class Fixer:
         on = scan(self.dir)
         have = {m["id"].lower() for d in on.values() for m in d["mods"]}
         for f, d in scan(self.dir, OFF).items():
-            if self.report["reasons"].get(f) == FREEZES and f not in on and not {m["id"].lower() for m in d["mods"]} & have:
+            if self.report["reasons"].get(f) == FREEZES and not self.is_broken(title(f, d), *(m["id"] for m in d["mods"])) and f not in on and not {m["id"].lower() for m in d["mods"]} & have:
                 self.enable(f, title(f, d), "it may not have been to blame")
         self.complete()
         return True
@@ -1090,6 +1161,9 @@ class Fixer:
                     self.enable(f, title(f, d), f"{name} needs it")
                     mods.update(scan(self.dir))
                     return True
+        if not have and (self.is_broken(need) or any(need.lower() in {m["id"].lower() for m in d["mods"]} and self.report["reasons"].get(f) == BROKEN
+                                                     for f, d in scan(self.dir, OFF).items())):
+            return self.disable(file, f"needs {need}, which is known to break packs", mods)
         if need.lower() not in self.tried:
             self.tried.add(need.lower())
             self.adding = ("add", need.lower()), lambda new: (f"Install {new}", f"{name} needs {need}, which is "

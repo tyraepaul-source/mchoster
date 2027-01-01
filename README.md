@@ -391,6 +391,11 @@ This is what it does:
    out along with whatever depends on it. Then it tries again, up to 25 times.
    Missing mods come from CurseForge if you set an API key for it, else from Modrinth.
 
+Mods that are known to break packs can be put on a list under **Settings > Mods that break packs**. Neroland Core is on it
+from the start. New servers get them taken out right away, with every mod that needs them. On a server that already has a
+world, they only go if the pack doesn't start, because their blocks would go too. Switch one back on under **Mods**, or
+skip it when you are asked, and it stays on that server.
+
 If the error doesn't point to a mod, the hoster finds out **by trying**: it starts the server without any mods, then with
 half of them, then with half of what is left, and so on, always together with the mods they need. Of 160 mods, that finds the
 broken one in about 10 starts. It repeats that if there are more. This can take a few hours for a big pack. **Stop**
@@ -585,7 +590,7 @@ Under **Plans**, one plan can be marked as recommended.
 ```
 site/      app.py (pages, API), fleet.py (live status), provisioning.py (placement,
            orders), backups.py (when, and the ones kept here), properties.py (game settings), plugins.py,
-           names.py (who names addresses), webhooks.py, theme.py, modpacks.py, mods.py (adding single mods), packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
+           names.py (who names addresses), webhooks.py, theme.py, broken.py (mods that break packs), modpacks.py, mods.py (adding single mods), packs.py (updates, players' pack), imports.py and server_zip.py (importing), datapacks.py, hosters.py (client), routing.py and routing_views.py, nginx_import.py, nginx_export.py, auth.py, limits.py, copies.py (live copies, moving), billing.py, db.py
 hoster/    agent.py (API, monitor), backends.py (Docker, guard), presets.py
            (installers), packfix.py (modpack repair), curseforge.py, packs.py and fingerprint.py (modpack updates), safefs.py (confined file access),
            mirror.py (receiving copies), bring.py (importing), pieces.py (large uploads), unzip.py, datapacks.py, backup.py (making, exporting, restoring), whole.py (software and modpack in a backup). Standard library only

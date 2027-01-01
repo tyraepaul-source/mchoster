@@ -388,6 +388,60 @@ class PackFix(unittest.TestCase):
         fixer.backend, fixer.start_once = Backend(), start
         return fixer, tried
 
+    def test_mods_known_to_break_packs(self):
+        def pack():
+            self.mod("nerolandcore")
+            self.mod("nerospace", needs=["nerolandcore"])
+            self.mod("other")
+        everything = ["nerolandcore", "nerospace", "other"]
+        pack()
+        fixer, tried = self.try_out(lambda on: False)
+        rec = fixer.rec
+        packfix.note_broken(rec, {"broken": ["Neroland Core", "Gone"]})
+        fixer.check_list()
+        self.assertEqual(self.left(), ["other"])
+        self.assertEqual(fixer.report["reasons"], {"nerolandcore.jar": packfix.BROKEN, "nerospace.jar": "needs Nerolandcore, which was removed"})
+        # Nothing brings them back, also not a mod that needs them.
+        self.mod("late", needs=["nerolandcore"])
+        fixer.complete()
+        fixer.download = lambda *a: self.fail("fetched a mod from the list")
+        self.assertTrue(fixer.supply("late.jar", "nerolandcore", False, packfix.scan(self.dir)))
+        self.assertEqual(self.left(), ["other"])
+        # Somebody wants it on this server: it stays, and the rest comes back with it.
+        packfix.safefs.move(self.dir, "mods-disabled/nerolandcore.jar", "mods/nerolandcore.jar")
+        packfix.switched(rec, "nerolandcore.jar", True)
+        again = packfix.Fixer(rec, None, None, lambda t: None, lambda: None, lambda: False)
+        again.complete()
+        again.check_list()
+        self.assertFalse(again.remove_broken())
+        self.assertEqual(self.left(), ["late", *everything])
+        packfix.safefs.move(self.dir, "mods/nerolandcore.jar", "mods-disabled/nerolandcore.jar")
+        packfix.switched(rec, "nerolandcore.jar", False)
+        self.assertEqual((rec["wanted"], rec["packfix"]["reasons"]["nerolandcore.jar"]), ([], "switched off by hand"))
+
+    def test_known_to_break_packs_but_in_a_world(self):
+        for mid, needs in (("nerolandcore", []), ("nerospace", ["nerolandcore"]), ("other", [])):
+            self.mod(mid, needs=needs)
+        (self.dir / "world").mkdir()
+        for bad, left, starts in ((False, 3, 1), (True, 1, 2)):
+            fixer, tried = self.try_out(lambda on: bad and "nerospace" in on)
+            fixer.rec["broken"] = ["Neroland Core"]
+            fixer.check_list()
+            self.assertEqual(len(self.left()), 3)
+            self.assertIn("Left in for now", fixer.report["steps"][0])
+            self.assertTrue(fixer.repair())
+            self.assertEqual((len(self.left()), len(tried)), (left, starts))
+
+    def test_known_to_break_packs_but_somebody_says_no(self):
+        self.mod("nerolandcore")
+        fixer = self.fixer()
+        fixer.rec["broken"] = ["nerolandcore"]
+        asked = self.asking(fixer, lambda q: set())
+        fixer.check_list()
+        fixer.rec["packfix"] = {}
+        packfix.Fixer(fixer.rec, None, None, lambda t: None, lambda: None, lambda: False).check_list()
+        self.assertEqual((self.left(), len(asked)), (["nerolandcore"], 1))
+
     def asking(self, fixer, say):
         """Somebody who answers with say(question): the names to do it for."""
         asked = []
