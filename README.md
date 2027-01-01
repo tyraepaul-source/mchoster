@@ -205,7 +205,7 @@ on as before. In deep sleep, a server's CPU and RAM don't count towards its owne
 
 ## Switching modpacks
 
-**Settings > Modpack** on a modded server shows which modpack it runs, and moves it to any other version of it or to a different one, from
+**Mods > Modpack** on a modded server shows which modpack it runs, and moves it to any other version of it or to a different one, from
 Modrinth, CurseForge or a file. That can change the Minecraft version and the loader too. The new files are test-started, and if that
 fails, everything is put back.
 
@@ -291,7 +291,7 @@ can press **Back up now**. Backups made by hand are never replaced automatically
 **New server** next to a backup makes a second server from it. You get the page for a new server with everything filled in,
 and choose its size and hoster as usual. Customers choose a plan instead. The site fetches the backup right away, so it
 needs room for it until the new server has it. The new server runs exactly what the old one did, modpack included. Only for a backup from before 0.26
-you have to tell it which pack that is, under **Settings > Modpack**.
+you have to tell it which pack that is, under **Mods > Modpack**.
 
 **Go back to this** unpacks and checks the backup first, then restarts the server with it. If
 anything goes wrong, the current files stay. Under **Files**, any folder, such as the world, can be downloaded
@@ -445,7 +445,7 @@ playing, or a new version that no longer has some of its blocks. For that, there
 
 Mods you added stay, and ones you turned off or deleted stay that way. If you and the pack both changed a settings
 file, the pack's is used and yours is put in the `before-update` folder. For a version for another Minecraft
-version, or another loader, use **Settings > Modpack**.
+version, or another loader, use **Mods > Modpack**.
 
 **Modpack for players** is a file they import in the CurseForge app, the Modrinth App or Prism Launcher to get
 exactly the server's mods. It is the pack's own version for players, with its mods brought in line with the

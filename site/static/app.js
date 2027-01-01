@@ -1189,7 +1189,7 @@ if (packCard) {
     if (can.left) text.push(`Checking which mods these are, ${can.left} to go. This is only slow the first time.`);
     else if (can.problem) text.push(can.problem);
     else if (!versions.length && !mods.length) text.push("Everything is up to date.");
-    if (!can.left && !versions.length && can.other?.length) text.push(`Newer versions of the pack are for Minecraft ${some(can.other.slice(-3))}. You can move to them under Settings > Modpack.`);
+    if (!can.left && !versions.length && can.other?.length) text.push(`Newer versions of the pack are for Minecraft ${some(can.other.slice(-3))}. You can move to them under Modpack above.`);
     const nodes = [text.join(" ")];
     if (byHand.length) {
       nodes.push(nodes[0] ? " " : "", "Only on CurseForge's own site: ");
@@ -1271,14 +1271,14 @@ if (packCard) {
     body.delete(what === "pack" ? "mod" : "version");
     send(form, dialog, body, go, "Looking them up…");
   });
-  const upload = $("#pack-upload");
+  const upload = $("#new-version");
   if (upload) {
     const f = $("form", upload);
     f.addEventListener("submit", (ev) => {
       ev.preventDefault();
       send(f, upload, new FormData(f), $(".btn.primary", f), "Uploading…");
     });
-    $("[data-open=pack-upload]", packCard).addEventListener("click", () => {
+    $("[data-open=new-version]", packCard).addEventListener("click", () => {
       $("[data-backup]", f).hidden = !can?.backup;
       $("[data-source]", f).hidden = !["curseforge", "modrinth"].includes(can?.source);
     });
@@ -1433,7 +1433,7 @@ if (modpackCard) setTimeout(() => {                      // after packPicker bel
     buttons();
     if (live.status === "eula") { line.textContent = "Accept Minecraft's terms above and let the server start once. Then you can switch."; line.hidden = false; }
     if (live.job?.kind === "pack") { updating = true; quiet = 0; }
-    else if (updating && ++quiet > 1) location.href = `/servers/${SID}/mods`;      // says how it went
+    else if (updating && ++quiet > 1) location.reload();      // says how it went
   });
   load();
 });

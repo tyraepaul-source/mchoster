@@ -1,6 +1,30 @@
 {% extends "server/_layout.html" %}
 {% from "_ui.html" import icon with context %}
 {% block tab %}
+{% if srv.live.status not in ('missing', 'unreachable') %}
+<section class="card" id="modpack" data-mc="{{ srv.version }}" data-loader="{{ srv.loader or srv.preset }}">
+  <header><h2>Modpack</h2><p>Move this server to another version of its modpack, or to a different one.</p></header>
+  <div class="body stack">
+    <div class="row" data-now hidden><span class="ph" data-icon></span><div class="stack sm" style="flex:1 1 220px;gap:2px;min-width:0"><b></b><span class="soft"></span></div></div>
+    <div class="note" data-guess hidden>{{ icon('search') }}<div class="stack sm" style="flex:1"><span></span><div class="row"><button type="button" class="btn sm primary">Yes, that's it</button><button type="button" class="btn sm ghost">No</button></div></div></div>
+    <div class="row" data-versions hidden style="align-items:end"><label class="field" style="flex:1 1 260px"><span>Version</span><select></select></label><button type="button" class="btn" disabled>Change version</button></div>
+    <p class="soft" data-status>Looking up the modpack…</p>
+    <div><button type="button" class="btn" data-other disabled>{{ icon('package') }}Choose a modpack</button></div>
+  </div>
+</section>
+<dialog id="switch-pack" class="mid"><form>
+  <header><h2></h2><p>The new files are downloaded first. {% if srv.live.status in ('starting', 'running') %}Then the server stops, players are disconnected, and it is started again{% else %}Then the server is started once{% endif %} to test it. If it doesn't work, everything is put back as it was.</p></header>
+  <div class="stack" id="pack-picker">{% set uploads = True %}{% set form = {} %}{% include "_pack_picker.html" %}</div>
+  <div class="stack sm" data-effects></div>
+  <fieldset class="stack sm" data-world><legend class="label" style="margin-bottom:8px">What about the world?</legend>
+    <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+      <label class="choice"><input type="radio" name="world" value="keep"><b>Keep it</b><small></small></label>
+      <label class="choice"><input type="radio" name="world" value="new"><b>Start a new one</b><small>The old one stays in a folder next to it, so you can still go back to it or download it</small></label></div></fieldset>
+  <label class="check" data-backup><input type="checkbox" name="backup" value="1" checked><span>Make a backup first<small>It counts as one made by hand, so it is kept until you delete it</small></span></label>
+  <p class="hint" data-is hidden>Does this server run exactly this version already? <button type="button" class="link">Just remember it</button>, without changing any files.</p>
+  <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Switch</button></div>
+</form></dialog>
+{% endif %}
 <section class="card" id="by-hand" hidden>
   <header><h2></h2><button type="button" class="btn push" data-upload>{{ icon('upload') }}Upload them</button><input type="file" accept=".jar" multiple hidden>
     <p style="margin-top:0">Their authors only allow downloads from CurseForge's own site, so mchoster can't get them. If somebody has this pack installed on their PC, press Upload and select everything in its mods folder: only the missing ones are sent. Then press Fix pack.</p></header>
@@ -18,8 +42,8 @@
 </section>
 <section class="card" id="pack" data-pack="{{ 1 if srv.preset == 'modpack' }}">
   <header><h2>Updates</h2>
-    {% if srv.preset == 'modpack' %}<button type="button" class="btn push" data-open="pack-upload" data-busy>{{ icon('upload') }}Upload a new version</button>{% endif %}
-    <p style="margin-top:0">Nothing is updated until you press a button. Players need the same versions, so give them the modpack below afterwards. To go back to an older version, or to another modpack, see <a class="link" href="{{ url_for('server_settings', server_id=srv.id) }}#modpack">Settings</a>.</p></header>
+    {% if srv.preset == 'modpack' %}<button type="button" class="btn push" data-open="new-version" data-busy>{{ icon('upload') }}Upload a new version</button>{% endif %}
+    <p style="margin-top:0">Nothing is updated until you press a button. Players need the same versions, so give them the modpack below afterwards. To go back to an older version, or to another modpack, see <a class="link" href="#modpack">Modpack</a> at the top.</p></header>
   <div class="body stack">
     <div class="note" data-last hidden></div>
     <div class="row" data-row="pack" hidden><div class="stack sm" style="flex:1 1 280px;gap:2px"><b></b><span class="soft"></span></div><button type="button" class="btn primary" data-busy>{{ icon('download') }}Update modpack</button></div>
@@ -43,7 +67,7 @@
   <label class="check" data-backup><input type="checkbox" name="backup" value="1" checked><span>Make a backup first<small>It counts as one made by hand, so it is kept until you delete it</small></span></label>
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Update</button></div>
 </form></dialog>
-{% if srv.preset == 'modpack' %}<dialog id="pack-upload" class="mid"><form>
+{% if srv.preset == 'modpack' %}<dialog id="new-version" class="mid"><form>
   <header><h2>Upload a new version</h2><p>The server moves to this version of the pack. The world, server settings and mods you added stay. The server is stopped for it and test-started, and if that doesn't work, the old version is put back.</p></header>
   <label class="field"><span>Pack</span><input type="file" name="pack_file" accept=".zip,.mrpack" required><small>A .mrpack, a CurseForge pack or a server pack (.zip), for Minecraft {{ srv.version }}. With a server pack, players only get the mods that are on the server.</small></label>
   <p class="hint" data-source hidden>This server follows a pack from {{ 'CurseForge' if '"source": "curseforge"' in srv.modpack else 'Modrinth' }}. After an upload it no longer looks there for new versions.</p>

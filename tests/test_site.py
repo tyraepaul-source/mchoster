@@ -377,9 +377,10 @@ class SwitchingPacks(Base):
         got = self.c.get(self.url).json
         self.assertEqual((got["now"]["name"], got["now"]["version"], got["now"]["page"]), ("One", "a", "https://modrinth.com/modpack/p1"))
         self.assertEqual([v["id"] for v in got["versions"]], ["b", "a"])
-        self.assertIn('id="modpack"', self.c.get(f"/servers/{self.sid}/settings").text)
-        db.run("UPDATE servers SET preset='paper' WHERE id=?", self.sid)
+        self.assertIn('id="modpack"', self.c.get(f"/servers/{self.sid}/mods").text)
         self.assertNotIn('id="modpack"', self.c.get(f"/servers/{self.sid}/settings").text)
+        db.run("UPDATE servers SET preset='paper' WHERE id=?", self.sid)
+        self.assertEqual(self.c.get(f"/servers/{self.sid}/mods").status_code, 404)
         self.assertEqual(self.c.get(self.url).status_code, 404)
 
     def test_switching(self):

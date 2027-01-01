@@ -55,7 +55,7 @@
     <div><dt>Uptime</dt><dd data-f="uptime">–</dd></div>
   </dl>
   <nav class="tabs" aria-label="Server">
-    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('datapacks', 'Data packs'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key == 'console' or may({'plugins': 'mods', 'datapacks': 'mods'}.get(key, key)) or key == 'settings' and (may('backups') or may('resources') or may('delete') or may('share') or may('mods') and srv.preset not in WITHOUT_MODS)) and (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset in WITH_PLUGINS) and (key != 'datapacks' or srv.preset != 'bedrock') %}
+    {% for key, label in [('console', 'Console'), ('mods', 'Mods'), ('plugins', 'Plugins'), ('datapacks', 'Data packs'), ('files', 'Files'), ('backups', 'Backups'), ('settings', 'Settings')] if (key == 'console' or may({'plugins': 'mods', 'datapacks': 'mods'}.get(key, key)) or key == 'settings' and (may('backups') or may('resources') or may('delete') or may('share'))) and (key != 'mods' or srv.preset not in WITHOUT_MODS) and (key != 'plugins' or srv.preset in WITH_PLUGINS) and (key != 'datapacks' or srv.preset != 'bedrock') %}
     <a href="{{ url_for('server_' ~ key, server_id=srv.id) }}" {{ 'aria-current=page' if tab == key }}>{{ label }}</a>
     {% endfor %}
   </nav>
