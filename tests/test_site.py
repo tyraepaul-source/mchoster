@@ -150,10 +150,14 @@ class PublicPage(Base):
         self.assertEqual(self.anyone.get("/server/abc/tiles/0/0_0.png").status_code, 404)
         self.assertEqual(self.anyone.get("/server/abc/modpack.json").status_code, 404)
 
-    def test_the_modpack_is_only_there_if_wanted(self):
+    def test_the_modpack_is_there_unless_turned_off(self):
+        self.assertNotIn("Download the modpack", self.anyone.get("/server/abc").text)      # Paper has none
         db.run("UPDATE servers SET preset='fabric' WHERE id=?", self.sid)
+        self.assertIn("Download the modpack", self.anyone.get("/server/abc").text)
+        self.set(show="info")
+        self.assertNotIn("Download the modpack", self.anyone.get("/server/abc").text)
         self.assertEqual(self.anyone.get("/server/abc/modpack").status_code, 404)
-        self.set(show="info", pack="1")
+        self.set(show="map", pack="1")
         self.assertIn("Download the modpack", self.anyone.get("/server/abc").text)
         self.addCleanup(setattr, packs, "players", packs.players)
         packs.players = lambda srv, remote, kind=None: {"state": "working", "size": None, "kind": "modrinth", "sign": "secret"}

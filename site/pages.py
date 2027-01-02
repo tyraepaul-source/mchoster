@@ -10,7 +10,7 @@ import time
 import db
 from hosters import HosterError
 
-USUAL = {"show": "info", "address": True, "players": True, "type": True, "pack": False, "text": ""}
+USUAL = {"show": "info", "address": True, "players": True, "type": True, "pack": True, "text": ""}
 SHOW = ("info", "map", "off")
 PART = re.compile(r"(.+)/(?:(map\.json|modpack\.json|modpack)|tiles/([0-5]/-?\d{1,6}_-?\d{1,6})\.png)")
 KEEP = 5                         # seconds an answer about a map is good for, however many ask
