@@ -187,7 +187,7 @@ class PublicPage(Base):
 
     def test_the_map(self):
         self.set(show="map", players="1")
-        self.assertIn(("POST", "/servers/srv_x/map", {"on": True}), self.sent)
+        self.assertIn(("POST", "/servers/srv_x/map", {"on": True, "live": False}), self.sent)
         got = self.anyone.get("/server/abc/map.json").json
         self.assertEqual((got["tiles"], got["online"], got["players"]["online"]), ({"0": {"0,0": 5}}, True, 3))
         asked = len(self.sent)
@@ -197,6 +197,42 @@ class PublicPage(Base):
         self.assertEqual(self.sent[-1], ("/servers/srv_x/tile", {"name": "2/-1_0"}))
         for bad in ("tiles/6/0_0.png", "tiles/0/x_0.png", "tiles/0/../../x.png", "other"):
             self.assertEqual(self.anyone.get("/server/abc/" + bad).status_code, 404)
+
+    def test_the_live_map(self):
+        where = [{"name": n, "x": 1.0, "y": 2.0, "z": 3.0, "world": "minecraft:overworld", "uuid": "secret"} for n in ("Ann", "Bob")]
+        hosters.call = lambda h, m, p, *a, **k: self.sent.append((m, p, k.get("body") or (a[1] if len(a) > 1 else None))) or (
+            {"state": "live", "players": where} if p.endswith("/live") else {"tiles": {}, "spawn": [1, 2], "total": 1, "left": 0})
+        for on in (pages._seen, pages._asking):
+            on.clear()
+        fleet._snap[self.hid]["capacity"] = {}
+        self.set(show="live")
+        self.assertEqual(self.anyone.get("/server/abc/live.json").status_code, 404, "its hoster is too old")
+        fleet._snap[self.hid]["capacity"] = {"live_map": True}
+        self.set(show="live", players="1", hidden="bob, Eve", delay="7")
+        self.assertIn(("POST", "/servers/srv_x/map", {"on": True, "live": True}), self.sent)
+        got = self.anyone.get("/server/abc/live.json")
+        self.assertEqual(got.json, {"state": "live", "players": [{"name": "Ann", "x": 1.0, "y": 2.0, "z": 3.0, "world": "minecraft:overworld"}]})
+        asked = len(self.sent)
+        self.anyone.get("/server/abc/live.json")
+        self.assertEqual(len(self.sent), asked, "many visitors, one question")
+        self.assertNotIn("of 77", self.anyone.get("/server/abc").text, "would tell that somebody is hidden")
+        self.assertIsNone(self.anyone.get("/server/abc/map.json").json["players"])
+        self.assertEqual(self.anyone.get("/server/abc/biomes/0_-1.json").status_code, 200)
+        # late
+        self.set(show="live", delay="60")
+        self.assertEqual(self.anyone.get("/server/abc/live.json").json, {"state": "late", "players": [], "left": 60})
+        now = pages.time.time()
+        pages._seen[self.sid].clear()
+        pages._seen[self.sid].extend([(now - 500, "live", []), (now - 61, "live", where[:1]), (now - 30, "live", where), (now, "live", where)])
+        self.assertEqual([p["name"] for p in self.anyone.get("/server/abc/live.json").json["players"]], ["Ann"])
+        # what was chosen for it stays, but is only used there
+        self.set(show="map")
+        self.assertEqual(self.anyone.get("/server/abc/live.json").status_code, 404)
+        self.assertEqual(pages.settings(db.one("SELECT * FROM servers"))["delay"], 60)
+        for change in ("preset='folia'", "preset='paper', version='1.12.2'"):
+            db.run(f"UPDATE servers SET {change} WHERE id=?", self.sid)
+            self.set(show="live")
+            self.assertEqual(self.anyone.get("/server/abc/live.json").status_code, 404, change)
 
     def test_who_and_what_may_be_set(self):
         self.assertEqual(self.post(self.client("b"), f"/servers/{self.sid}/page", show="map").status_code, 404)
@@ -213,7 +249,7 @@ class PublicPage(Base):
             pages.sync(hoster, row, live)
         self.assertEqual(self.sent, [])
         pages.sync(hoster, row, {"map": False})
-        self.assertEqual(self.sent, [("POST", "/servers/srv_x/map", {"on": True})])
+        self.assertEqual(self.sent, [("POST", "/servers/srv_x/map", {"on": True, "live": False})])
 
 
 class Software(Base):

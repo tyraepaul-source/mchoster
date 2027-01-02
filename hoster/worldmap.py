@@ -71,6 +71,13 @@ def tile(sid, name):
     return safefs.open_read(folder(sid), f"{name}.png")
 
 
+def biomes(sid, name):
+    """(file, size) of which biomes there are in a region, see mapper.py."""
+    if not re.fullmatch(r"-?\d{1,6}_-?\d{1,6}", name):
+        raise safefs.FsError("no such region", 404)
+    return safefs.open_read(folder(sid), f"0/{name}.json")
+
+
 def draw(rec, log) -> bool:
     """One turn. True if there is more to do."""
     if shutil.disk_usage(cfg.data_root()).free < SPARE:

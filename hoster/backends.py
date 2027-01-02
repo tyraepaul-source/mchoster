@@ -345,6 +345,13 @@ class DockerBackend(Backend):
             self._detach(rec["id"])
             raise BackendError("the server is not running") from exc
 
+    def wire(self, rec, port):
+        """A connection to a port inside the server's container, as a process with pipes. Nothing
+        outside of it can reach that port."""
+        talk = f"exec 3<>/dev/tcp/127.0.0.1/{int(port)} || exit; cat <&3 & cat >&3; kill $!"
+        return subprocess.Popen(["docker", "exec", "-i", self._names(rec["id"])[0], "bash", "-c", talk], bufsize=0,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+
     def threads(self, rec):
         _docker("kill", "--signal", "QUIT", self._names(rec["id"])[0], check=False)
 

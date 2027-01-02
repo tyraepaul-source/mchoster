@@ -480,11 +480,18 @@ certificates can be downloaded under **Routing > Settings**.
 `example.com/server/{random_id}`. They exist only as long as the server. This needs
 one wildcard DNS record, which the page shows and checks.
 
-What the public page shows is chosen under the server's **Settings**: how to join, a map,
+What the public page shows is chosen under the server's **Settings**: how to join, a map, a live map,
 or nothing. The map shows the explored overworld from above. The hoster draws it from the
 saved world, so it needs no plugin or mod and works for every Java server. It
 draws one map at a time at the lowest priority, so games come first. Maps are kept in
-`hoster-data/.maps` and don't count as a server's disk use. Bedrock has none.
+`hoster-data/.maps` and don't count as a server's disk use. Bedrock has none. Next to the
+coordinates it says which biome the pointer is on.
+
+A **live map** also shows where everybody is right now, with a list to pick somebody from and follow them. **Anyone with
+the link can use that to find bases and hunt players.** You can hide single players, and show positions one or five minutes
+late. Spectators are never shown. The hoster asks the server through Minecraft's remote console (RCON), and only while somebody has
+the map open. It turns that on by itself at the server's next start. Its port can't be reached from outside the server's container. Only
+the overworld has a map: others are listed as being in the Nether or the End. It needs Minecraft 1.13 or newer, and Folia can't do it.
 
 What Minecraft allows decides how it is routed. Java sends the domain the player
 typed, so all servers share port 25565, but never a path. Bedrock sends no domain,

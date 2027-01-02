@@ -4,17 +4,20 @@
 {% set serious = True %}{# funny mode is for who uses the site, not for players #}
 {% block body %}
 {% set up = srv.live.status == 'running' %}{% set page = srv.page %}
-<main class="map" data-map="{{ path }}">
+<main class="map" data-map="{{ path }}"{% if page.show == 'live' %} data-live="{{ page.delay }}"{% endif %}>
   <canvas tabindex="0" role="application" aria-label="Map of {{ srv.name }}. Move with the arrow keys, zoom with plus and minus."></canvas>
   <div class="empty-map" hidden><p></p></div>
   <div class="panel about"><details open><summary><h1>{{ srv.name }}</h1>{{ icon('chevron-right') }}</summary>
     <div class="stack sm" style="padding-top:8px">
-    {% if page.players %}<div class="row soft" style="gap:4px 12px"><span class="status" data-online data-tone="{{ 'ok' if up else 'off' }}"><i class="dot"></i><span>{{ 'Online' if up else 'Offline' }}</span></span><span data-players>{% if up and srv.live.players %}{{ srv.live.players.online }} of {{ srv.live.players.max }} playing{% endif %}</span></div>{% endif %}
+    {% if page.players %}<div class="row soft" style="gap:4px 12px"><span class="status" data-online data-tone="{{ 'ok' if up else 'off' }}"><i class="dot"></i><span>{{ 'Online' if up else 'Offline' }}</span></span><span data-players>{% if up and srv.live.players and page.show != 'live' %}{{ srv.live.players.online }} of {{ srv.live.players.max }} playing{% endif %}</span></div>{% endif %}
     {% if page.address and srv.address %}<div>{{ copy(srv.address, 34) }}</div>{% endif %}
     {% if page.type %}<div class="soft">{{ type_label(srv) }}</div>{% endif %}
     {% if page.text %}<p class="said">{{ page.text }}</p>{% endif %}
     {% if has_pack %}<div class="stack sm" data-players-pack="{{ path }}/modpack"><button type="button" class="btn">{{ icon('download') }}Download the modpack</button><small class="faint">Import the file in {{ 'the CurseForge app' if (srv.modpack or '').find('"source": "curseforge"') >= 0 else 'the Modrinth App or Prism Launcher' }} to get the mods this server uses.</small></div>{% endif %}
     <div class="faint small" data-progress hidden></div></div></details></div>
+  {% if page.show == 'live' %}<div class="panel people"><details open><summary><h2>Players <span class="faint num" data-count></span></h2>{{ icon('chevron-right') }}</summary>
+    <ul></ul><p class="soft" data-say>Looking for players…</p>
+    <p class="faint small">Everyone with this link can see where players are{{ {60: ', 1 minute late', 300: ', 5 minutes late'}.get(page.delay, '') }}.</p></details></div>{% endif %}
   <div class="panel where num" aria-live="off" hidden></div>
   <div class="panel zoom">
     <button type="button" class="btn ghost icon-only" data-zoom="in" aria-label="Zoom in" title="Zoom in">{{ icon('plus') }}</button>

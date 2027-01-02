@@ -57,6 +57,7 @@ import backup
 import bring
 import config as cfg
 import datapacks
+import livemap
 import mirror
 import packfix
 import packs
@@ -158,6 +159,7 @@ def public(rec) -> dict:
                                    "host_port", "created_at", "started_at", "installed")}
     out["sleep"] = rec.get("sleep") or ""
     out["standby"], out["map"] = bool(rec.get("standby")), bool(rec.get("map"))
+    out["live_map"] = bool(rec.get("live_map"))
     out["spec"] = {**{k: rec["spec"].get(k) for k in SPEC_KEYS}, **(rec.get("resize") or {})}
     out["live"] = LIVE.get(rec["id"], {})
     job, last = JOBS.get(rec["id"]), rec.get("backup") or {}
@@ -254,7 +256,7 @@ def capacity(excluding=None, hold=None) -> dict:
         "available_disk_gb": max(0, du.free // 1024 ** 3 - 5 - promised),
         "usage": dict(USAGE) or None, "backend": BACKEND.name, "isolated": BACKEND.isolated,
         "update": updater.status("hoster"),
-        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "ask": True, "sleep": True, "datapacks": True, "holds": holds, "reserve_least": [cfg.MIN_RESERVE_THREADS, cfg.MIN_RESERVE_RAM_GB], "running": running, "servers": len(recs), "startup": cfg.startup(),
+        "imports": True, "resize": True, "folders": True, "picking": True, "unzip": True, "pieces": True, "switch": True, "add_mods": True, "ask": True, "sleep": True, "datapacks": True, "live_map": hasattr(BACKEND, "wire"), "holds": holds, "reserve_least": [cfg.MIN_RESERVE_THREADS, cfg.MIN_RESERVE_RAM_GB], "running": running, "servers": len(recs), "startup": cfg.startup(),
         "version": VERSION, "uptime_s": int(time.time() - STARTED_AT),
     }
 
@@ -461,6 +463,11 @@ def do_start(rec):
         if rec["spec"]["preset"] == "folia":
             software.before_start(rec)
         update(rec, throttle=paper.before_start(rec))
+    if not is_bedrock(rec["spec"]):
+        more, rcon = livemap.before_start(rec, BACKEND)
+        if more:
+            presets.set_properties(Path(rec["datadir"]), more)
+        update(rec, rcon=rcon)
     BACKEND.launch(rec)
 
 
@@ -2123,15 +2130,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(202, {"ok": True})
         elif rest == ["map"]:
             if method == "POST":
-                on = bool(self.body().get("on"))
+                body = self.body()
+                on, live = bool(body.get("on")), bool(body.get("on") and body.get("live"))
+                if live and not livemap.able(rec, BACKEND):
+                    raise ApiError("this server can't tell where its players are", 409)
                 if on and not worldmap.able(rec):
                     raise ApiError("there are no maps of Bedrock servers", 409)
                 if on != bool(rec.get("map")):
                     update(rec, map=on)
                     worldmap.look_soon(rec["id"])
+                if live != bool(rec.get("live_map")):
+                    waiting = {k: v for k, v in (rec.get("waiting") or {}).items() if k != "live-map"}
+                    if live and rec["status"] in ("starting", "running") and not rec.get("rcon"):
+                        waiting["live-map"] = [None, "changed"]
+                    update(rec, live_map=live, waiting=waiting)
             return self.reply(200, worldmap.status(rec))
         elif rest == ["tile"] and method == "GET" and rec.get("map"):
             return self.send_file(*worldmap.tile(rec["id"], q.get("name", "")))
+        elif rest == ["biomes"] and method == "GET" and rec.get("map"):
+            return self.send_file(*worldmap.biomes(rec["id"], q.get("name", "")))
+        elif rest == ["live"] and method == "GET" and rec.get("live_map"):
+            return self.reply(200, livemap.now(rec, BACKEND))
         elif rest == ["export"] and method == "GET":
             if not rec.get("installed"):
                 raise ApiError("the server is not installed yet", 409)
@@ -2297,6 +2316,7 @@ def main():
         start_everything()
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=worldmap.run, args=(SERVERS, log), daemon=True).start()
+    threading.Thread(target=livemap.run, args=(SERVERS, log), daemon=True).start()
     log(f"v{VERSION} listening on :{cfg.port()} (backend={BACKEND.name}, reserve "
         f"{cfg.reserve_threads()} threads / {cfg.reserve_ram_gb()} GiB RAM, "
         f"{len(SERVERS)} server(s))")

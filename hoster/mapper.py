@@ -11,7 +11,9 @@ where it was the next time.
 One pixel is one block. A region (512 x 512 blocks, one .mca file) is one tile on level
 0; each further level shows twice as many blocks per pixel. Next to a tile is a .bin
 with which block is on top of every column and how high it is, so that afterwards only
-the chunks that were saved again have to be read.
+the chunks that were saved again have to be read. And there is a .json with the biomes,
+for the page to say where the pointer is: {"names": [...], "runs": [which name, how many
+times, ...]}, row by row, one for every 4 x 4 blocks.
 """
 import contextlib
 import gzip
@@ -30,8 +32,10 @@ from pathlib import Path
 
 import safefs
 
-VERSION = 1                      # a higher number draws every map anew
+VERSION = 2                      # a higher number reads every world anew. 2: biomes
 SIZE = 512
+CELL = 4                         # blocks, for biomes
+CELLS = SIZE // CELL
 LEVELS = 6
 MOST = 4096                      # regions, the ones closest to spawn: 32,000 blocks across
 MEMORY = 2 << 30
@@ -189,8 +193,8 @@ _BLOCKS = {b"palette": _NAME, b"data": None}
 _OLD = {b"Y": None, b"Palette": _NAME, b"BlockStates": None, b"Blocks": None, b"Data": None, b"Add": None}
 _HEIGHTS = {b"WORLD_SURFACE": None, b"OCEAN_FLOOR": None}
 WANT = {b"DataVersion": None, b"Status": None, b"status": None, b"yPos": None, b"Heightmaps": _HEIGHTS,
-        b"sections": {b"Y": None, b"block_states": _BLOCKS},
-        b"Level": {b"Status": None, b"Heightmaps": _HEIGHTS, b"Sections": _OLD}}
+        b"sections": {b"Y": None, b"block_states": _BLOCKS, b"biomes": {b"palette": None, b"data": None}},
+        b"Level": {b"Biomes": None, b"Status": None, b"Heightmaps": _HEIGHTS, b"Sections": _OLD}}
 FULL = ("full", "minecraft:full", "fullchunk", "postprocessed", "")
 STRADDLE = 2529                  # before this version (20w17a) numbers were split across longs
 
@@ -259,10 +263,9 @@ def _section(sec, version, ids):
     return lambda n: names[at(n)]
 
 
-def surface(data: bytes, ids=None):
+def surface(root: dict, ids=None):
     """[(name, height)] of the 256 columns of a chunk, west to east and then south, None
     where there is nothing. Or None: the chunk isn't finished."""
-    root = nbt(data, WANT)
     version = root.get(b"DataVersion", 0)
     level = root.get(b"Level") or root
     if level.get(b"status", level.get(b"Status", "")) not in FULL:
@@ -312,6 +315,66 @@ def _depth(sections, y, low, i) -> int:
             break
         y -= 1
     return start - y
+
+
+def biomes(root: dict, columns, ids=None) -> list:
+    """The names of the biomes on top of a chunk, one for every 4 x 4 blocks, None if unknown."""
+    heights = [(columns[i // 4 * 64 + 32 + i % 4 * 4 + 2] or (None, 64))[1] for i in range(16)]
+    level, out = root.get(b"Level") or root, []
+    if b"Level" not in root:                        # since 1.18
+        there = {s[b"Y"]: s[b"biomes"] for s in level.get(b"sections") or () if s.get(b"biomes") and b"Y" in s}
+        if not there:
+            return [None] * 16
+        for i, y in enumerate(heights):
+            sec = there.get(min(max(there), max(min(there), y >> 4))) or {}
+            names, n = sec.get(b"palette") or [None], 0
+            if sec.get(b"data") and len(names) > 1:
+                n = _numbers(sec[b"data"], (len(names) - 1).bit_length(), False)((y & 15) >> 2 << 4 | i)
+            name = names[n]
+            if isinstance(name, dict):
+                name = _name(name)
+            out.append(name[:100] if isinstance(name, str) and name else None)
+        return out
+    raw, known = level.get(b"Biomes") or b"", {**BIOMES, **(ids or {})}
+    if len(raw) == 256:                             # before 1.13: one byte for every column
+        numbers = [raw[i // 4 * 64 + 32 + i % 4 * 4 + 2] for i in range(16)]
+    else:
+        every = array("i", raw)
+        if sys.byteorder == "little":
+            every.byteswap()
+        if len(every) == 256:                       # before 1.15
+            numbers = [every[i // 4 * 64 + 32 + i % 4 * 4 + 2] for i in range(16)]
+        elif len(every) >= 1024:
+            numbers = [every[min(len(every) // 16 - 1, max(0, y >> 2)) * 16 + i] for i, y in enumerate(heights)]
+        else:
+            return [None] * 16
+    return [known.get(n) for n in numbers]
+
+
+BIOMES = dict(enumerate("""ocean plains desert mountains forest taiga swamp river nether_wastes the_end frozen_ocean
+    frozen_river snowy_tundra snowy_mountains mushroom_fields mushroom_field_shore beach desert_hills wooded_hills
+    taiga_hills mountain_edge jungle jungle_hills jungle_edge deep_ocean stone_shore snowy_beach birch_forest
+    birch_forest_hills dark_forest snowy_taiga snowy_taiga_hills giant_tree_taiga giant_tree_taiga_hills
+    wooded_mountains savanna savanna_plateau badlands wooded_badlands_plateau badlands_plateau small_end_islands
+    end_midlands end_highlands end_barrens warm_ocean lukewarm_ocean cold_ocean deep_warm_ocean
+    deep_lukewarm_ocean deep_cold_ocean deep_frozen_ocean""".split())) | {
+    127: "the_void", 129: "sunflower_plains", 130: "desert_lakes", 131: "gravelly_mountains", 132: "flower_forest",
+    133: "taiga_mountains", 134: "swamp_hills", 140: "ice_spikes", 149: "modified_jungle", 151: "modified_jungle_edge",
+    155: "tall_birch_forest", 156: "tall_birch_hills", 157: "dark_forest_hills", 158: "snowy_taiga_mountains",
+    160: "giant_spruce_taiga", 161: "giant_spruce_taiga_hills", 162: "modified_gravelly_mountains",
+    163: "shattered_savanna", 164: "shattered_savanna_plateau", 165: "eroded_badlands",
+    166: "modified_wooded_badlands_plateau", 167: "modified_badlands_plateau", 168: "bamboo_jungle",
+    169: "bamboo_jungle_hills", 170: "soul_sand_valley", 171: "crimson_forest", 172: "warped_forest",
+    173: "basalt_deltas", 174: "dripstone_caves", 175: "lush_caves"}
+
+
+def old_biomes(level: dict) -> dict:
+    """{number: name} of the ones mods added to a world from before 1.18, which lists them itself."""
+    fml = level.get(b"FML") or level.get(b"fml") or {}
+    try:
+        return {int(e[b"V"]): e[b"K"][:100] for e in fml[b"Registries"][b"minecraft:biomes"][b"ids"]}
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return {}
 
 
 # ------------------------------------------------------------------- blocks as numbers
@@ -569,19 +632,27 @@ class Tile:
             raw = zlib.decompress(path.read_bytes())
             n = int.from_bytes(raw[:4], "big")
             self.names = json.loads(raw[4:4 + n])
+            if old := isinstance(self.names, list):             # from before there were biomes
+                self.names = {"blocks": self.names, "biomes": [None]}
+            self.names, self.kinds = self.names["blocks"], self.names["biomes"]
             raw = raw[4 + n:]
             self.marks = [raw[i:i + 8] for i in range(0, 8192, 8)]
             self.block, self.high = array("H"), array("h")
             self.block.frombytes(raw[8192:8192 + SIZE * SIZE * 2])
-            self.high.frombytes(raw[8192 + SIZE * SIZE * 2:])
-            if len(self.high) != SIZE * SIZE:
+            self.high.frombytes(raw[8192 + SIZE * SIZE * 2:8192 + SIZE * SIZE * 4])
+            self.biome = array("H", bytes(CELLS * CELLS * 2) if old else raw[8192 + SIZE * SIZE * 4:])
+            if len(self.high) != SIZE * SIZE or len(self.biome) != CELLS * CELLS:
                 raise ValueError
-        except (OSError, ValueError, zlib.error):
-            self.names, self.marks = [None], [bytes(8)] * 1024
+            if old:
+                self.marks = [b"\xff" * 8] * 1024                # read it all once more, and keep the rest meanwhile
+        except (OSError, ValueError, KeyError, TypeError, zlib.error):
+            self.names, self.kinds, self.marks = [None], [None], [bytes(8)] * 1024
+            self.biome = array("H", bytes(CELLS * CELLS * 2))
             self.block, self.high = array("H", bytes(SIZE * SIZE * 2)), array("h", bytes(SIZE * SIZE * 2))
         self.number = {n: i for i, n in enumerate(self.names)}
+        self.kind = {n: i for i, n in enumerate(self.kinds)}
 
-    def put(self, i, columns):
+    def put(self, i, columns, biomes):
         numbers, highs = [], []
         for col in columns:
             name, y = col or (None, 0)
@@ -596,11 +667,26 @@ class Tile:
             self.block[at:at + 16] = array("H", numbers[row * 16:row * 16 + 16])
             self.high[at:at + 16] = array("h", highs[row * 16:row * 16 + 16])
             at += SIZE
+        for n, name in enumerate(biomes):
+            if name not in self.kind:
+                self.kind[name] = len(self.kinds)
+                self.kinds.append(name)
+            self.biome[(i // 32 * 4 + n // 4) * CELLS + i % 32 * 4 + n % 4] = self.kind[name]
 
     def save(self):
-        names = json.dumps(self.names).encode()
+        names = json.dumps({"blocks": self.names, "biomes": self.kinds}).encode()
         write(self.path, zlib.compress(b"".join((len(names).to_bytes(4, "big"), names, *self.marks,
-                                                 self.block.tobytes(), self.high.tobytes())), 1))
+                                                 self.block.tobytes(), self.high.tobytes(), self.biome.tobytes())), 1))
+
+    def where(self) -> dict:
+        """The biomes, short enough to send to everybody."""
+        runs = []
+        for n in self.biome:
+            if runs and runs[-2] == n:
+                runs[-1] += 1
+            else:
+                runs += [n, 1]
+        return {"names": self.kinds, "runs": runs}
 
     def draw(self, colours) -> list[bytes]:
         looks = []                                  # [shade][block] -> 4 bytes
@@ -673,11 +759,14 @@ class Map:
         self.base, self.folder = base, folder
         self.place = world_of(base)
         self.index = load(folder / "index.json")
+        if self.index.get("version") == 1 and self.index.get("world") == self.place:
+            # The pictures are fine. They stay until the regions have been read for their biomes.
+            self.index |= {"version": VERSION, "regions": dict.fromkeys(self.index["regions"])}
         if self.index.get("version") != VERSION or self.index.get("world") != self.place:
             self.index = {"version": VERSION, "world": self.place, "regions": {}, "spawn": [0, 0], "total": 0,
                           "tiles": {str(n): {} for n in range(LEVELS)}}
         self.tiles, self.regions = self.index["tiles"], self.index["regions"]
-        self.colours, self.ids, self.stale = None, {}, set()
+        self.colours, self.ids, self.biomes, self.stale = None, {}, {}, set()
 
     def path(self, level, key, end="png"):
         return self.folder / str(level) / f"{key.replace(',', '_')}.{end}"
@@ -688,7 +777,7 @@ class Map:
         if self.place:
             level = level_dat(self.base, self.place.split("/")[0])
             self.index["spawn"] = spawn_of(level)
-            self.ids = old_ids(level)
+            self.ids, self.biomes = old_ids(level), old_biomes(level)
             for e in safefs.listdir(self.base, self.place):
                 if (m := REGION.fullmatch(e["name"])) and e["size"]:
                     found[f"{int(m[1])},{int(m[2])}"] = [e["size"], e["mtime"]]
@@ -699,6 +788,7 @@ class Map:
         for key in set(self.regions) - set(keep):
             del self.regions[key]
             self.path(0, key, "bin").unlink(missing_ok=True)
+            self.path(0, key, "json").unlink(missing_ok=True)
             self.drop(0, key)
         self.colours = Colours(self.base, self.folder)
         if self.colours.changed:                    # other mods: maybe other colours
@@ -732,16 +822,20 @@ class Map:
             for i, mark in enumerate(region.marks):
                 if mark == tile.marks[i]:
                     continue
-                columns = None
+                columns, where = None, [None] * 16
                 if mark[:4] != bytes(4):
                     try:
-                        columns = surface(region.chunk(i), self.ids)
+                        root = nbt(region.chunk(i), WANT)
+                        if columns := surface(root, self.ids):
+                            with contextlib.suppress(IndexError, KeyError, TypeError, AttributeError, ValueError):
+                                where = biomes(root, columns, self.biomes)
                     except (Damaged, safefs.FsError, IndexError, KeyError, TypeError, AttributeError, ValueError):
                         fine = False                # being written just now, or broken: keep what we had
                         continue
                 tile.marks[i] = mark
-                tile.put(i, columns or [None] * 256)
+                tile.put(i, columns or [None] * 256, where)
         tile.save()
+        store(self.path(0, key, "json"), tile.where())
         self.put(0, key, tile.draw(self.colours))
         return fine
 

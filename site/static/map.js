@@ -7,6 +7,8 @@
   const TILE = 512, LEVELS = 6, MOST = 400, CLOSEST = 32, FARTHEST = 1 / 64;
   const pictures = new Map();              // "level/x,z" -> {v, img}, the least recently seen first
   let world = null, queued = false, placed = false;       // placed: by the visitor, or the address
+  const people = new Map();                // name -> where they are, and where they are drawn
+  let chosen = null, following = false, gliding = 0, pointing = false;
   let x = 0, z = 0, scale = 2;             // the block in the middle, and screen pixels per block
 
   const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
@@ -69,36 +71,78 @@
       }
     }
     while (pictures.size > MOST) pictures.delete(pictures.keys().next().value);
-    if (!empty.hidden) return;
+    if (empty.hidden) spawn(px, pz, dpr);
+    for (const p of people.values()) if (p.here) person(p, px(p.sx), pz(p.sz), dpr);
+  }
+  function label(text, left, top, dpr) {
+    pen.font = `600 ${13 * dpr}px Geist, system-ui, sans-serif`;
+    pen.textBaseline = "middle";
+    pen.lineJoin = "round"; pen.lineWidth = 4 * dpr; pen.strokeStyle = "#18181b"; pen.fillStyle = "#fff";   // an outline, to be readable on snow too
+    pen.strokeText(text, left, top);
+    pen.fillText(text, left, top);
+  }
+  function person(p, left, top, dpr) {
+    const on = p.name === chosen, r = (on ? 8 : 6) * dpr;
+    pen.beginPath();
+    pen.arc(left, top, r, 0, 7);
+    pen.fillStyle = "#2563eb"; pen.fill();
+    pen.lineWidth = (on ? 3 : 2) * dpr; pen.strokeStyle = "#fff"; pen.stroke();
+    label(on ? `${p.name}, Y ${Math.floor(p.y)}` : p.name, left + r + 5 * dpr, top, dpr);
+  }
+  function spawn(px, pz, dpr) {
     const [sx, sz] = world.spawn, r = 5 * dpr;
     pen.beginPath();
     pen.arc(px(sx + 0.5), pz(sz + 0.5), r, 0, 7);
     pen.fillStyle = "#fff"; pen.fill();
     pen.lineWidth = 2 * dpr; pen.strokeStyle = "#18181b"; pen.stroke();
-    pen.font = `600 ${13 * dpr}px Geist, system-ui, sans-serif`;
-    pen.textBaseline = "middle";
-    pen.lineJoin = "round"; pen.lineWidth = 4 * dpr;      // an outline, to be readable on snow too
-    pen.strokeText("Spawn", px(sx + 0.5) + r + 5 * dpr, pz(sz + 0.5));
-    pen.fillText("Spawn", px(sx + 0.5) + r + 5 * dpr, pz(sz + 0.5));
+    label("Spawn", px(sx + 0.5) + r + 5 * dpr, pz(sz + 0.5), dpr);
+  }
+
+  // ---- biomes, for the box with the coordinates: only of the region the pointer rests on
+  const biomes = new Map();                // "x,z" -> {v, at: the name of each of 128 x 128 cells}
+  let resting, pointed = null;
+  const words = (id) => { const t = id.split(/[:/]/).pop().replace(/_/g, " "); return t.replace(/(^| )[a-z]/g, (c) => c.toUpperCase()); };
+  function biome(bx, bz) {
+    const key = `${Math.floor(bx / TILE)},${Math.floor(bz / TILE)}`, v = world?.tiles[0]?.[key];
+    clearTimeout(resting);
+    if (v === undefined) return "";
+    const have = biomes.get(key);
+    if (have?.v !== v) resting = setTimeout(() => fetchBiomes(key, v), 120);
+    const name = have?.at?.[(Math.floor(bz / 4) & 127) * 128 + (Math.floor(bx / 4) & 127)];
+    return name ? words(name) : "";
+  }
+  async function fetchBiomes(key, v) {
+    const have = biomes.get(key) ?? {};
+    have.v = v;                            // also if it fails: not again until the map changes
+    biomes.set(key, have);
+    if (biomes.size > 200) biomes.delete(biomes.keys().next().value);
+    try {
+      const { names, runs } = await api(`${base}/biomes/${key.replace(",", "_")}.json?v=${v}`), at = [];
+      for (let i = 0; i < runs.length; i += 2) for (let n = runs[i + 1]; n > 0; n--) at.push(names[runs[i]]);
+      have.at = at;
+      if (pointed) say(...pointed);
+    } catch { /* not read yet */ }
   }
 
   // ---- moving about
   function say(cx, cy) {
+    pointed = [cx, cy];
     const box = canvas.getBoundingClientRect();
     const bx = Math.floor(x + (cx - box.width / 2) / scale), bz = Math.floor(z + (cy - box.height / 2) / scale);
-    where.textContent = `X ${bx}, Z ${bz}`;
+    const name = biome(bx, bz);
+    where.replaceChildren(`X ${bx}, Z ${bz}`, ...(name ? [el("span", {}, name)] : []));
     where.hidden = false;
   }
   const middle = () => say(canvas.clientWidth / 2, canvas.clientHeight / 2);
   function zoom(by, cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2) {
     const dx = cx - canvas.clientWidth / 2, dy = cy - canvas.clientHeight / 2, next = clamp(scale * by, FARTHEST, CLOSEST);
-    x += dx / scale - dx / next;           // what is under the pointer stays there
-    z += dy / scale - dy / next;
+    if (!following) { x += dx / scale - dx / next; z += dy / scale - dy / next; }     // what is under the pointer stays there
     scale = next;
-    moved();
+    moved(following);
   }
-  function moved() {
+  function moved(along = false) {          // along: with a player, not by hand
     placed = true;
+    if (!along) following = false;
     x = clamp(x, -3e7, 3e7); z = clamp(z, -3e7, 3e7);
     toAddress();
     draw();
@@ -128,8 +172,10 @@
       }
       held.set(ev.pointerId, now);
     }
-    if (ev.pointerType === "mouse") say(...now); else middle();
+    pointing = ev.pointerType === "mouse";
+    if (pointing) say(...now); else middle();
   });
+  canvas.addEventListener("pointerleave", () => { pointing = false; });
   for (const kind of ["pointerup", "pointercancel"]) canvas.addEventListener(kind, (ev) => {
     held.delete(ev.pointerId);
     if (!held.size) canvas.classList.remove("held");
@@ -159,6 +205,68 @@
   window.addEventListener("hashchange", () => { if (fromAddress()) draw(); });
   // On a phone the panel would cover much of the map.
   if (matchMedia("(max-width: 640px)").matches) $(".about details", root).open = false;
+
+  // ---- who is where, on a live map
+  const crowd = $(".people", root), calm = matchMedia("(prefers-reduced-motion: reduce)").matches, EVERY = 2000;
+  const ELSEWHERE = { "minecraft:the_nether": "In the Nether", "minecraft:the_end": "In the End", "?": "In another world" };
+  function choose(name) {
+    chosen = name === chosen ? null : name;
+    following = !!chosen;
+    const p = people.get(chosen);
+    if (p?.here) { scale = Math.max(scale, 2); [x, z] = [p.sx, p.sz]; moved(true); middle(); }
+    list();
+    draw();
+  }
+  function list() {
+    const rows = [...people.values()].sort((a, b) => a.name.localeCompare(b.name)), ul = $("ul", crowd);
+    $("[data-count]", crowd).textContent = rows.length || "";
+    const old = new Map([...ul.children].map((li) => [li.dataset.name, li]));     // kept, so that the keyboard stays where it is
+    rows.forEach((p, i) => {
+      const li = old.get(p.name) ?? el("li", { "data-name": p.name }, el("button", { type: "button", onclick: () => choose(p.name) }, el("b", {}, p.name), el("small", {})));
+      old.delete(p.name);
+      $("button", li).setAttribute("aria-pressed", p.name === chosen);
+      const at = `X ${Math.floor(p.x)}, Y ${Math.floor(p.y)}, Z ${Math.floor(p.z)}`;
+      $("small", li).textContent = p.here ? at : ELSEWHERE[p.world] ?? `In ${words(p.world)}`;
+      if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] ?? null);
+    });
+    old.forEach((li) => li.remove());
+  }
+  function glide(t) {                      // from where they were to where they are, until the next answer
+    let busy = false;
+    for (const p of people.values()) {
+      const part = calm ? 1 : clamp((t - p.since) / EVERY, 0, 1);
+      p.sx = p.fx + (p.x - p.fx) * part; p.sz = p.fz + (p.z - p.fz) * part;
+      busy ||= part < 1;
+    }
+    const p = following && people.get(chosen);
+    if (p?.here && !held.size) { [x, z] = [p.sx, p.sz]; moved(true); if (!pointing) middle(); }
+    draw();
+    gliding = busy && requestAnimationFrame(glide);
+  }
+  async function track() {
+    let next = EVERY;
+    if (!document.hidden) try {
+      const got = await api(`${base}/live.json`), t = performance.now(), there = new Set(), note = $("[data-say]", crowd);
+      for (const p of got.players) {
+        there.add(p.name);
+        const was = people.get(p.name), here = p.world === "minecraft:overworld";
+        const near = was?.here && here && Math.hypot(was.sx - p.x, was.sz - p.z) < 150;        // else they teleported
+        people.set(p.name, { ...p, here, since: t, fx: near ? was.sx : p.x, fz: near ? was.sz : p.z, sx: near ? was.sx : p.x, sz: near ? was.sz : p.z });
+      }
+      for (const name of people.keys()) if (!there.has(name)) people.delete(name);
+      note.hidden = !!got.players.length;
+      note.textContent = { live: "Nobody is playing right now.", off: "The server is offline.", late: `Positions are shown late. The first ones appear in ${got.left > 90 ? `${Math.ceil(got.left / 60)} minutes` : `${got.left} seconds`}.`,
+        unable: "This server can't tell where its players are.", restart: "Players appear here after the server's next restart." }[got.state] ?? "Waiting for the server…";
+      if (["off", "restart", "unable"].includes(got.state)) next = 10000;
+      list();
+      if (!gliding) gliding = requestAnimationFrame(glide);
+    } catch { next = 8000; }
+    setTimeout(track, next);
+  }
+  if (crowd) {
+    if (matchMedia("(max-width: 640px)").matches) $("details", crowd).open = false;
+    track();
+  }
 
   // ---- what there is, again every minute, or sooner while it is being drawn
   placed = fromAddress();

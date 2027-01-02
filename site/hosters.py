@@ -254,8 +254,16 @@ class Remote:
     def map(self):
         return self._call("GET", "/map")
 
-    def set_map(self, on):
-        return self._call("POST", "/map", body={"on": on})
+    def set_map(self, on, live=False):
+        return self._call("POST", "/map", body={"on": on, "live": live})
+
+    def live(self):
+        """Where its players are: {"state", "players": [{"name", "x", "y", "z", "world"}]}."""
+        return self._call("GET", "/live", timeout=40)
+
+    def biomes(self, name):
+        """An open response, as for tile()."""
+        return _open(self.hoster, "GET", self.base + "/biomes", {"name": name})
 
     def tile(self, name):
         """An open response to stream from; the caller closes it."""

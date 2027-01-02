@@ -1139,7 +1139,8 @@ def server_settings(server_id):
                            backup_text=backups.describe(srv), able=backups.able(srv["hoster_id"]),
                            kept_here=len(backups.on_site(server_id)),
                            share_with=group_to_share_with(srv), members=groups.members(srv["owner_group"]), may_give=limits.may_hand_over(auth.current_user(), srv),
-                           follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote))
+                           follower=copies.live_copy(server_id), map_state=pages.progress(srv, remote),
+                           no_live=pages.no_live(srv), delays=pages.DELAYS)
 
 
 def addresses(srv) -> dict | None:
@@ -1263,7 +1264,7 @@ def server_page_settings(server_id):
     try:
         new = pages.save(srv, remote, request.form)
         db.audit(actor(), "server.page", f"#{server_id} {srv['name']}: {new['show']}")
-        flash("Saved. The map appears bit by bit while it is drawn." if new["show"] == "map" != srv["page"]["show"]
+        flash("Saved. The map appears bit by bit while it is drawn." if new["show"] in pages.MAPS and srv["page"]["show"] not in pages.MAPS
               else "Public page saved.", "ok")
     except ProvisionError as exc:
         flash(str(exc), "error")
@@ -2737,10 +2738,10 @@ def server_page(path):
                  f"{re.sub(r':[0-9]+$', '', request.host).lower()}/{path}")
     show = pages.settings(row)["show"] if row else "off"
     players_pack = part in ("modpack", "modpack.json")
-    if show == "off" or part and (not has_pack(row) if players_pack else show != "map"):
+    if show == "off" or part and (not has_pack(row) if players_pack else show != "live" if part == "live.json" else show not in pages.MAPS):
         abort(404)
     if not part:
-        return render_template("server_map.html" if show == "map" else "server_page.html",
+        return render_template("server_map.html" if show in pages.MAPS else "server_page.html",
                                srv=decorate(row), path="/" + path, has_pack=has_pack(row))
     remote = Remote(db.one("SELECT * FROM hosters WHERE id=?", row["hoster_id"]), row["hoster_server_id"])
     try:
@@ -2751,8 +2752,13 @@ def server_page(path):
             return jsonify(state=state["state"], size=state["size"], kind=state["kind"])
         if part == "map.json":
             return jsonify(**pages.world(row["id"], remote), **pages.now(decorate(row)))
-        with remote.tile(part) as resp:
-            picture = Response(resp.read(), mimetype="image/png")
+        if part == "live.json":
+            answer = jsonify(pages.live(decorate(row), remote))
+            answer.headers["Cache-Control"] = "no-store"
+            return answer
+        biomes = part.startswith("biomes/")
+        with remote.biomes(part[7:-5]) if biomes else remote.tile(part) as resp:
+            picture = Response(resp.read(), mimetype="application/json" if biomes else "image/png")
     except HosterError as exc:
         abort(404 if exc.status == 404 else 502)
     if request.args.get("v"):                       # another one gets another address

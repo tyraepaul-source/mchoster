@@ -74,7 +74,7 @@ def chunk(names=NAMES, style="Name", status="Status", heights=True):
 
 class Chunks(unittest.TestCase):
     def check_it(self, data, ids=None):
-        found = mapper.surface(nbt(data), ids)
+        found = mapper.surface(mapper.nbt(nbt(data), mapper.WANT), ids)
         self.assertEqual(found[0], ("minecraft:grass_block", 67))
         self.assertEqual(found[5], ("water/2", 67))
         self.assertEqual(len(found), 256)
@@ -101,7 +101,7 @@ class Chunks(unittest.TestCase):
         self.assertEqual(mapper.Flat(sec, ids)(7), "botania:altar")
 
     def test_unfinished_chunks_are_left_out(self):
-        self.assertIsNone(mapper.surface(nbt({**chunk(), "Status": "minecraft:noise"})))
+        self.assertIsNone(mapper.surface(mapper.nbt(nbt({**chunk(), "Status": "minecraft:noise"}), mapper.WANT)))
 
     def test_nonsense_never_hangs_or_crashes(self):
         good = nbt(chunk())
@@ -159,6 +159,53 @@ class World(unittest.TestCase):
         self.assertEqual(self.pixel(1, "0_0", 8, 0)[3], 0)
         self.assertEqual(self.pixel(1, "-1_0", 255 + 256, 0)[3], 255, "west of zero is the right half")
         self.assertEqual(set(index["tiles"]["5"]), {"0,0", "-1,0"})
+
+    def biomes(self, key="0_0"):
+        d = json.loads((self.out / "0" / f"{key}.json").read_text())
+        out = [d["names"][n] for n, many in zip(d["runs"][::2], d["runs"][1::2]) for _ in range(many)]
+        self.assertEqual(len(out), 128 * 128)
+        return out
+
+    def test_biomes(self):
+        new = chunk()
+        new["sections"][0]["biomes"] = {"palette": ["minecraft:plains", "minecraft:river", "a:b"], "data": packed([n % 3 for n in range(64)], 2)}
+        new["sections"][1]["biomes"] = {"palette": ["minecraft:desert"]}
+        self.region(0, 0, {0: new, 33: chunk()})
+        self.draw()
+        got = self.biomes()
+        # on top is y 67, so the lowest of the four layers in that section
+        names = ["minecraft:plains", "minecraft:river", "a:b"]
+        self.assertEqual(got[:5], [*(names[n % 3] for n in range(4)), None])
+        self.assertEqual(got[128:132], [names[n % 3] for n in range(4, 8)])
+        self.assertIsNone(got[4 * 128 + 4], "that one doesn't say")
+
+    def test_biomes_of_older_versions(self):
+        cols = [("minecraft:stone", 70)] * 256
+        ints = lambda *n: Bytes(struct.pack(f">{len(n)}i", *n))
+        for raw in (Bytes([2] * 256), ints(*[2] * 256), ints(*([1] * 16 * 17 + [2] * 16 + [1] * 16 * 46)), ints(*[2] * 1536)):
+            self.assertEqual(mapper.biomes({b"Level": {b"Biomes": bytes(raw)}}, cols), ["desert"] * 16, len(raw))
+        self.assertEqual(mapper.biomes({b"Level": {b"Biomes": bytes([200] * 256)}}, cols, {200: "m:x"}), ["m:x"] * 16)
+        for raw in (b"", b"abc", bytes([201] * 256)):
+            if len(raw) % 4 == 0:
+                self.assertEqual(mapper.biomes({b"Level": {b"Biomes": raw}}, cols), [None] * 16)
+
+    def test_a_map_from_before_biomes_stays_while_it_is_read_again(self):
+        self.region(0, 0, {0: chunk()})
+        index = self.draw()
+        tile = mapper.Tile(self.out / "0/0_0.bin")
+        names = json.dumps(tile.names).encode()
+        mapper.write(tile.path, zlib.compress(b"".join((len(names).to_bytes(4, "big"), names, *tile.marks, tile.block.tobytes(), tile.high.tobytes()))))
+        mapper.store(self.out / "index.json", {**index, "version": 1})
+        (self.out / "0/0_0.json").unlink()
+        m = mapper.Map(self.base, self.out)
+        self.assertEqual(set(m.tiles["0"]), {"0,0"})
+        self.assertEqual(len(mapper.Tile(tile.path).names), len(tile.names))
+        with_biome = chunk()
+        with_biome["sections"][0]["biomes"] = {"palette": ["minecraft:plains"]}
+        self.region(0, 0, {0: with_biome})
+        self.draw()
+        self.assertEqual(self.biomes()[0], "minecraft:plains")
+        self.assertEqual(self.pixel(0, "0_0", 0, 0)[3], 255)
 
     def test_only_what_changed_and_never_worse_than_before(self):
         self.region(0, 0, {0: chunk(), 1: chunk()})

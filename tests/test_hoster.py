@@ -18,6 +18,7 @@ import backup
 import bring
 import datapacks
 import fingerprint
+import livemap
 import mirror
 import packfix
 import packs
@@ -28,6 +29,92 @@ import safefs
 import unzip
 import whole
 import software
+
+
+class LiveMap(unittest.TestCase):
+    TAIL = " has the following entity data: "
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(livemap._rooms.clear)
+        self.rec = {"id": "s", "datadir": tmp.name, "status": "running", "started_at": "1", "live_map": True, "spec": {"preset": "paper", "version": "1.21.4"}}
+        self.backend = SimpleNamespace(wire=lambda rec, port: None)
+        self.file = Path(tmp.name, "server.properties")
+
+    def start(self):
+        more, rcon = livemap.before_start(self.rec, self.backend)
+        presets.set_properties(self.file.parent, more)
+        return presets.parse_properties(self.file.read_text()), rcon
+
+    def test_the_remote_console_is_on_only_for_this(self):
+        self.file.write_text("server-port=25565\nenable-rcon=false\nrcon.password=\n")
+        now, rcon = self.start()
+        self.assertEqual((now["enable-rcon"], now["rcon.port"], now["rcon.password"]), ("true", "25575", rcon["password"]))
+        self.assertGreater(len(rcon["password"]), 30)
+        self.assertEqual(self.start()[1], rcon, "stays the same")
+        self.assertNotIn("rcon", agent.public({**self.rec, "rcon": rcon}))
+        self.rec["live_map"] = False
+        now, rcon = self.start()
+        self.assertEqual((now["enable-rcon"], now["rcon.password"], rcon), ("false", "", None))
+
+    def test_an_owners_own_remote_console_is_left_alone(self):
+        self.file.write_text("server-port=25565\nenable-rcon=true\nrcon.port=3000\nrcon.password=mine\n")
+        self.assertEqual(self.start()[1], {"port": 3000, "password": "mine"})
+        self.rec["live_map"] = False
+        self.assertEqual(self.start()[0]["rcon.password"], "mine")
+
+    def test_who_can(self):
+        for preset, version, can in (("paper", "1.21.4", True), ("modpack", "", True), ("fabric", "1.12.2", False), ("folia", "1.21.4", False), ("bedrock", "", False)):
+            self.rec["spec"] = {"preset": preset, "version": version}
+            self.assertEqual(livemap.able(self.rec, self.backend), can, (preset, version))
+        self.rec["spec"] = {"preset": "paper", "version": "26.4.1"}
+        self.assertFalse(livemap.able(self.rec, SimpleNamespace()), "without containers the port would be open")
+        self.assertEqual(livemap.now(self.rec, self.backend)["state"], "restart")
+        self.assertEqual(livemap.now({**self.rec, "status": "stopped"}, self.backend)["state"], "off")
+
+    def test_reading_the_answers(self):
+        t = self.TAIL
+        where = f"[Admin] Steve{t}[1.55d, -3.0d, 1.0E-5d]Alex{t}[9.0d, 80.0d, -7.25d]"
+        worlds = f'[Admin] Steve{t}"minecraft:overworld"Alex{t}"minecraft:the_nether"'
+        ids = f"[Admin] Steve{t}[I; 1, -1, 0, 16]Alex{t}[I; 2, 2, 2, 2]"
+        listed = "There are 2 of a max of 20 players online: Steve (00000001-ffff-ffff-0000-000000000010), Alex (00000002-0000-0002-0000-000200000002)"
+        got = livemap.read(where, worlds, ids, listed)
+        self.assertEqual([(p["name"], p["x"], p["y"], p["z"], p["world"]) for p in got],
+                         [("Steve", 1.6, -3.0, 0.0, "minecraft:overworld"), ("Alex", 9.0, 80.0, -7.2, "minecraft:the_nether")])
+        self.assertIsNone(livemap.read(where, worlds.partition("Alex")[0], ids, listed), "somebody left")
+        inside = {"minecraft:overworld": "", "minecraft:the_nether": f"[Admin] Steve{t}[I; 1, -1, 0, 16]", "minecraft:the_end": ""}
+        self.assertEqual([(p["name"], p["world"]) for p in livemap.read(where, "", ids, listed, inside)], [("Steve", "minecraft:the_nether"), ("Alex", "?")])
+        self.assertIsNone(livemap.read(where, "", "", listed, inside))
+        old = livemap.read(f"Steve{t}[1.0d, 2.0d, 3.0d]", f"Steve{t}-1", "Found no elements matching UUID", "")       # 1.13 to 1.15
+        self.assertEqual((old[0]["name"], old[0]["world"]), ("Steve", "minecraft:the_nether"))
+        self.assertEqual(livemap.read("", "", "", "There are 0 of a max of 20 players online: "), [])
+
+    def test_talking(self):
+        """With a remote console made up here: a long answer comes in parts."""
+        import struct
+        import subprocess
+        fake = """
+import struct, sys
+i, o = sys.stdin.buffer, sys.stdout.buffer
+def say(n, kind, text):
+    b = struct.pack("<ii", n, kind) + text + b"\\0\\0"; o.write(struct.pack("<i", len(b)) + b); o.flush()
+while head := i.read(4):
+    b = i.read(struct.unpack("<i", head)[0]); n, kind = struct.unpack_from("<ii", b); text = b[8:-2]
+    if kind == 3: say(n if text == b"right" else -1, 2, b"")
+    elif kind == 2 and text == b"long": say(n, 0, b"a" * 4096); say(n, 0, b"b" * 10)
+    elif kind == 2: say(n, 0, text.upper())
+    else: say(n, 0, b"Unknown request 63")
+"""
+        run = lambda: subprocess.Popen([sys.executable, "-c", fake], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        with self.assertRaises(livemap.Lost):
+            livemap.Wire(run(), "wrong")
+        wire = livemap.Wire(run(), "right")
+        self.assertEqual((wire.ask("hi"), wire.ask("long"), wire.ask("again")), ("HI", "a" * 4096 + "b" * 10, "AGAIN"))
+        wire.proc.kill()
+        with self.assertRaises(livemap.Lost):
+            wire.ask("hi")
+        wire.close()
 
 
 class Files(unittest.TestCase):

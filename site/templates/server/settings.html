@@ -64,10 +64,16 @@
     <div class="choices" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
       <label class="choice"><input type="radio" name="show" value="info" {{ 'checked' if srv.page.show == 'info' }}>{{ icon('server') }}<b>Server information</b><small>How to join, and what you choose below</small></label>
       <label class="choice"><input type="radio" name="show" value="map" {{ 'checked' if srv.page.show == 'map' }} {{ 'disabled' if srv.preset == 'bedrock' }}>{{ icon('map') }}<b>Map of the world</b><small>{{ 'Not available for Bedrock servers' if srv.preset == 'bedrock' else 'Everything explored so far, seen from above' }}</small></label>
+      <label class="choice"><input type="radio" name="show" value="live" {{ 'checked' if srv.page.show == 'live' }} {{ 'disabled' if no_live and srv.page.show != 'live' }}>{{ icon('users') }}<b>Live map</b><small>{{ no_live or 'The same map, and where everybody is right now' }}</small></label>
       <label class="choice"><input type="radio" name="show" value="off" {{ 'checked' if srv.page.show == 'off' }}>{{ icon('x') }}<b>Nothing</b><small>The link stops working</small></label>
     </div>
     <div class="note" data-when="show=map" hidden>{{ icon('map') }}<span>Visitors can see every place anyone has explored, including hidden bases. Players, mobs and what is underground are never shown. It covers the overworld and is updated every few minutes.{% if map_state %} <b style="font-weight:500">{{ map_state }}</b>{% endif %}</span></div>
-    <fieldset class="stack" data-when="show=info map">
+    <div class="note" data-when="show=live" hidden>{{ icon('circle-alert') }}<span><b style="font-weight:500">Anyone with the link can see where every player is, and how high or deep.</b> That makes it easy to find bases and hunt players, so tell them about it. Spectators are never shown, but admins who vanish with a plugin are, unless you hide them below. Visitors also see every place anyone has explored. New buildings appear after a few minutes, only players are live.{% if map_state %} <b style="font-weight:500">{{ map_state }}</b>{% endif %}</span></div>
+    <fieldset class="cols" data-when="show=live" hidden>
+      <label class="field"><span>Players to hide <span class="faint">(optional)</span></span><input name="hidden" value="{{ srv.page.hidden|join(', ') }}" maxlength="4000" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Steve, Alex"><small>They are left out of the map and the list</small></label>
+      <label class="field"><span>Show positions</span><select name="delay">{% for s, label in delays.items() %}<option value="{{ s }}" {{ 'selected' if s == srv.page.delay }}>{{ label }}</option>{% endfor %}</select><small>Late ones make it harder to hunt players</small></label>
+    </fieldset>
+    <fieldset class="stack" data-when="show=info map live">
       <label class="field"><span>Text <span class="faint">(optional)</span></span><textarea name="text" rows="3" maxlength="500" placeholder="Rules, a Discord link, who may join...">{{ srv.page.text }}</textarea></label>
       <div class="stack sm"><span class="label">Also show</span>
         <label class="check"><input type="checkbox" name="address" value="1" {{ 'checked' if srv.page.address }}><span>Server address</span></label>

@@ -372,6 +372,24 @@ input:disabled:not([type=checkbox], [type=radio]) { color: var(--faint); backgro
 .map .about h1 { font-size: 16px; letter-spacing: -.01em; }
 .map .zoom { right: 12px; bottom: 12px; display: grid; padding: 4px; gap: 2px; }
 .map .where { left: 12px; bottom: 12px; padding: 4px 10px; font-size: 13px; color: var(--soft); }
+.map .people { top: 12px; right: 12px; width: min(260px, calc(100% - 24px)); padding: 14px 16px; }
+.map .people h2 { font-size: 15px; }
+.map .people summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; list-style: none; cursor: pointer; }
+.map .people summary::-webkit-details-marker { display: none; }
+.map .people summary .icon { color: var(--faint); transform: rotate(90deg); transition: transform .15s; }
+.map .people details[open] summary .icon { transform: rotate(-90deg); }
+.map .people ul { list-style: none; margin: 8px -8px 0; padding: 0; max-height: min(50vh, calc(100vh - 260px)); overflow-y: auto; }
+.map .people li button { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.map .people li button:hover { background: var(--hover); }
+.map .people li button[aria-pressed=true] { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+.map .people li b { display: block; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.map .people li small { color: var(--soft); font-variant-numeric: tabular-nums; }
+.map .people p { margin-top: 8px; }
+@media (max-width: 640px) {
+  .map .people { top: 72px; right: auto; left: 12px; width: min(320px, calc(100% - 24px)); }
+  .map .about:has(details[open]) { z-index: 1; }
+}
+.map .where span { margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--line); }
 .map .empty-map { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--soft); pointer-events: none; }
 .said { white-space: pre-line; overflow-wrap: anywhere; }
 
