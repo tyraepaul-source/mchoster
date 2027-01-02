@@ -218,6 +218,11 @@ class PublicPage(Base):
         self.assertNotIn("of 77", self.anyone.get("/server/abc").text, "would tell that somebody is hidden")
         self.assertIsNone(self.anyone.get("/server/abc/map.json").json["players"])
         self.assertEqual(self.anyone.get("/server/abc/biomes/0_-1.json").status_code, 200)
+        # only some, and back: who was hidden still is
+        names = lambda: [p["name"] for p in self.anyone.get("/server/abc/live.json").json["players"]]
+        for form, seen in (({"who": "only", "shown": "BOB"}, ["Bob"]), ({"who": "only", "shown": ""}, []), ({"who": "all", "shown": "Bob"}, ["Ann"])):
+            self.set(show="live", hidden="bob", **form)
+            self.assertEqual(names(), seen, form)
         # late
         self.set(show="live", delay="60")
         self.assertEqual(self.anyone.get("/server/abc/live.json").json, {"state": "late", "players": [], "left": 60})

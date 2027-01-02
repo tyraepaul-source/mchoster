@@ -488,7 +488,7 @@ draws one map at a time at the lowest priority, so games come first. Maps are ke
 coordinates it says which biome the pointer is on.
 
 A **live map** also shows where everybody is right now, with a list to pick somebody from and follow them. **Anyone with
-the link can use that to find bases and hunt players.** You can hide single players, and show positions one or five minutes
+the link can use that to find bases and hunt players.** You can hide single players, or show only the ones you name, and show positions one or five minutes
 late. Spectators are never shown. The hoster asks the server through Minecraft's remote console (RCON), and only while somebody has
 the map open. It turns that on by itself at the server's next start. Its port can't be reached from outside the server's container. Only
 the overworld has a map: others are listed as being in the Nether or the End. It needs Minecraft 1.13 or newer, and Folia can't do it.

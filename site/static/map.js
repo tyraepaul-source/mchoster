@@ -255,7 +255,7 @@
       }
       for (const name of people.keys()) if (!there.has(name)) people.delete(name);
       note.hidden = !!got.players.length;
-      note.textContent = { live: "Nobody is playing right now.", off: "The server is offline.", late: `Positions are shown late. The first ones appear in ${got.left > 90 ? `${Math.ceil(got.left / 60)} minutes` : `${got.left} seconds`}.`,
+      note.textContent = { live: "Nobody to show right now.", off: "The server is offline.", late: `Positions are shown late. The first ones appear in ${got.left > 90 ? `${Math.ceil(got.left / 60)} minutes` : `${got.left} seconds`}.`,
         unable: "This server can't tell where its players are.", restart: "Players appear here after the server's next restart." }[got.state] ?? "Waiting for the server…";
       if (["off", "restart", "unable"].includes(got.state)) next = 10000;
       list();

@@ -13,7 +13,8 @@ import db
 from hosters import HosterError
 
 USUAL = {"show": "info", "address": True, "players": True, "type": True, "pack": True, "text": "",
-         "hidden": [], "delay": 0}            # the last two: for the live map
+         # For the live map. Two lists, so that changing `only` never shows who was hidden.
+         "only": False, "hidden": [], "shown": [], "delay": 0}
 SHOW = ("info", "map", "live", "off")
 MAPS = ("map", "live")
 DELAYS = {0: "Right away", 60: "1 minute late", 300: "5 minutes late"}
@@ -51,9 +52,11 @@ def save(srv, remote, form) -> dict:
     else:
         new = {"show": show, **{k: k in form for k in ("address", "players", "type", "pack")},
                "text": form.get("text", "").replace("\r\n", "\n").strip()[:500],
-               "hidden": old["hidden"], "delay": old["delay"]}
+               **{k: old[k] for k in ("only", "hidden", "shown", "delay")}}
         if show == "live":
-            new["hidden"] = list(dict.fromkeys(re.findall(r"[^\s,;]{1,40}", form.get("hidden", ""))))[:200]
+            new["only"] = form.get("who") == "only"
+            for k in ("hidden", "shown"):
+                new[k] = list(dict.fromkeys(re.findall(r"[^\s,;]{1,40}", form.get(k, ""))))[:200]
             new["delay"] = next((d for d in DELAYS if str(d) == form.get("delay")), 0)
     db.run("UPDATE servers SET page_cfg=? WHERE id=?", json.dumps(new), srv["id"])
     _worlds.pop(srv["id"], None)
@@ -136,9 +139,9 @@ def live(srv, remote) -> dict:
         state, players = newest, []
     elif page["delay"] and not then - 20 < at <= then:
         return {"state": "late", "players": [], "left": max(1, round(soon - then))}
-    hidden = {name.lower() for name in page["hidden"]}
+    named = {name.lower() for name in page["shown" if page["only"] else "hidden"]}
     return {"state": state, "players": [{k: p[k] for k in ("name", "x", "y", "z", "world")} for p in players
-                                        if p["name"].lower() not in hidden]}
+                                        if (p["name"].lower() in named) == page["only"]]}
 
 
 def now(srv) -> dict:
