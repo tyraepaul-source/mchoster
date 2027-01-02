@@ -235,8 +235,9 @@ existing servers: they can use those, but not delete or resize them. Plans they 
 Only hosters that isolate servers can be used this way.
 
 **Admins** other than the first can get the same limits (0 means no limit; stopped servers count too). They see
-the servers they made and the ones you tick, nothing else. **Everything** lifts all limits, also for hosters
-and servers added later. Only admins who control every server can hand out hosters and servers.
+the servers they made and the ones you tick, nothing else. **Every server and hoster** lifts all limits, also for ones
+added later. To make someone a full admin, tick **Everything** at the top: every permission, no limits, and nothing
+taken away. Only admins who have all of that can give it. Only admins who control every server can hand out hosters and servers.
 
 Under **Advanced**, take away single things from anyone: creating, deleting, starting and stopping, the console,
 files, mods, plugins and data packs, backups, settings, or size and copies. Nobody can give others what they can't do themselves.

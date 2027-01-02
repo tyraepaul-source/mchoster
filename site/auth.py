@@ -112,7 +112,8 @@ def perms(user) -> set[str]:
         return set()
     if user["role"] == "superadmin":
         return set(site_cfg.ALL_PERMISSIONS)
-    return set(json.loads(user["perms"] or "[]")) & set(site_cfg.ALL_PERMISSIONS)
+    held = set(json.loads(user["perms"] or "[]"))
+    return set(site_cfg.ALL_PERMISSIONS) if site_cfg.EVERYTHING in held else held & set(site_cfg.ALL_PERMISSIONS)
 
 
 def has_perm(perm: str, user=None) -> bool:

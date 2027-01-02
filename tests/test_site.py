@@ -1827,6 +1827,43 @@ class Access(Base):
         self.assertEqual(c.get("/servers").status_code, 200)
         self.assertEqual(none.get("/servers").status_code, 302)
 
+    def test_everything_is_everything(self):
+        self.user("root", "superadmin")
+        r, row = self.client("root"), lambda n: db.one("SELECT * FROM users WHERE username=?", n)
+        full = lambda n: site.auth.holds_all(row(n))
+        # whatever else the form says
+        self.post(r, "/admin/admins/new", username="boss", password="password1", everything=1, limits=1, actions=1, action=["power"], perms=["view_audit"])
+        self.assertTrue(full("boss"))
+        self.assertEqual(json.loads(row("boss")["denied"]), [])
+        # the old way with every server, but not every permission, stays what it was
+        self.post(r, "/admin/admins/new", username="some", password="password1", perms=["manage_servers", "manage_admins", "manage_users"], limits=1, lim_all=1)
+        self.assertFalse(full("some"))
+        # they can't give what they don't have, nor see it offered
+        c = self.client("some")
+        self.assertNotIn('name="everything"', c.get("/admin/users").text)
+        self.post(c, "/admin/admins/new", username="sub", password="password1", everything=1, perms=["manage_servers"])
+        self.assertEqual(row("sub")["perms"], '["manage_servers"]')
+        self.post(c, f"/admin/users/{row('sub')['id']}/perms", everything=1, perms=["manage_servers"])
+        self.assertEqual(row("sub")["perms"], '["manage_servers"]')
+        # a full admin can, and it can be taken away again
+        c = self.client("boss")
+        self.assertIn('name="everything"', c.get("/admin/users").text)
+        sid = f"/admin/users/{row('sub')['id']}"
+        self.post(c, sid + "/perms", everything=1)
+        self.assertTrue(full("sub"))
+        self.post(c, sid + "/perms", perms=["view_audit"], limits=1)
+        self.assertEqual(site.auth.perms(row("sub")), {"view_audit"})
+        # a regular user never, except by being made an admin
+        ann = self.user("ann")
+        self.post(c, f"/admin/users/{ann}/perms", everything=1)
+        self.assertEqual((row("ann")["role"], row("ann")["perms"]), ("user", "[]"))
+        self.post(c, f"/admin/users/{ann}/role", everything=1)
+        self.assertTrue(full("ann"))
+        # also what a later version adds
+        config.ALL_PERMISSIONS.append("new")
+        self.addCleanup(config.ALL_PERMISSIONS.remove, "new")
+        self.assertTrue(full("ann"))
+
     def test_what_was_taken_away(self):
         root, a = self.user("root", "superadmin"), self.hoster(resize=True)
         r = self.client("root")

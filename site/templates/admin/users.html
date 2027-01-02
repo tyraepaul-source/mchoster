@@ -7,7 +7,7 @@
   <label class="field"><span>Username</span><input name="username" minlength="3" maxlength="32" required autocomplete="off" autocapitalize="none"></label>
   <label class="field"><span>Email <span class="faint">(optional)</span></span><input name="email" type="email" autocomplete="off"></label>
   <label class="field"><span>Password</span><input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
-  {% if admin %}{{ permission_checks(permissions, perms) }}{% else %}{{ group_field() }}{% endif %}
+  {% if admin %}{{ permission_checks(permissions, perms, (), False if holds_all(user) else None) }}{% else %}{{ group_field() }}{% endif %}
   {% if may_share %}{{ limit_fields(hosters, servers, {'max_servers': 0, 'hosters': {}, 'servers': []}, admin) }}{% elif admin %}<p class="hint">Your own account doesn't control every server, so this admin gets no hosters. They can only control servers they own.</p>{% endif %}
   {{ action_checks(actions, denied(user)) }}
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Create</button></div></form></dialog>
@@ -20,14 +20,14 @@
 {% for u in rows %}
 {% set held = u.perms|from_json %}{% set editable = manageable(u) %}{% set lim = limits_of(u) %}
 <tr><td class="full"><span style="font-weight:500">{{ u.username }}</span>{% if u.email %}<small>{{ u.email }}</small>{% endif %}</td>
-  <td data-label="{{ 'Permissions' if admin else 'Access' }}">{% if u.disabled %}<span class="badge">Disabled</span>{% elif not admin and u.group_id %}{% for g in all_groups if g.id == u.group_id %}<span class="soft">{{ g.name }}{% set own = (u.limits or '{}')|from_json %}{% if own.servers %}, plus {{ own.servers|length }} shared{% endif %}</span>{% endfor %}<small>{{ less(u) }}</small>{% elif admin %}{% if u.role == 'superadmin' %}Everything{% else %}<span class="soft">{{ held|map('perm_label')|join(', ') or 'Own servers only' }}</span><small>{{ reach(lim) }}{{ less(u) }}</small>{% endif %}{% else %}{% if lim.hosters or lim.servers %}<span class="soft">{{ reach(lim) }}</span>{% elif not may_sign_in(u) %}<span class="soft">Can't sign in</span>{% else %}Active{% endif %}<small>{{ less(u) }}</small>{% endif %}</td>
+  <td data-label="{{ 'Permissions' if admin else 'Access' }}">{% if u.disabled %}<span class="badge">Disabled</span>{% elif not admin and u.group_id %}{% for g in all_groups if g.id == u.group_id %}<span class="soft">{{ g.name }}{% set own = (u.limits or '{}')|from_json %}{% if own.servers %}, plus {{ own.servers|length }} shared{% endif %}</span>{% endfor %}<small>{{ less(u) }}</small>{% elif admin %}{% if holds_all(u) %}Everything{% else %}<span class="soft">{{ (permissions if '*' in held else held)|map('perm_label')|join(', ') or 'Own servers only' }}</span><small>{{ reach(lim) }}{{ less(u) }}</small>{% endif %}{% else %}{% if lim.hosters or lim.servers %}<span class="soft">{{ reach(lim) }}</span>{% elif not may_sign_in(u) %}<span class="soft">Can't sign in</span>{% else %}Active{% endif %}<small>{{ less(u) }}</small>{% endif %}</td>
   <td data-label="Servers" class="num">{{ u.servers }}</td><td data-label="Last login">{{ ago(u.last_login) }}</td>
   <td class="end">{% if editable %}<button type="button" class="btn sm" data-open="user-{{ u.id }}">Manage</button>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% for u in rows if manageable(u) %}
 <dialog id="user-{{ u.id }}" class="mid"><div class="form">
   <h2>{{ u.username }}</h2>
-  <form method="post" id="access-{{ u.id }}" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='perms') }}">{{ csrf_field() }}{% if admin %}{{ permission_checks(permissions, perms, u.perms|from_json) }}{% else %}{{ group_field(u.group_id) }}{% endif %}{% if may_share %}{{ limit_fields(hosters, servers, limits_of(u) if admin else own_limits(u), admin) }}{% endif %}{{ name_fields(u.naming, 'their plan, their group or everyone') }}{{ action_checks(actions, denied(user), taken(u), 'Everything their group can, unless you turn more off here.' if u.group_id else 'Everything, unless you turn something off here.') }}</form>
+  <form method="post" id="access-{{ u.id }}" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='perms') }}">{{ csrf_field() }}{% if admin %}{{ permission_checks(permissions, perms, permissions if '*' in u.perms|from_json else u.perms|from_json, holds_all(u) if holds_all(user) else None) }}{% else %}{{ group_field(u.group_id) }}{% endif %}{% if may_share %}{{ limit_fields(hosters, servers, limits_of(u) if admin else own_limits(u), admin) }}{% endif %}{{ name_fields(u.naming, 'their plan, their group or everyone') }}{{ action_checks(actions, denied(user), taken(u), 'Everything their group can, unless you turn more off here.' if u.group_id else 'Everything, unless you turn something off here.') }}</form>
   {% if may_take_over(u) %}<form method="post" style="padding:0" action="{{ url_for('admin_user_action', user_id=u.id, action='password') }}">{{ csrf_field() }}<label class="field"><span>Set a new password</span><span class="row" style="flex-wrap:nowrap"><input name="password" type="password" minlength="8" required autocomplete="new-password"><button class="btn">Set</button></span></label></form>{% endif %}
   {% if may_become(u) or may_change_role %}<div class="row" style="border-top:1px solid var(--line);padding-top:16px">
     {% if may_become(u) %}<form method="post" style="padding:0" action="{{ url_for('become', user_id=u.id) }}">{{ csrf_field() }}<button class="btn" title="Use the site exactly as they see it">{{ icon('user') }}Become this user</button></form>{% endif %}
@@ -42,7 +42,7 @@
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Make regular user</button></div></form></dialog>
 {% elif may_change_role and may_take_over(u) %}<dialog id="role-{{ u.id }}" class="mid"><form method="post" action="{{ url_for('admin_user_role', user_id=u.id) }}">{{ csrf_field() }}
   <header><h2>Make {{ u.username }} an admin?</h2><p>Choose what they can do. They keep their password and servers.{% if u.group_id %} Admins aren't in groups, so they leave theirs, and their servers no longer count towards it.{% endif %}</p></header>
-  {{ permission_checks(permissions, perms) }}
+  {{ permission_checks(permissions, perms, (), False if holds_all(user) else None) }}
   {% if may_share %}{{ limit_fields(hosters, servers, limits_of(u), True) }}{% endif %}
   <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Make admin</button></div></form></dialog>{% endif %}
 {{ confirm('delete-user-' ~ u.id, url_for('admin_user_action', user_id=u.id, action='delete'), 'Delete ' ~ u.username ~ '?', 'Accounts with servers or order history can\'t be deleted, only disabled.', 'Delete account') }}

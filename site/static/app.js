@@ -2154,6 +2154,16 @@ $$("[data-limits]").forEach((box) => {
   });
 });
 
+// Everything: there is nothing left to choose.
+$$("[name=everything]").forEach((all) => {
+  const sync = () => $$("[data-perms], [data-limits], [data-actions]", all.form).forEach((n) => {
+    n.hidden = all.checked;
+    (n.matches("fieldset") ? n : $("fieldset", n)).disabled = all.checked;
+  });
+  all.addEventListener("change", sync);
+  sync();
+});
+
 $$("[data-group]").forEach((select) => {
   const sync = () => $$("[data-alone]", select.closest("form")).forEach((n) => { n.hidden = select.value !== "0"; });
   select.addEventListener("change", sync);

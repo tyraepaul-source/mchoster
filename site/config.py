@@ -27,6 +27,7 @@ PERMISSIONS = {
     "view_audit": ("Audit log", "See who did what"),
 }
 ALL_PERMISSIONS = list(PERMISSIONS)
+EVERYTHING = "*"          # in users.perms: also the ones later versions add
 
 # What an account can do with the servers it has access to. Everything, unless some are
 # taken away (`users.denied`), so accounts from before and new actions need nothing.

@@ -44,8 +44,10 @@
   <div class="bar" {{ 'data-high' if pct > 90 }}><i style="width:{{ [pct, 100]|min }}%"></i></div></div>
 {% endmacro %}
 
-{% macro permission_checks(permissions, mine, current=()) %}
-<fieldset class="stack sm"><legend class="label">Permissions</legend>
+{# `all`: whether they have everything now, None if whoever is signed in can't give that. app.js hides the rest of the form. #}
+{% macro permission_checks(permissions, mine, current=(), all=None) %}
+{% if all is not none %}<label class="check"><input type="checkbox" name="everything" value="1" {{ 'checked' if all }}><span>Everything<small>Full admin access: every permission, server and hoster without limits, including ones added later. They can also manage other admins and use the site as somebody else</small></span></label>{% endif %}
+<fieldset class="stack sm" data-perms><legend class="label">Permissions</legend>
   {% for key, (label, text) in permissions.items() %}
   <label class="check"><input type="checkbox" name="perms" value="{{ key }}" {{ 'checked' if key in current }} {{ 'disabled' if key not in mine }}><span>{{ label }}<small>{{ text }}</small></span></label>
   {% endfor %}
@@ -54,7 +56,7 @@
 
 {# What an account may do with servers. `lost`: what was taken away; `mine`: from whoever is signed in. #}
 {% macro action_checks(actions, mine, lost=(), hint='Everything, unless you turn something off here.') %}
-<details class="more"><summary>Advanced</summary><fieldset class="stack sm" style="padding-top:12px"><legend class="label" style="padding-top:12px">What they can do with their servers</legend>
+<details class="more" data-actions><summary>Advanced</summary><fieldset class="stack sm" style="padding-top:12px"><legend class="label" style="padding-top:12px">What they can do with their servers</legend>
   <input type="hidden" name="actions" value="1"><span class="hint">{{ hint }}</span>
   <div class="ticks open">{% for key, (label, text) in actions.items() %}
   <label class="check"><input type="checkbox" name="action" value="{{ key }}" {{ 'checked' if key not in lost and key not in mine }} {{ 'disabled' if key in mine }}><span>{{ label }}<small>{{ text }}</small></span></label>
@@ -67,7 +69,7 @@
 {% set held = lim.hosters if lim else {} %}{% set shared = lim.servers if lim else [] %}
 <fieldset class="stack" data-limits><legend class="label" style="margin-bottom:8px">{{ 'Limits' if admin else 'What they share' if group else 'Servers' }}</legend>
   <input type="hidden" name="limits" value="1">
-  {% if admin %}<label class="check"><input type="checkbox" name="lim_all" value="1" {{ 'checked' if not lim }}><span>Everything<small>Every hoster and every server without limits, including ones added later</small></span></label>
+  {% if admin %}<label class="check"><input type="checkbox" name="lim_all" value="1" {{ 'checked' if not lim }}><span>Every server and hoster<small>Without limits, including ones added later</small></span></label>
   {% elif group %}<span class="hint" style="margin:0">All members together can use this much. Every server one of them creates takes from it.</span>
   {% else %}<span class="hint" style="margin:0" data-alone>Optional. Give them a hoster to create servers on, or servers that exist already. They don't get any admin pages.</span>{% endif %}
   <label class="field" data-alone><span>{{ 'Servers they can have together' if group else 'Servers they can create' }}</span><input name="lim_max" type="number" min="0" max="100000" value="{{ lim.max_servers if lim else 0 }}" required style="max-width:160px"><small>{{ '0 means no limit' if admin else 'On the hosters you choose below. 0 means no limit' }}</small></label>

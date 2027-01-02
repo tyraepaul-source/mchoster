@@ -2380,7 +2380,7 @@ def admin_users():
         "admin/users.html", permissions=site_cfg.PERMISSIONS, manageable=may_manage,
         hosters=db.all("SELECT * FROM hosters ORDER BY name COLLATE NOCASE"),
         servers=db.all(SERVER_SQL + "ORDER BY s.name COLLATE NOCASE, s.id"),
-        actions=site_cfg.ACTIONS, denied=auth.denied, taken=auth.taken, may_group=may_group(), groups=groups.every(), all_groups=groups.every(), own_limits=limits.own,
+        actions=site_cfg.ACTIONS, holds_all=auth.holds_all, denied=auth.denied, taken=auth.taken, may_group=may_group(), groups=groups.every(), all_groups=groups.every(), own_limits=limits.own,
         group_members=groups.members, used=limits.used, may_sign_in=auth.may_sign_in,
         everyone=db.all("SELECT id, username, group_id FROM users WHERE role='user' ORDER BY username COLLATE NOCASE") if may_group() else [],
         may_change_role=auth.may_be_admin(auth.current_user()), may_become=lambda u: auth.may_become(auth.current_user(), u), may_share=limits.sees_all(auth.current_user()), may_take_over=may_take_over,
@@ -2458,6 +2458,15 @@ def grantable_perms() -> list[str]:
     return [p for p in site_cfg.ALL_PERMISSIONS if p in asked and has_perm(p)]
 
 
+def gives_everything() -> bool:
+    """"Everything" in the form of an admin: every permission, no limits, nothing taken away.
+    Only who has all of that can give it."""
+    return bool(request.form.get("everything")) and auth.holds_all(auth.current_user())
+
+
+ALL_OF_IT = ([site_cfg.EVERYTHING, *site_cfg.ALL_PERMISSIONS], json.dumps({"all": True}), [])       # perms, limits, denied
+
+
 def read_limits(current, role="admin") -> str:
     """Limits from the form. Only admins who control every server themselves can hand out
     hosters and servers, or an allowance could be passed on again and again."""
@@ -2478,7 +2487,8 @@ def read_denied(current) -> list[str]:
 @needs("manage_admins")
 def admin_admin_new():
     try:
-        if user := new_account("admin", grantable_perms(), read_limits(limits.NOTHING), read_denied(auth.denied(auth.current_user()))):
+        given = ALL_OF_IT if gives_everything() else (grantable_perms(), read_limits(limits.NOTHING), read_denied(auth.denied(auth.current_user())))
+        if user := new_account("admin", *given):
             db.audit(actor(), "admin.create", f"{user['username']}: {user['perms']} {user['limits']} without {user['denied']}")
             flash(f"{user['username']} was created.", "ok")
     except LimitError as exc:
@@ -2524,12 +2534,12 @@ def admin_user_role(user_id):
         if not may_take_over(target):
             abort(403)
         try:
-            granted, limited = grantable_perms(), read_limits(own)
+            granted, limited, without = ALL_OF_IT if gives_everything() else (grantable_perms(), read_limits(own), sorted(auth.denied(target)))
         except LimitError as exc:
             flash(str(exc), "error")
             return redirect(url_for("admin_users"))
         db.together(*groups.moving(user_id, 0), ("UPDATE users SET role='admin', perms=?, limits=?, denied=? WHERE id=? AND role='user'",
-                                                 json.dumps(granted), limited, json.dumps(sorted(auth.denied(target))), user_id))
+                                                 json.dumps(granted), limited, json.dumps(without), user_id))
         db.audit(actor(), "user.promote", f"{name}: {json.dumps(granted)} {limited}")
         flash(f"{name} is an admin now.", "ok")
     else:
@@ -2558,17 +2568,19 @@ def admin_user_action(user_id, action):
         flash(f"{name} has a new password and was signed out everywhere.", "ok")
     elif action == "perms":
         try:
-            limited, without = read_limits(target["limits"], target["role"]), json.dumps(read_denied(auth.taken(target)))
+            granted, limited, without = ALL_OF_IT if target["role"] == "admin" and gives_everything() else (
+                grantable_perms() if target["role"] == "admin" else [], read_limits(target["limits"], target["role"]), read_denied(auth.taken(target)))
+            without = json.dumps(without)
             group_id, naming = read_group(target["group_id"]), names.read(request.form, target["naming"])
         except (LimitError, RoutingError) as exc:
             flash(str(exc), "error")
             return redirect(url_for("admin_users"))
         db.run("UPDATE users SET naming=?, perms=?, limits=?, denied=? WHERE id=?", naming,
-               json.dumps(grantable_perms() if target["role"] == "admin" else []), limited, without, user_id)
+               json.dumps(granted), limited, without, user_id)
         if target["role"] == "user" and group_id != target["group_id"]:
             db.together(*groups.moving(user_id, group_id))
             db.audit(actor(), "user.group", f"{name}: {(groups.get(group_id) or {'name': 'none'})['name']}")
-        name_and = name + (f": {limited}" if limited != target["limits"] else "") + (
+        name_and = name + (": everything" if site_cfg.EVERYTHING in granted else f": {limited}" if limited != target["limits"] else "") + (
             f" without {without}" if without != target["denied"] else "")
         flash(f"Saved for {name}.", "ok")
         db.audit(actor(), "user.perms", name_and)
